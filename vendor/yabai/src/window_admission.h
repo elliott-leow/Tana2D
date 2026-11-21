@@ -17,13 +17,26 @@ static bool window_manager_is_secondary_window(struct window *window)
     return window_is_dialog(window);
 }
 
-/* Movable, normal-level root windows that are not secondary join the plane,
- * including fixed-size windows and custom-role main windows. System overlays
- * and attached child windows stay outside it. */
+/* Transient surfaces are what an application shows for a moment over its
+ * windows: help tags (hover tooltips), menus and popovers. Some are windows
+ * of their own whose role says so, and those can be announced before they
+ * are raised above the normal level, so the custom-role rule above would
+ * take them for main windows. They are neither tiles nor satellites: the
+ * application places them and takes them away. */
+static bool window_manager_is_transient_window(struct window *window)
+{
+    return window_has_transient_role(window);
+}
+
+/* Movable, normal-level root windows that are neither secondary nor
+ * transient join the plane, including fixed-size windows and custom-role
+ * main windows. System overlays and attached child windows stay outside it.
+ * A new window's level, parent and modality are confirmed once it has
+ * settled (WINDOW_ADMIT) before it becomes a tile. */
 static bool window_manager_is_plane_window(struct window *window)
 {
     return window->is_root && window_can_move(window) && window_level_is_standard(window) &&
-           !window_manager_is_secondary_window(window);
+           !window_manager_is_secondary_window(window) && !window_manager_is_transient_window(window);
 }
 
 /* A yabai "manage=on" rule is the one explicit override. */
@@ -57,6 +70,17 @@ bool window_manager_should_manage_window(struct window *window)
     if (window->application->is_hidden)             return false;
 
     return window_manager_may_tile(window);
+}
+
+/* A new window is decided once it has settled (WINDOW_ADMIT): it becomes a
+ * tile, or, if it turned out not to be a main window after all, it floats as
+ * it would have had it been announced that way. */
+enum window_admission { WINDOW_ADMISSION_UNCHANGED, WINDOW_ADMISSION_TILE, WINDOW_ADMISSION_FLOAT };
+static enum window_admission window_manager_settled_admission(struct window *window)
+{
+    if (window_manager_should_manage_window(window)) return WINDOW_ADMISSION_TILE;
+    if (!window_check_flag(window, WINDOW_FLOAT) && window_manager_should_float_by_default(window)) return WINDOW_ADMISSION_FLOAT;
+    return WINDOW_ADMISSION_UNCHANGED;
 }
 
 #endif

@@ -8,6 +8,7 @@
     "autoCenterDistance": 200,
     "panMomentum": true,
     "zoomClickThreshold": 0.5,
+    "windowLabels": 0.6,
     "showMenuBar": true,
     "showStripMap": false,
     "stripWidths": [
@@ -63,6 +64,7 @@
     },
     "swipeGain": 1.15,
     "pinchGain": 1.35,
+    "pinchApps": ["com.apple.Maps", "com.apple.Preview", "com.apple.Photos", "com.apple.freeform", "com.google.GoogleEarthPro", "com.figma.Desktop", "com.bohemiancoding.sketch3"],
     "dimInactive": 0.2,
     "attention": "badge",
     "haptics": true,
@@ -82,6 +84,7 @@
     "move-down": "mod+shift+down",
     "select-window-alt": "mod+s",
     "maximize": "mod+m",
+    "tile-screen": "mod+e",
     "fullscreen": "f11",
     "select-window": "mod+return",
     "fit-focused": "mod+f",

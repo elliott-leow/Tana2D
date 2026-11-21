@@ -19,7 +19,7 @@ static bool hwm_satellite_valid(struct window *w)
     return w->is_root && window_check_flag(w,WINDOW_FLOAT) && !window_check_flag(w,WINDOW_MINIMIZE) &&
            !window_check_flag(w,WINDOW_FULLSCREEN) && !window_check_flag(w,WINDOW_STICKY) && !w->strip_sticky &&
            !w->application->is_hidden && !window_manager_find_managed_window(&g_window_manager,w) &&
-           window_manager_is_secondary_window(w);
+           window_manager_is_secondary_window(w) && !window_manager_is_transient_window(w);
 }
 
 /* Where the owner tile is drawn now. Off screen during travel the renderer
@@ -36,10 +36,15 @@ static CGPoint hwm_satellite_base(struct view *view,struct window *owner,double 
 static struct window *hwm_satellite_owner_for(struct window *w,struct view *view,CGRect frame)
 {
     // An attached window belongs to its parent, or to whatever that belongs to.
-    struct window *p=window_manager_find_window(&g_window_manager,window_parent(w->id));
+    struct window *parent=window_manager_find_window(&g_window_manager,window_parent(w->id)),*p=parent;
     for(int depth=0;p && depth<4 && window_manager_find_managed_window(&g_window_manager,p)!=view;depth++)
         p=p->strip_owner ? window_manager_find_window(&g_window_manager,p->strip_owner) : NULL;
     if(p) return p;
+    /* Attached to a known window that is not on the plane (floating, or
+     * fullscreen on a Space of its own): it is that window's, not a tile's.
+     * Guessing a tile of the same app under it made it pan with that tile,
+     * and stay with it after fullscreen ended. */
+    if(parent) return NULL;
     struct window *focused=window_manager_find_window(&g_window_manager,g_window_manager.focused_window_id);
     struct window *best=NULL; double best_area=0;
     CGPoint center=CGPointMake(CGRectGetMidX(frame),CGRectGetMidY(frame));

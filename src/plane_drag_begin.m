@@ -67,6 +67,8 @@ static void hwm_drag_started(struct window *window)
     if(hwm_drag_window) return;
     struct view *view=window_manager_find_managed_window(&g_window_manager,window);
     if(!view) return;
+    // Only the live plane's camera can carry a drag (plane_displays.m).
+    if(!hwm_view_live(view) && !hwm_planes_make_live(view)) return;
     // Sample and freeze all camera springs at the displayed frame before grab.
     double now=hwm_now(),cx=hwm_offset(view,now),cy=hwm_plane_camera_y(now);
     hwm_plane_set_camera(view,cx,cy,false);
@@ -91,7 +93,7 @@ static void hwm_drag_started(struct window *window)
     hwm_drag_pointer_origin=g_mouse_state.window==window ? g_mouse_state.down_location : hwm_drag_point;
     hwm_drag_camera_x=view?hwm_offset(view,hwm_now()):0;
     hwm_drag_camera_y=hwm_plane_camera_y(hwm_now());
-    hwm_drag_world_origin=CGPointMake(window->strip_world_x,window->strip_world_y);
+    hwm_drag_world_origin=hwm_drag_world_start=CGPointMake(window->strip_world_x,window->strip_world_y);
     /* This cache stores the last displayed origin and unscaled size. Use it
      * rather than the independent native anchor to keep the grab point stable. */
     CGRect actual=window->strip_last_frame;

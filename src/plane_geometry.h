@@ -493,23 +493,75 @@ static inline HWMPlanePoint hwm_plane_snap_neighbor(HWMPlaneRect moving,HWMPlane
     return result;
 }
 
-typedef struct { int side; double began; } HWMPlaneEdgePan;
-static inline HWMPlanePoint hwm_plane_edge_pan(HWMPlaneEdgePan *state,HWMPlaneRect bounds,HWMPlanePoint pointer,double now,double scale)
+/* Dragging a window to the edge of the screen moves the camera that way, so
+ * a window can be carried anywhere on the plane in one drag. The pointer is
+ * `depth` into a band HWM_EDGE_PAN_BAND wide along each edge (1 at the edge
+ * itself and beyond it). After HWM_EDGE_PAN_DELAY in the band the camera
+ * moves, slowly near the band's inner side for fine placement and quickly at
+ * the edge, easing in over HWM_EDGE_PAN_RAMP. Speeds are display points per
+ * second; the result is in plane points.
+ *
+ * A drag that begins inside the band (the title bar of a window at the top
+ * of the screen) has not asked for anything: on each axis the depth the
+ * pointer began at counts as none, and only going deeper pans. Leaving the
+ * band clears that, so coming back pans as usual. */
+#define HWM_EDGE_PAN_BAND 44.0
+#define HWM_EDGE_PAN_DELAY .18
+#define HWM_EDGE_PAN_RAMP .25
+#define HWM_EDGE_PAN_SLOW 220.0
+#define HWM_EDGE_PAN_FAST 1500.0
+typedef struct { int side; double began; bool started; double floor_x,floor_y; } HWMPlaneEdgePan;
+static inline double hwm_plane_edge_depth(double position,double low,double high,double band)
 {
-    const double band=16;
+    if(position<low+band) return -fmin(1,(low+band-position)/band);
+    if(position>high-band) return fmin(1,(position-high+band)/band);
+    return 0;
+}
+/* `display` is the whole display the plane is on (menu bar and Dock
+ * included). A pointer past its edge is on another display: that edge
+ * leads somewhere, a window is being carried there, and the camera does
+ * not move that way. An invalid rect (the plain function) means no other
+ * display is known. */
+static inline HWMPlanePoint hwm_plane_edge_pan_on(HWMPlaneEdgePan *state,HWMPlaneRect bounds,HWMPlaneRect display,
+                                                  HWMPlanePoint pointer,double now,double scale)
+{
+    const double band=HWM_EDGE_PAN_BAND;
     if(!state || !hwm_plane_rect_valid(bounds) || !isfinite(pointer.x) || !isfinite(pointer.y) ||
        !isfinite(now) || !isfinite(scale) || scale<=0) return (HWMPlanePoint){0,0};
-    double x=0,y=0;
-    if(pointer.x<bounds.x+band) x=-fmin(1,(bounds.x+band-pointer.x)/band);
-    else if(pointer.x>bounds.x+bounds.width-band) x=fmin(1,(pointer.x-bounds.x-bounds.width+band)/band);
-    if(pointer.y<bounds.y+band) y=-fmin(1,(bounds.y+band-pointer.y)/band);
-    else if(pointer.y>bounds.y+bounds.height-band) y=fmin(1,(pointer.y-bounds.y-bounds.height+band)/band);
-    int side=(x<0?-1:x>0?1:0)+(y<0?-3:y>0?3:0);
-    if(!side || side!=state->side || !isfinite(state->began)) { state->side=side; state->began=now; }
+    double x=hwm_plane_edge_depth(pointer.x,bounds.x,bounds.x+bounds.width,band);
+    double y=hwm_plane_edge_depth(pointer.y,bounds.y,bounds.y+bounds.height,band);
+    if(hwm_plane_rect_valid(display)) {
+        if(pointer.x<display.x || pointer.x>=display.x+display.width) x=0;
+        if(pointer.y<display.y || pointer.y>=display.y+display.height) y=0;
+    }
+    if(!state->started) { state->started=true; state->floor_x=x; state->floor_y=y; }
+    // The floor lasts while the pointer stays on the side of the band it began in.
+    if(x*state->floor_x<=0) state->floor_x=0;
+    if(y*state->floor_y<=0) state->floor_y=0;
+    /* Only the depth beyond where the drag began counts. Stretching that
+     * remainder over the whole speed range made a drag begun in the band run
+     * away: 16 points of travel reached full speed. */
+    if(state->floor_x) x=fabs(x)>fabs(state->floor_x) ? x-state->floor_x : 0;
+    if(state->floor_y) y=fabs(y)>fabs(state->floor_y) ? y-state->floor_y : 0;
+    int sx=x<0?-1:x>0?1:0,sy=y<0?-1:y>0?1:0,side=sx+3*sy;
+    int previous_y=(int)lround(state->side/3.0),previous_x=state->side-3*previous_y;
+    /* The delay starts again only when the pan stops or turns back. Gaining
+     * or losing an axis (into or out of a corner) carries on: restarting
+     * there stopped a fast pan dead for a fifth of a second. */
+    bool reversed=sx*previous_x<0 || sy*previous_y<0;
+    if(!side || !state->side || reversed || !isfinite(state->began)) state->began=now;
+    state->side=side;
     double held=now-state->began;
-    if(!side || held<=.25) return (HWMPlanePoint){0,0};
-    double rate=600*fmin(1,(held-.25)/.3)/scale;
-    return (HWMPlanePoint){x*rate,y*rate};
+    if(!side || held<=HWM_EDGE_PAN_DELAY) return (HWMPlanePoint){0,0};
+    double ramp=fmin(1,(held-HWM_EDGE_PAN_DELAY)/HWM_EDGE_PAN_RAMP);
+    double depth=fmax(fabs(x),fabs(y));
+    double rate=(HWM_EDGE_PAN_SLOW+(HWM_EDGE_PAN_FAST-HWM_EDGE_PAN_SLOW)*depth*depth)*ramp/scale;
+    double length=hypot(x,y);
+    return (HWMPlanePoint){x/length*rate,y/length*rate};
+}
+static inline HWMPlanePoint hwm_plane_edge_pan(HWMPlaneEdgePan *state,HWMPlaneRect bounds,HWMPlanePoint pointer,double now,double scale)
+{
+    return hwm_plane_edge_pan_on(state,bounds,(HWMPlaneRect){0,0,0,0},pointer,now,scale);
 }
 
 /* Hover focus follows intent, not every window the pointer passes over.

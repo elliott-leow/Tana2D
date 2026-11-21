@@ -33,7 +33,7 @@ extern pid_t SLSWindowIteratorGetPID(CFTypeRef iterator);
 extern float SLSWindowIteratorGetAlpha(CFTypeRef iterator);
 extern CGRect SLSWindowIteratorGetBounds(CFTypeRef iterator);
 
-static bool popup_focus_suppressed(void)
+static bool popup_focus_scan(void)
 {
     pid_t front_pid = g_process_manager.front_pid;
     // Custom popup controls may clear yabai's focused window id even while the
@@ -102,4 +102,12 @@ static bool popup_focus_suppressed(void)
     CFRelease(windows);
     if (popup_focus_cached) debug("popup-focus-guard: preserving front-app transient\n");
     return popup_focus_cached;
+}
+
+static bool popup_focus_suppressed(void)
+{
+    uint64_t section = event_section_begin();
+    bool suppressed = popup_focus_scan();
+    event_section_end("popup_focus_check", section);
+    return suppressed;
 }

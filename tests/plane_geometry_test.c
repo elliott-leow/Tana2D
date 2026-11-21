@@ -6,16 +6,95 @@
 
 static void near(double a,double b) { assert(fabs(a-b)<1e-9); }
 
+/* With a second display past an edge, a pointer that has crossed onto it
+ * is carrying the window there: that axis does not pan. Over the menu bar or
+ * the Dock, still on the plane's own display, the edge pans as usual. */
+static void test_edge_pan_other_display(void)
+{
+    HWMPlaneRect bounds={12,51,1686,1049}, display={0,0,1710,1112};
+    HWMPlaneEdgePan state={0}; HWMPlanePoint v;
+    (void)hwm_plane_edge_pan_on(&state,bounds,display,(HWMPlanePoint){800,400},1,1);
+    (void)hwm_plane_edge_pan_on(&state,bounds,display,(HWMPlanePoint){1800,400},1.1,1);
+    v=hwm_plane_edge_pan_on(&state,bounds,display,(HWMPlanePoint){1800,400},2,1);
+    assert(v.x==0 && v.y==0);
+    // The same pointer with no display known there (the plain function) pans at full speed.
+    HWMPlaneEdgePan plain={0};
+    (void)hwm_plane_edge_pan(&plain,bounds,(HWMPlanePoint){800,400},1,1);
+    (void)hwm_plane_edge_pan(&plain,bounds,(HWMPlanePoint){1800,400},1.1,1);
+    v=hwm_plane_edge_pan(&plain,bounds,(HWMPlanePoint){1800,400},2,1);
+    near(v.x,1500);
+    // Inside the band on the plane's own display it still pans.
+    HWMPlaneEdgePan band={0};
+    (void)hwm_plane_edge_pan_on(&band,bounds,display,(HWMPlanePoint){800,400},1,1);
+    (void)hwm_plane_edge_pan_on(&band,bounds,display,(HWMPlanePoint){1700,400},1.1,1);
+    v=hwm_plane_edge_pan_on(&band,bounds,display,(HWMPlanePoint){1700,400},2,1);
+    assert(v.x>1000 && v.y==0);
+    // Over the menu bar, above the usable screen but on the display: pans up.
+    HWMPlaneEdgePan bar={0};
+    (void)hwm_plane_edge_pan_on(&bar,bounds,display,(HWMPlanePoint){800,400},1,1);
+    (void)hwm_plane_edge_pan_on(&bar,bounds,display,(HWMPlanePoint){800,10},1.1,1);
+    v=hwm_plane_edge_pan_on(&bar,bounds,display,(HWMPlanePoint){800,10},2,1);
+    near(v.y,-1500); near(v.x,0);
+    // A corner beyond the side edge keeps only the axis still on the display.
+    HWMPlaneEdgePan corner={0};
+    (void)hwm_plane_edge_pan_on(&corner,bounds,display,(HWMPlanePoint){800,400},1,1);
+    (void)hwm_plane_edge_pan_on(&corner,bounds,display,(HWMPlanePoint){1800,10},1.1,1);
+    v=hwm_plane_edge_pan_on(&corner,bounds,display,(HWMPlanePoint){1800,10},2,1);
+    near(v.x,0); near(v.y,-1500);
+}
+
 static void test_edge_pan_hold(void)
 {
     HWMPlaneEdgePan state={0}; HWMPlaneRect bounds={12,51,1686,1049};
-    HWMPlanePoint p={500,51},v;
+    HWMPlanePoint middle={500,400},p={500,51},v;
+    v=hwm_plane_edge_pan(&state,bounds,middle,999,.5); assert(v.x==0 && v.y==0);
     v=hwm_plane_edge_pan(&state,bounds,p,1000,.5); assert(v.x==0 && v.y==0);
-    v=hwm_plane_edge_pan(&state,bounds,p,1000.2,.5); assert(v.y==0);
-    v=hwm_plane_edge_pan(&state,bounds,p,1000.4,.5); assert(v.y<0 && v.y>=-1200);
-    v=hwm_plane_edge_pan(&state,bounds,(HWMPlanePoint){500,1100},1000.41,.5); assert(v.y==0);
-    v=hwm_plane_edge_pan(&state,bounds,(HWMPlanePoint){500,400},1001,.5); assert(v.x==0 && v.y==0);
+    v=hwm_plane_edge_pan(&state,bounds,p,1000.15,.5); assert(v.y==0); // not held long enough
+    v=hwm_plane_edge_pan(&state,bounds,p,1000.3,.5); assert(v.y<0 && v.y>-3000); // easing in
+    v=hwm_plane_edge_pan(&state,bounds,p,1000.6,.5); near(v.y,-3000); near(v.x,0); // 1500 on screen at 50%
+    v=hwm_plane_edge_pan(&state,bounds,(HWMPlanePoint){500,1100},1000.61,.5); assert(v.y==0); // another edge starts over
+    v=hwm_plane_edge_pan(&state,bounds,middle,1001,.5); assert(v.x==0 && v.y==0);
     v=hwm_plane_edge_pan(&state,bounds,p,2000,.5); assert(v.y==0);
+    // Just inside the band the camera creeps, for fine placement.
+    HWMPlaneEdgePan fine={0};
+    (void)hwm_plane_edge_pan(&fine,bounds,middle,10,1);
+    (void)hwm_plane_edge_pan(&fine,bounds,(HWMPlanePoint){12+40,400},10.1,1);
+    v=hwm_plane_edge_pan(&fine,bounds,(HWMPlanePoint){12+40,400},11,1);
+    assert(v.x<-220 && v.x>-260 && v.y==0);
+    // A corner pans along the diagonal at the same speed, not faster.
+    HWMPlaneEdgePan corner={0};
+    (void)hwm_plane_edge_pan(&corner,bounds,middle,20,1);
+    (void)hwm_plane_edge_pan(&corner,bounds,(HWMPlanePoint){12,51},20.1,1);
+    v=hwm_plane_edge_pan(&corner,bounds,(HWMPlanePoint){12,51},21,1);
+    near(hypot(v.x,v.y),1500); assert(v.x<0 && v.y<0);
+    /* A drag that begins in the band, as on the title bar of a window at the
+     * top of the screen, pans only once the pointer goes deeper, and as usual
+     * after it has left the band. */
+    HWMPlaneEdgePan top={0}; HWMPlanePoint title={500,51+14};
+    v=hwm_plane_edge_pan(&top,bounds,title,30,1); assert(v.y==0);
+    v=hwm_plane_edge_pan(&top,bounds,title,31,1); assert(v.x==0 && v.y==0);
+    v=hwm_plane_edge_pan(&top,bounds,(HWMPlanePoint){900,51+20},32,1); assert(v.x==0 && v.y==0); // sideways, no deeper
+    (void)hwm_plane_edge_pan(&top,bounds,(HWMPlanePoint){900,51},33,1);
+    v=hwm_plane_edge_pan(&top,bounds,(HWMPlanePoint){900,51},34,1); assert(v.y<0);
+    (void)hwm_plane_edge_pan(&top,bounds,middle,35,1);
+    (void)hwm_plane_edge_pan(&top,bounds,title,36,1);
+    v=hwm_plane_edge_pan(&top,bounds,title,37,1); assert(v.y<0);
+    /* Sliding along the bottom into the corner keeps panning: gaining an
+     * axis is not a new pan, so the delay does not start again. */
+    HWMPlaneEdgePan slide={0};
+    (void)hwm_plane_edge_pan(&slide,bounds,middle,40,1);
+    (void)hwm_plane_edge_pan(&slide,bounds,(HWMPlanePoint){800,51+1049},40.1,1);
+    v=hwm_plane_edge_pan(&slide,bounds,(HWMPlanePoint){800,51+1049},41,1); near(v.y,1500);
+    v=hwm_plane_edge_pan(&slide,bounds,(HWMPlanePoint){12+1686,51+1049},41.02,1);
+    near(hypot(v.x,v.y),1500); assert(v.x>0 && v.y>0);
+    /* A drag begun 16 points inside the top band and taken to the edge
+     * pans at the speed of the 16 points it went deeper (about 390 points a
+     * second), not the edge's full 1500. */
+    HWMPlaneEdgePan inside={0};
+    (void)hwm_plane_edge_pan(&inside,bounds,(HWMPlanePoint){500,51+16},50,1);
+    (void)hwm_plane_edge_pan(&inside,bounds,(HWMPlanePoint){500,51},51,1);
+    v=hwm_plane_edge_pan(&inside,bounds,(HWMPlanePoint){500,51},52,1);
+    assert(v.y<-300 && v.y>-450);
     HWMPlaneEdgePan invalid_scale={0};
     (void)hwm_plane_edge_pan(&invalid_scale,bounds,p,10,1);
     v=hwm_plane_edge_pan(&invalid_scale,bounds,p,11,NAN);
@@ -437,6 +516,7 @@ int main(void)
     fallback=hwm_plane_camera_mix(from,to,1200,900,NAN);
     near(fallback.x,from.x); near(fallback.y,from.y); near(fallback.scale,from.scale);
     test_edge_pan_hold();
+    test_edge_pan_other_display();
     test_camera_launch();
     test_zoom_detent();
     test_multi_neighbor_snap();

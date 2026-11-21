@@ -18,8 +18,8 @@
  *
  * The pair reads as a pinch when the spread is at least HWM_PINCH_SHARE of
  * the travel, both since the rest and over the most recent HWM_PINCH_RECENT
- * of motion (or the latter half of it, when there is less), and the two
- * together reach HWM_PINCH_DECIDE. At a share of 1 the fingers must part
+ * of motion (or the latter half of it, when there is less), the two
+ * together reach HWM_PINCH_DECIDE and the spread HWM_PINCH_LENIENT. At a share of 1 the fingers must part
  * at least as fast as they move together: a thumb that rests, or drifts
  * along at under a third of the index finger's speed, is a pinch; fingers
  * moving the same way at different speeds are a scroll. A scroll often starts with one finger a
@@ -49,8 +49,38 @@
  * While undecided, a pair whose fingers have both stayed within
  * HWM_PINCH_REST of where they were for HWM_PINCH_REST_TIME is measured
  * afresh from where it rests: fingers settling as they land, or resting
- * before the gesture, do not count toward the decision. */
-#define HWM_PINCH_CLEAR .01
+ * before the gesture, do not count toward the decision.
+ *
+ * Geometry alone cannot tell every scroll from a pinch: fingers curl toward
+ * each other as they land for the next stroke of a repeated scroll, and one
+ * finger of a scrolling pair may do all the moving, along the line between
+ * them. Four things a scroll cannot satisfy keep those from zooming:
+ *
+ * - Size. Fingers moving against each other zoom from a spread of
+ *   HWM_PINCH_CLEAR (4 mm); a pair whose fingers do not, from a spread of
+ *   HWM_PINCH_LENIENT (5.6 mm). Landing shifts measured live were 2-4 mm.
+ *   The wait costs nothing: the zoom catches up on the whole change.
+ * - Room. With the plane at 100% (at_full, set by the caller) parting
+ *   fingers have nothing to zoom, so they never engage, and the scroll they
+ *   may be is never taken from the application.
+ * - Reach. Fingers that close must have started at least
+ *   HWM_PINCH_CLOSE_FROM_MM apart (sensor_mm is the sensor's width, set by
+ *   the caller). Two fingers side by side, as in a scroll, are 15-25 mm
+ *   apart and have nowhere to close to; a pinch inward starts with the hand
+ *   open.
+ * - Context. A pair that lands within HWM_PINCH_SCROLL_CONTEXT of scrolling
+ *   (scroll_seen, set by the caller: a pair decided a scroll, or the
+ *   system's scroll and momentum events) is most likely the next stroke of
+ *   it: both sizes double and the lenient share rises to
+ *   HWM_PINCH_CONTEXT_SHARE.
+ *
+ * The system's report is exempt from reach, and in context needs only
+ * HWM_PINCH_CLEAR of spread. */
+#define HWM_PINCH_CLEAR .025
+#define HWM_PINCH_LENIENT .035
+#define HWM_PINCH_CLOSE_FROM_MM 30.0
+#define HWM_PINCH_SCROLL_CONTEXT 1.0
+#define HWM_PINCH_CONTEXT_SHARE 1.5
 #define HWM_PINCH_CLEAR_SHARE 1.5
 #define HWM_PINCH_OPPOSE .3
 #define HWM_PINCH_DECIDE .02
@@ -72,7 +102,10 @@ typedef struct { double separation,x,y; } HWMPlanePinchSample;
  * sensor widths, since the rest. */
 typedef struct {
     double spread,travel,recent_spread,recent_travel,since_rest;
+    double signed_spread,origin_mm;       // negative when closing; the separation at rest, in mm
     bool opposed,share,recent,system;
+    bool context;                         // the pair landed just after scrolling
+    bool held;                            // read as a pinch, but lacked room or reach
 } HWMPlanePinchReading;
 typedef struct {
     bool tracking,engaged,scroll,blocked;
@@ -88,6 +121,10 @@ typedef struct {
     double backlog,backlog_rate;          // zoom accrued before the pair engaged, still to pay out, and how fast
     double system_pinch;                  // set by the caller: when the system last reported a magnify, on the frame clock
     double rest_time;                     // when the pair was last at rest
+    bool at_full;                         // set by the caller: the plane is at 100%, so parting fingers zoom nothing
+    double sensor_mm;                     // set by the caller: the sensor's width; 160 when unknown
+    double scroll_seen;                   // set by the caller: when scrolling was last seen, on the frame clock
+    bool scroll_context;                  // the pair landed within HWM_PINCH_SCROLL_CONTEXT of scroll_seen
     HWMPlanePinchReading reading;
     HWMPlanePinchSample history[HWM_PINCH_HISTORY]; int history_count,history_next;
 } HWMPlanePinch;
@@ -115,6 +152,7 @@ static inline void hwm_plane_pinch_rebase(HWMPlanePinch *p,const HWMPlaneContact
     p->origin_x=(contacts[0].x+contacts[1].x)*.5; p->origin_y=(contacts[0].y+contacts[1].y)*.5;
     p->still[0]=contacts[0]; p->still[1]=contacts[1]; p->still_time=time;
     p->pinch_since=-1; p->pinch_opposed=false; p->rest_time=time;
+    p->reading.held=false;
     p->history_count=0; p->history_next=0;
     hwm_plane_pinch_record(p,separation,p->origin_x,p->origin_y);
 }
@@ -174,7 +212,9 @@ static inline int hwm_plane_pinch_sample(HWMPlanePinch *p,uintptr_t device,const
     double separation=hwm_plane_pinch_separation(contacts,aspect);
     if(!continuous) {
         // A new pair (or a replaced finger): measure from here.
-        *p=(HWMPlanePinch){.tracking=true,.device=device,.time=time,.aspect=aspect,.pair_time=time,.separation=separation};
+        bool context=p->scroll_seen>0 && time-p->scroll_seen<HWM_PINCH_SCROLL_CONTEXT;
+        *p=(HWMPlanePinch){.tracking=true,.device=device,.time=time,.aspect=aspect,.pair_time=time,.separation=separation,
+                           .at_full=p->at_full,.sensor_mm=p->sensor_mm,.scroll_seen=p->scroll_seen,.scroll_context=context};
         p->contacts[0]=contacts[0]; p->contacts[1]=contacts[1];
         hwm_plane_pinch_rebase(p,contacts,separation,time);
         return was_engaged ? HWM_PINCH_END : HWM_PINCH_NONE;
@@ -250,13 +290,22 @@ static inline int hwm_plane_pinch_sample(HWMPlanePinch *p,uintptr_t device,const
         opposed=along[0]*along[1]>0 && fmin(fabs(along[0]),fabs(along[1]))>=HWM_PINCH_OPPOSE*fabs(along[0]+along[1]);
     }
     bool share=spread>=HWM_PINCH_SHARE*travel;
-    bool clear=opposed && spread>=HWM_PINCH_CLEAR && spread>=HWM_PINCH_CLEAR_SHARE*travel;
+    bool context=p->scroll_context;
+    double size=context ? 2 : 1;
+    bool clear=opposed && spread>=HWM_PINCH_CLEAR*size && spread>=HWM_PINCH_CLEAR_SHARE*travel;
+    bool lenient=share && spread>=HWM_PINCH_LENIENT*size && (!context || spread>=HWM_PINCH_CONTEXT_SHARE*travel);
     bool decide=motion>=HWM_PINCH_DECIDE;
     bool apart=separation>=HWM_PINCH_MIN_SEPARATION && p->origin_separation>=HWM_PINCH_MIN_SEPARATION;
     bool system=p->system_pinch>=p->pair_time && p->system_pinch>0 && fabs(time-p->system_pinch)<=HWM_PINCH_SYSTEM;
-    p->reading=(HWMPlanePinchReading){spread,travel,recent_spread,recent_travel,time-p->rest_time,opposed,share,recent,system};
-    if(system && apart && spread>=HWM_PINCH_REST) return hwm_plane_pinch_engage(p,separation,since,delta);
-    bool pinch=(clear || (decide && share)) && recent && apart;
+    double sensor_mm=p->sensor_mm>=40 && p->sensor_mm<=400 ? p->sensor_mm : 160;
+    bool closing=signed_spread<0;
+    bool room=closing || !p->at_full;
+    bool far=!closing || p->origin_separation*sensor_mm>=HWM_PINCH_CLOSE_FROM_MM;
+    p->reading=(HWMPlanePinchReading){spread,travel,recent_spread,recent_travel,time-p->rest_time,signed_spread,
+                                      p->origin_separation*sensor_mm,opposed,share,recent,system,context,p->reading.held};
+    if(system && apart && room && spread>=(context ? HWM_PINCH_CLEAR : HWM_PINCH_REST)) return hwm_plane_pinch_engage(p,separation,since,delta);
+    bool pinch=(clear || (decide && lenient)) && recent && apart;
+    if(pinch && !(room && far)) { p->reading.held=true; pinch=false; }
     if(!pinch) {
         p->pinch_since=-1; p->pinch_opposed=false;
         if(decide && !share && !recent) p->scroll=true;

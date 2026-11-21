@@ -58,6 +58,10 @@ test:
 	./build/plane_pan_resample_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined tests/plane_pinch_test.c -o build/plane_pinch_test
 	./build/plane_pinch_test
+	$(CC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined tests/plane_pinch_zone_test.c -o build/plane_pinch_zone_test
+	./build/plane_pinch_zone_test
+	$(CC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined tests/plane_displays_test.c -o build/plane_displays_test
+	./build/plane_displays_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -Wno-unused-function -fsanitize=address,undefined tests/plane_multitouch_test.m -framework Cocoa -o build/plane_multitouch_test
 	./build/plane_multitouch_test
 	$(CC) -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined tests/plane_transform_test.m -framework Cocoa -o build/plane_transform_test
@@ -89,6 +93,8 @@ test:
 	$(MAKE) test-plane-visibility-failure
 	$(CC) -std=c11 -Wall -Wextra -Werror -Wno-unused-function -fsanitize=address,undefined -g tests/plane_border_test.m -framework Cocoa -o build/plane_border_test
 	./build/plane_border_test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Wno-unused-function -fsanitize=address,undefined -g tests/plane_labels_test.m -framework Cocoa -o build/plane_labels_test
+	./build/plane_labels_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -Wno-unused-function -fsanitize=address,undefined -g tests/plane_preview_test.m -framework Cocoa -o build/plane_preview_test
 	./build/plane_preview_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -Wno-unused-function -fsanitize=address,undefined -g tests/plane_resize_session_test.m -framework Cocoa -o build/plane_resize_session_test

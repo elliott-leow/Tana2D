@@ -600,3 +600,131 @@ These runs used a different window set from the table above, and more
 precise CPU counters, so their absolute numbers are not comparable with it.
 Restarting Dock mid-session reopened the connection with no failed moves or
 dropped frames, and left no extra sockets open in the manager.
+
+## Smoothness and stall pass (2026-11-12)
+
+Measured on the development Mac (macOS 27.2, 60 Hz), on the user's windows.
+Pans are the scripted 100% glides from the 2026-11-07 pass (`strip pan` ±160/±60,
+0.27 s apart). Stalls are from `strip pacing`, which now names the slowest
+part of an event (see "Naming stalls" below).
+
+### The hop at the end of a pan
+
+At 100% a window rides on WindowServer moves while the camera moves and is
+placed through Accessibility at whole points once it rests. Every one of the
+user's windows had a world position ending in .5. While riding, they moved on
+the display's half-point pixel grid; at rest they were put on `round(world)`.
+So about 0.1 s after a pan stopped, every window hopped one point (seen live:
+860 then 861). The renderer now moves a scale-1 window by the same whole-point
+offset during motion that it rests at, phased in while a zoom lands on 100%.
+After the change, glides end on the frame they rest at (16, 17, 18, 19: no
+late step). `tests/strip_runtime_test.m` has a half-point case that fails
+without it.
+
+### Held three-finger pans
+
+The camera of a held pan is where the fingers are plus a lead, predicted from
+a straight line through the last 50 ms of trackpad reports. Replaying pans
+through that code showed three kinds of step the eye reads as judder:
+
+- when the fingers stopped, the prediction ran on and then snapped back about
+  15 points in one frame;
+- sensor noise near a stop gave several small back-steps;
+- the first frames of a pan jumped double.
+
+`hwm_pan_present` (src/plane_pan_resample.h) now sits between the prediction
+and the camera:
+
+- The camera only moves the way the fingers are going.
+- A correction against that direction is carried, and paid back at a third of
+  the fingers' travel.
+- A resting hand holds still (steps of 0.6 point or less).
+- The lead is trusted only from a fit of four or more reports over at least
+  20 ms.
+
+`tests/plane_pan_resample_test.c` replays a stop, a cruise, a resting hand, a
+turn back and an uneven hand at 90 and 120 Hz report rates; it fails with the
+old pass-through. This is checked offline only: no tool here can produce
+three-finger input.
+
+### Menu focus check without Accessibility
+
+Focus that follows a gesture is held back while a menu is open. The check
+asked each tracked menu for its role, its window and whether that window was
+ordered in: two Accessibility round trips a menu, each allowed 0.1 s, on the
+thread that draws frames. The user's session had a 498 ms stall with the
+pointer moving during motion. The check now reads only the process
+(`AXUIElementGetPid`, which is local, and `kill(pid, 0)`) and one WindowServer
+window list, cached for 0.25 s. `tests/menu_focus_guard_test.m` checks one
+window list per check and that a missed close is cleared.
+
+### Window open and close
+
+The user's own session recorded WINDOW_CREATED at up to 687 ms (one stall of
+320 ms during motion) and WINDOW_DESTROYED at up to 949 ms, 147 ms on average.
+A probe app whose main thread sleeps for 400 ms after showing or closing its
+window reproduced both:
+
+| Worst event, 3 runs | Before | Where | After |
+| --- | --- | --- | --- |
+| Opening, app busy | 429 ms | 427 ms in `ax_window_id` | 22 ms, 21 of them adding notifications |
+| Closing, app busy | 402 ms | 402 ms in `window_unobserve` | 14 ms, 12 of them `window_release` |
+| Opening, app idle | 24 ms | `window_create`, about 11 round trips | 2 to 16 ms |
+
+- **The new window's id is asked off the frame thread.** It is asked on the
+  per-application serial queue that already answers move and resize
+  notifications, and `WINDOW_CREATED` carries the answer.
+- **A new window's attributes are read in one round trip.** Position, size,
+  role, subrole, title, parent, modal, minimized and fullscreen now come from
+  one `AXUIElementCopyMultipleAttributeValues` call. The two settable checks
+  remain, and are skipped when that read timed out. Against the 14 windows
+  open at the time, the old reads and the batched read gave identical
+  answers; per window, 0.8 to 1.8 ms before and 0.27 ms batched.
+- **A closed window's notifications are removed with a 10 ms timeout.**
+  Tested directly, a destroyed window's element answers every removal with
+  `kAXErrorInvalidUIElement`, even from an idle application (0.6 ms). Only
+  the first removal waits for the application, so the removals need nothing
+  from it. A per-element timeout does bound `AXObserverRemoveNotification`. A
+  window whose application does not answer in time is parked, not freed: its
+  registrations name it as their context. Its `id_ptr` is cleared, so a late
+  notification is ignored as a queued one is, and the removal is asked again
+  at the next release, or the window is freed once its process has gone.
+- **A new window is admitted once its application has settled it, without
+  asking on the frame thread.** 20 ms after the announcement, the
+  application is asked on its own queue whether the window is modal. A
+  prompt answer (under 4 ms) means its main thread is idle and has run the
+  setup it had queued. A slow one waits another 20 ms, up to ten times.
+  `WINDOW_ADMIT` now costs 2 to 5 ms on the frame thread, all of it placing
+  the tile. Opening to tile took 6 to 26 ms, against 30 to 49 ms with the
+  50 ms hold this replaced. See VERIFICATION.md, 2026-11-12.
+
+Still synchronous on the frame thread: adding a new window's three
+notifications, `application_observe` at launch (36 to 53 ms for the probe),
+asking which window an application has focused, and the fullscreen probe.
+
+After these changes, 40 scripted pan glides (730 frames) dropped no frame;
+the slowest named part of any frame was the state save, at 1 ms.
+
+### Naming stalls
+
+`EVENT_SECTION(name, ...)` (vendor/yabai/src/event_loop.c) times leaf work
+inside an event. `strip pacing` reports:
+
+- the slowest section of the worst stall (`stall_section`, `stall_section_ms`);
+- the slowest section of the worst frame (`tick_section`, `tick_section_ms`);
+- per event type, `max_section` and `max_section_ms`.
+
+Sections cover the parts of a frame (render, preview, border, labels,
+underlap, batch release, reveals, fullscreen probe, feedback, state save and
+others), window open, close and application launch, pointer focus, and the
+menu and popup checks. `strip transport` now also counts helper waits outside
+deferred frame replies (`command_wait_total_ms`, `command_wait_max_ms`):
+ordinary commands, which share one 250 ms deadline a batch, unbatched
+commands, and handing a frame over.
+
+One frame in an earlier benchmark took 491 ms, inside the part of the frame
+that releases the helper batch. Nothing then counted those waits. It has not
+come back in about 4,200 frames of benchmark since: no frame dropped, the
+worst frame 7 to 9 ms (underlap, render or state save), and helper waits at
+most 1 ms. If it returns, `tick_section` and `command_wait_max_ms` will say
+whether it was the helper.

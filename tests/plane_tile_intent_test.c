@@ -3,100 +3,157 @@
 #include <stdio.h>
 #include "../src/plane_tile_intent.h"
 static void near(double a,double b) { assert(fabs(a-b)<1e-9); }
-static void test_evidence(void)
+#define FRAME (1.0/120)
+
+/* Feed a still pointer for `seconds` of frames; returns the final armed state. */
+static bool rest(HWMPlaneTileIntent *e,double *t,double x,double y,uint64_t target,double seconds)
 {
-    HWMPlaneRect p={400,100,300,250},o={280,100,300,250},m=o;
-    HWMPlaneTileEvidence e={0};
-    /* Already partially overlapping: a gentle approach and small motion
-     * throughout the interval arms without a precise stationary pause. */
-    assert(!hwm_plane_tile_evidence_update(&e,0,m,o,p,1,true));
-    m.x=300; assert(!hwm_plane_tile_evidence_update(&e,.10,m,o,p,1,true));
-    m.x=304; assert(!hwm_plane_tile_evidence_update(&e,.18,m,o,p,1,true));
-    m.x=308; assert(hwm_plane_tile_evidence_update(&e,.26,m,o,p,1,true));
-    m.x=304; assert(hwm_plane_tile_evidence_update(&e,.30,m,o,p,1,true));
-    m.x=285; assert(!hwm_plane_tile_evidence_update(&e,.35,m,o,p,1,true));
-    /* A slow continued retreat must not re-arm between distance thresholds. */
-    for(int i=0;i<20;i++) {
-        m.x=284-i;
-        assert(!hwm_plane_tile_evidence_update(&e,.40+i*.1,m,o,p,1,true));
+    bool armed=false;
+    for(int i=0;i<(int)lround(seconds*120);i++) { *t+=FRAME; armed=hwm_plane_tile_intent_update(e,*t,x,y,target,true); }
+    return armed;
+}
+static void test_intent(void)
+{
+    HWMPlaneTileIntent e; double t=0;
+    /* Arrives quickly, slows, and pauses: offered about a tenth of a second later. */
+    hwm_plane_tile_intent_reset(&e);
+    for(int i=0;i<20;i++) { t+=FRAME; assert(!hwm_plane_tile_intent_update(&e,t,i*15.0,0,i<10?0:7,true)); }
+    assert(!rest(&e,&t,285,0,7,.1));
+    assert(rest(&e,&t,285,0,7,.1));
+    /* Once offered, moving freely inside the target keeps it, however fast. */
+    for(int i=0;i<10;i++) { t+=FRAME; assert(hwm_plane_tile_intent_update(&e,t,285+i*30,0,7,true)); }
+    /* Leaving withdraws it; coming back needs a fresh pause. */
+    t+=FRAME; assert(!hwm_plane_tile_intent_update(&e,t,700,0,0,true));
+    t+=FRAME; assert(!hwm_plane_tile_intent_update(&e,t,560,0,7,true));
+    assert(!rest(&e,&t,560,0,7,.05));
+    assert(rest(&e,&t,560,0,7,.2));
+    /* A different target is a different offer. */
+    t+=FRAME; assert(!hwm_plane_tile_intent_update(&e,t,560,0,9,true));
+
+    /* A steady sweep across a target never stops long enough. */
+    hwm_plane_tile_intent_reset(&e); t=0;
+    for(int i=0;i<200;i++) { t+=FRAME; assert(!hwm_plane_tile_intent_update(&e,t,i*6.0,0,7,true)); } // 720 pt/s
+    /* A slow, careful glide over a target is a pause. */
+    hwm_plane_tile_intent_reset(&e); t=0;
+    bool armed=false;
+    for(int i=0;i<60 && !armed;i++) { t+=FRAME; armed=hwm_plane_tile_intent_update(&e,t,i*2.0,0,7,true); } // 240 pt/s
+    assert(armed);
+
+    /* The window under the pointer when the drag began needs travel or a leave. */
+    hwm_plane_tile_intent_reset(&e); t=0;
+    t+=FRAME; assert(!hwm_plane_tile_intent_update(&e,t,100,100,7,true));
+    assert(!rest(&e,&t,130,100,7,1));
+    assert(!rest(&e,&t,148.5,100,7,.05));
+    assert(rest(&e,&t,148.5,100,7,.2)); // 48.5 points from the start.
+    hwm_plane_tile_intent_reset(&e); t=0;
+    t+=FRAME; hwm_plane_tile_intent_update(&e,t,100,100,7,true);
+    t+=FRAME; hwm_plane_tile_intent_update(&e,t,110,100,0,true);   // Left it...
+    t+=FRAME; hwm_plane_tile_intent_update(&e,t,100,100,7,true);   // ...and came back.
+    assert(rest(&e,&t,100,100,7,.25));
+
+    /* Release latches; nothing arms afterwards. */
+    hwm_plane_tile_intent_reset(&e); t=0;
+    t+=FRAME; hwm_plane_tile_intent_update(&e,t,0,0,7,true);
+    t+=FRAME; assert(!hwm_plane_tile_intent_update(&e,t,0,0,7,false));
+    assert(!rest(&e,&t,0,0,7,1));
+    hwm_plane_tile_intent_reset(&e); t=0;
+    t+=FRAME; hwm_plane_tile_intent_update(&e,t,-100,0,0,true);
+    assert(rest(&e,&t,0,0,7,.25));
+    t+=FRAME; assert(hwm_plane_tile_intent_update(&e,t,900,0,0,false)); // What was offered at release stays.
+    t+=FRAME; assert(hwm_plane_tile_intent_update(&e,t,900,0,0,true));
+
+    /* Time running backwards or non-finite input resets rather than arming. */
+    hwm_plane_tile_intent_reset(&e); t=1;
+    assert(!rest(&e,&t,0,0,7,.05));
+    assert(!hwm_plane_tile_intent_update(&e,.5,0,0,7,true));
+    assert(!hwm_plane_tile_intent_update(&e,t,NAN,0,7,true));
+}
+static void test_groups(void)
+{
+    HWMPlaneRect slot;
+    HWMPlaneRect block={100,50,1200,900};
+    assert(hwm_plane_split_slot(block,2,0,12,&slot)); near(slot.x,100); near(slot.width,594);
+    assert(hwm_plane_split_slot(block,2,1,12,&slot)); near(slot.x,706); near(slot.width,594); near(slot.height,900);
+    assert(hwm_plane_split_slot((HWMPlaneRect){0,0,1686,1046},2,1,12,&slot)); near(slot.x,849); near(slot.width,837);
+    assert(hwm_plane_split_slot((HWMPlaneRect){0,0,1201,900},3,2,12,&slot)); near(slot.x,808); near(slot.width,393); // Remainder last.
+    assert(!hwm_plane_split_slot(block,2,2,12,&slot) && !hwm_plane_split_slot(block,0,0,12,&slot));
+
+    /* Two halves, a stranger, and a third in a different row. */
+    HWMPlaneRect rects[]={{706,50,594,900},{100,50,594,900},{2000,50,300,250},{100,1000,594,900}};
+    HWMPlaneSplit split;
+    assert(hwm_plane_split_find(rects,4,0,1200,900,12,&split));
+    assert(split.count==2 && split.members[0]==1 && split.members[1]==0);
+    near(split.block.x,100); near(split.block.y,50); near(split.block.width,1200);
+    assert(hwm_plane_split_find(rects,4,1,1200,900,12,&split) && split.members[1]==0);
+    assert(!hwm_plane_split_find(rects,4,2,1200,900,12,&split));
+    assert(!hwm_plane_split_find(rects,4,3,1200,900,12,&split));
+    /* A terminal that kept whole cells is still in its column; one that grew is not. */
+    rects[0].width=588; rects[0].height=884;
+    assert(hwm_plane_split_find(rects,4,1,1200,900,12,&split));
+    rects[0].width=640;
+    assert(!hwm_plane_split_find(rects,4,1,1200,900,12,&split));
+    rects[0].width=594; rects[0].x+=5;
+    assert(!hwm_plane_split_find(rects,4,1,1200,900,12,&split));
+    /* Thirds are found as thirds, not as a pair of halves. */
+    HWMPlaneRect thirds[]={{0,0,392,900},{404,0,392,900},{808,0,392,900}};
+    for(size_t i=0;i<3;i++) {
+        assert(hwm_plane_split_find(thirds,3,i,1200,900,12,&split) && split.count==3);
+        assert(split.members[0]==0 && split.members[1]==1 && split.members[2]==2);
     }
-    /* A new, closer approach can start fresh evidence. */
-    m.x=313; assert(!hwm_plane_tile_evidence_update(&e,2.5,m,o,p,1,true));
-    assert(!hwm_plane_tile_evidence_update(&e,2.6,m,o,p,1,true));
-    assert(hwm_plane_tile_evidence_update(&e,2.76,m,o,p,1,true));
-    hwm_plane_tile_evidence_reset(&e);
-    /* Too little movement cannot arm, even after a long hold. */
-    m=o; assert(!hwm_plane_tile_evidence_update(&e,0,m,o,p,1,true));
-    m.x+=10; assert(!hwm_plane_tile_evidence_update(&e,1,m,o,p,1,true));
-    assert(!hwm_plane_tile_evidence_update(&e,2,m,o,p,1,true));
-    hwm_plane_tile_evidence_reset(&e);
-    /* A fast pass through the peer never settles and cannot arm. */
-    o.x=0; m=o; assert(!hwm_plane_tile_evidence_update(&e,0,m,o,p,1,true));
-    m.x=280; assert(!hwm_plane_tile_evidence_update(&e,.1,m,o,p,1,true));
-    m.x=400; assert(!hwm_plane_tile_evidence_update(&e,.2,m,o,p,1,true));
-    m.x=520; assert(!hwm_plane_tile_evidence_update(&e,.3,m,o,p,1,true));
-    hwm_plane_tile_evidence_reset(&e);
-    o.x=280; m=o; assert(!hwm_plane_tile_evidence_update(&e,0,m,o,p,1,true));
-    m.x=300; assert(!hwm_plane_tile_evidence_update(&e,.1,m,o,p,1,true));
-    assert(!hwm_plane_tile_evidence_update(&e,.5,m,o,p,1,false));
-    assert(!hwm_plane_tile_evidence_update(&e,.7,m,o,p,1,true));
-    hwm_plane_tile_evidence_reset(&e);
-    m=o; assert(!hwm_plane_tile_evidence_update(&e,0,m,o,p,1,true));
-    m.x=300; assert(!hwm_plane_tile_evidence_update(&e,.1,m,o,p,1,true));
-    assert(hwm_plane_tile_evidence_update(&e,.26,m,o,p,1,true));
-    m.x=280; assert(!hwm_plane_tile_evidence_update(&e,.27,m,o,p,1,false));
-    /* Release latches the offer but later frames still cancel an outward move. */
-    hwm_plane_tile_evidence_reset(&e);
-    m=o; assert(!hwm_plane_tile_evidence_update(&e,0,m,o,p,1,true));
-    m.x=300; assert(!hwm_plane_tile_evidence_update(&e,.1,m,o,p,1,true));
-    assert(hwm_plane_tile_evidence_update(&e,.26,m,o,p,1,true));
-    assert(hwm_plane_tile_evidence_update(&e,.27,m,o,p,1,false));
-    m.x=297; assert(hwm_plane_tile_evidence_update(&e,.30,m,o,p,1,false));
-    m.x=280; assert(!hwm_plane_tile_evidence_update(&e,.35,m,o,p,1,false));
-    m.x=300; assert(!hwm_plane_tile_evidence_update(&e,.5,m,o,p,1,false));
-    /* Exactly stacked windows can express intent with a larger move and
-     * longer settling interval, while small adjustments do not arm. */
-    hwm_plane_tile_evidence_reset(&e);
-    o=p; m=o; assert(!hwm_plane_tile_evidence_update(&e,0,m,o,p,1,true));
-    m.x+=20; assert(!hwm_plane_tile_evidence_update(&e,.1,m,o,p,1,true));
-    assert(!hwm_plane_tile_evidence_update(&e,.4,m,o,p,1,true));
-    m.x=434; assert(!hwm_plane_tile_evidence_update(&e,.5,m,o,p,1,true));
-    m.x=436; assert(!hwm_plane_tile_evidence_update(&e,.6,m,o,p,1,true));
-    assert(hwm_plane_tile_evidence_update(&e,.71,m,o,p,1,true));
-    m.x=450; assert(!hwm_plane_tile_evidence_update(&e,.8,m,o,p,1,true));
+    assert(!hwm_plane_split_find(thirds,2,0,1200,900,12,&split)); // A missing column breaks the group.
+    /* A single full-screen window is not a group. */
+    HWMPlaneRect whole={0,0,1200,900};
+    assert(!hwm_plane_split_find(&whole,1,0,1200,900,12,&split));
+}
+static void test_index(void)
+{
+    HWMPlaneRect one={400,0,300,250};
+    assert(hwm_plane_split_index(&one,1,500,-1)==0);
+    assert(hwm_plane_split_index(&one,1,600,-1)==1);
+    /* Hysteresis: 8% of the width either side of the middle (550 +/- 24). */
+    assert(hwm_plane_split_index(&one,1,560,1)==1 && hwm_plane_split_index(&one,1,530,1)==1);
+    assert(hwm_plane_split_index(&one,1,520,1)==0);
+    assert(hwm_plane_split_index(&one,1,570,0)==0 && hwm_plane_split_index(&one,1,580,0)==1);
+    HWMPlaneRect pair[]={{0,0,594,900},{606,0,594,900}};
+    assert(hwm_plane_split_index(pair,2,100,-1)==0);
+    assert(hwm_plane_split_index(pair,2,500,-1)==1);
+    assert(hwm_plane_split_index(pair,2,600,-1)==1);  // The gap between them.
+    assert(hwm_plane_split_index(pair,2,800,-1)==1);
+    assert(hwm_plane_split_index(pair,2,1000,-1)==2);
+}
+static void test_blocks_and_plans(void)
+{
+    HWMPlaneRect target={400,200,300,250},block;
+    /* At 100% the block is the screen in view. */
+    assert(hwm_plane_split_block(target,(HWMPlaneRect){30,40,1200,900},1,&block));
+    near(block.x,30); near(block.y,40); near(block.width,1200); near(block.height,900);
+    /* Zoomed out it forms around the target, top level with it, still screen-sized. */
+    for(int i=0;i<3;i++) {
+        double scale=(double[]){.25,.5,.9}[i];
+        assert(hwm_plane_split_block(target,(HWMPlaneRect){0,0,1200/scale,900/scale},scale,&block));
+        near(block.x,-50); near(block.y,200); near(block.width,1200); near(block.height,900);
+    }
+    /* Between 90% and 100% the two blend. */
+    assert(hwm_plane_split_block(target,(HWMPlaneRect){0,0,1200/.95,900/.95},.95,&block));
+    assert(block.x<0 && block.x>-50 && block.width==1200);
+    assert(!hwm_plane_split_block(target,(HWMPlaneRect){0,0,1200,900},1.5,&block));
+    assert(!hwm_plane_split_block((HWMPlaneRect){0,0,NAN,1},(HWMPlaneRect){0,0,1200,900},1,&block));
+
+    HWMPlaneTilePlan plan;
+    assert(hwm_plane_split_plan((HWMPlaneRect){0,0,1200,900},2,1,12,&plan));
+    assert(plan.count==2 && plan.moving==1); near(plan.slots[1].x,606); near(plan.slots[0].width,594);
+    assert(hwm_plane_split_plan((HWMPlaneRect){0,0,1686,1046},3,0,12,&plan)); near(plan.slots[2].x,1132);
+    assert(!hwm_plane_split_plan((HWMPlaneRect){0,0,1200,900},4,0,12,&plan));  // 291-point columns.
+    assert(!hwm_plane_split_plan((HWMPlaneRect){0,0,1200,900},5,0,12,&plan));
+    assert(!hwm_plane_split_plan((HWMPlaneRect){0,0,1200,900},2,2,12,&plan));
+    assert(!hwm_plane_split_plan((HWMPlaneRect){0,0,1200,100},2,0,12,&plan));
+    assert(!hwm_plane_split_plan((HWMPlaneRect){0,0,1200,900},2,0,-1,&plan));
 }
 int main(void)
 {
-    test_evidence();
-    HWMPlaneRect v={100,50,1200,900},m={0,100,300,250},p={400,100,300,250};
-    HWMPlaneTilePlan plan,sentinel={0};
-    /* A small pair at 100% still means two resized halves, never native-size
-     * docking. Initial dimensions and approach from above do not change that. */
-    for(int side=0;side<2;side++) {
-        assert(hwm_plane_tile_plan(m,p,v,1,side,12,true,true,&plan));
-        assert(plan.split);
-        HWMPlaneRect a=side?plan.peer:plan.moving,b=side?plan.moving:plan.peer;
-        near(a.x,100);near(a.y,50);near(a.width,594);near(a.height,900);
-        near(b.x,706);near(b.width,594);near(b.height,900);
-    }
-    for(int i=0;i<3;i++) {
-        double scale=(double[]){.25,.5,1}[i];
-        HWMPlaneRect world={0,0,1200/scale,900/scale};
-        assert(hwm_plane_tile_plan(m,p,world,scale,0,12,true,true,&plan));
-        near(plan.moving.width,594);near(plan.peer.width,594);
-        near(plan.moving.height,900);near(plan.peer.height,900);
-        near(plan.peer.x-plan.moving.x,606);
-    }
-    assert(!hwm_plane_tile_plan(m,p,v,1,2,12,true,true,&plan));
-    assert(!hwm_plane_tile_plan(m,p,v,1,0,12,false,true,&plan));
-    assert(!hwm_plane_tile_plan(m,p,v,1,0,12,true,false,&plan));
-    assert(!hwm_plane_tile_plan(m,p,(HWMPlaneRect){0,0,400,300},1,0,12,true,true,&plan));
-    assert(!hwm_plane_tile_plan(m,p,v,NAN,0,12,true,true,&sentinel));
-    assert(!hwm_plane_tile_plan(m,p,v,1,0,-1,true,true,&sentinel));
-    assert(!sentinel.split);
-    HWMPlaneRect moved={250,100,300,250};
-    assert(hwm_plane_tile_horizontal_side(moved,p,(HWMPlanePoint){0,0},-1)==0);
-    assert(hwm_plane_tile_horizontal_side((HWMPlaneRect){400,-100,300,250},p,(HWMPlanePoint){800,0},-1)==1);
-    assert(hwm_plane_tile_horizontal_side((HWMPlaneRect){410,100,300,250},p,(HWMPlanePoint){0,0},0)==0);
-    puts("overlap drag intention and equal side-by-side half-screen plans passed");
+    test_intent();
+    test_groups();
+    test_index();
+    test_blocks_and_plans();
+    puts("pointer tiling intent, split groups, column choice and plans passed");
 }

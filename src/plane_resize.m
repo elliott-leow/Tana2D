@@ -87,7 +87,7 @@ static void hwm_plane_click_native_scroll(CGEventRef event)
     last=now;
     CGPoint point=CGEventGetLocation(event),local; uint32_t id=0; int owner=0;
     SLSFindWindowAndOwner(g_connection,0,1,0,&point,&local,&id,&owner);
-    if(owner==g_connection && hwm_plane_border_owns(id)) SLSFindWindowAndOwner(g_connection,id,-1,0,&point,&local,&id,&owner);
+    hwm_plane_overlay_look_through(&point,&local,&id,&owner);
     bool managed=false;
     os_unfair_lock_lock(&hwm_resize_hit_lock);
     for(size_t i=0;i<hwm_resize_hit_count;i++) if(hwm_resize_hits[i].id==id) { managed=true; break; }
@@ -100,8 +100,8 @@ static bool hwm_plane_content_hit(CGEventRef event,uint32_t *window)
     CGPoint point=CGEventGetLocation(event),local; uint32_t id=0; int owner=0;
     SLSFindWindowAndOwner(g_connection,0,1,0,&point,&local,&id,&owner);
     if(owner==g_connection) {
-        if(!hwm_plane_border_owns(id)) return false;
-        SLSFindWindowAndOwner(g_connection,id,-1,0,&point,&local,&id,&owner);
+        if(!hwm_plane_overlay_owns(id)) return false;
+        hwm_plane_overlay_look_through(&point,&local,&id,&owner);
     }
     HWMPlaneResizeHit hit={0};
     os_unfair_lock_lock(&hwm_resize_hit_lock);
@@ -122,8 +122,8 @@ static bool hwm_plane_center_click(CGEventRef event)
     CGPoint point=CGEventGetLocation(event),local; uint32_t id=0; int owner=0;
     SLSFindWindowAndOwner(g_connection,0,1,0,&point,&local,&id,&owner);
     if(owner==g_connection) {
-        if(!hwm_plane_border_owns(id)) return false;
-        SLSFindWindowAndOwner(g_connection,id,-1,0,&point,&local,&id,&owner);
+        if(!hwm_plane_overlay_owns(id)) return false;
+        hwm_plane_overlay_look_through(&point,&local,&id,&owner);
     }
     HWMPlaneResizeHit hit={0}; double scale; bool animating;
     os_unfair_lock_lock(&hwm_resize_hit_lock);
@@ -170,8 +170,8 @@ static bool hwm_plane_resize_event(CGEventType type,CGEventRef event)
         CGPoint local; int owner=0;
         SLSFindWindowAndOwner(g_connection,0,1,0,&point,&local,&id,&owner);
         if(owner==g_connection) {
-            if(!hwm_plane_border_owns(id)) return false; // Keep interactive native panels intact.
-            SLSFindWindowAndOwner(g_connection,id,-1,0,&point,&local,&id,&owner);
+            if(!hwm_plane_overlay_owns(id)) return false; // Keep interactive native panels intact.
+            hwm_plane_overlay_look_through(&point,&local,&id,&owner);
         }
         os_unfair_lock_lock(&hwm_resize_hit_lock);
         for(size_t i=0;i<hwm_resize_hit_count;i++) if(hwm_resize_hits[i].id==id && hwm_resize_hits[i].resizable) {

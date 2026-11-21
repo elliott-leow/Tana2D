@@ -224,6 +224,12 @@ static bool hwm_render_closing(double now)
 {
     bool active=false;
     table_for(struct window *w,g_window_manager.window, {
+        if(w->strip_close_restore_at>0) {
+            /* Still here after the request had time to land: the application
+             * declined, or is asking first (a save sheet). */
+            if(now>=w->strip_close_restore_at) { w->strip_close_restore_at=0; scripting_addition_set_opacity(w->id,w->strip_close_alpha,.14); }
+            else active=true;
+        }
         if(!w->strip_close_pending) continue;
         double t=(now-w->strip_close_start)/HWMCloseDuration;
         if(t<1) {
@@ -235,10 +241,13 @@ static bool hwm_render_closing(double now)
             w->strip_close_pending=false;
             // The window is invisible here, so returning it to full size cannot flash.
             hwm_scale_center(w->id,&w->strip_close_scaled,1);
-            // AXClose preserves normal save prompts. Restore opacity even if
-            // the application refuses to close or presents a confirmation.
+            // AXClose preserves normal save prompts. Opacity comes back if
+            // the application refuses to close or presents a confirmation,
+            // but not at once: restored with the request, an application
+            // that takes a moment to close (Electron, close animations)
+            // faded back in over its neighbours before it went.
             hwm_close_submit(w);
-            scripting_addition_set_opacity(w->id,w->strip_close_alpha,.14);
+            w->strip_close_restore_at=now+.3; active=true;
         }
     })
     return active;
@@ -262,5 +271,6 @@ static void hwm_cancel_closing(void)
             hwm_scale_center(w->id,&w->strip_close_scaled,1);
             scripting_addition_set_opacity(w->id,w->strip_close_alpha,0);
         }
+        if(w->strip_close_restore_at>0) { w->strip_close_restore_at=0; scripting_addition_set_opacity(w->id,w->strip_close_alpha,0); }
     })
 }

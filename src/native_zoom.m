@@ -209,6 +209,10 @@ static bool hwm_zoom_render_native(struct view *view,double now)
                                   round(bounds.origin.y)+round(w->strip_world_y)-round(camera_y),w->strip_width,w->strip_height);
         bool hidden=hwm_workflow_tab_hidden(w) || !CGRectIntersectsRect(desired,screen);
         if(hidden) { hwm_visibility_set(w,true,CGRectNull);continue; }
+        /* Mostly over another display: a native frame there would make macOS
+         * give the window to that display's desktop. It is drawn by its
+         * transform alone and its native frame stays (plane_displays.m). */
+        bool spills=hwm_planes_spills(desired);
         CGRect native=CGRectNull;
         if(!hwm_zoom_bounds_lookup(snap_ids,snap_bounds,snap_found,snap_count,w->id,&native)) {pending=unready=true;continue;}
         // A display-sized frame may be native fullscreen: ask before placing it.
@@ -218,15 +222,15 @@ static bool hwm_zoom_render_native(struct view *view,double now)
            (fabs(native.size.width-w->strip_width)>1 || fabs(native.size.height-w->strip_height)>1)) {
             w->strip_width=desired.size.width=native.size.width;w->strip_height=desired.size.height=native.size.height;
         }
-        bool project=w->strip_plane_scaled ?
-            !CGRectEqualToRect(w->strip_last_frame,desired) || w->strip_last_plane_scale!=1 :
+        bool project=w->strip_plane_carried || w->strip_plane_scaled || spills ?
+            w->strip_plane_carried || !w->strip_plane_scaled || !CGRectEqualToRect(w->strip_last_frame,desired) || w->strip_last_plane_scale!=1 :
             fabs(native.origin.x-desired.origin.x)>1.1 || fabs(native.origin.y-desired.origin.y)>1.1 ||
             fabs(native.size.width-desired.size.width)>1.1 || fabs(native.size.height-desired.size.height)>1.1;
         if(project) {
             if(!batched) {hwm_batch_begin_plane();batched=true;}
             if(!scripting_addition_set_plane_transform_xy(w->id,desired.origin.x,desired.origin.y,
                  desired.size.width/native.size.width,desired.size.height/native.size.height)) {hwm_backend_ok=false;pending=unready=true;continue;}
-            w->strip_plane_scaled=true;
+            w->strip_plane_scaled=true; w->strip_plane_carried=false;
         }
         w->strip_last_frame=desired;w->strip_last_offset=camera_x;w->strip_last_camera_y=camera_y;w->strip_last_plane_scale=1;
         hwm_visibility_set(w,false,desired);
@@ -244,6 +248,7 @@ static bool hwm_zoom_render_native(struct view *view,double now)
     for(struct window_node *n=window_node_find_first_leaf(view->root);n;n=window_node_find_next_leaf(n)) for(int i=0;i<n->window_count;i++) {
         struct window *w=window_manager_find_window(&g_window_manager,n->window_list[i]);
         if(!w || !w->strip_initialized || w->strip_offscreen || w->strip_fullscreen_probe || w->id==hwm_drag_window || w->id==hwm_edge_window)continue;
+        if(hwm_planes_spills(w->strip_last_frame)) continue; // Kept on its transform; see above.
         CGRect desired=w->strip_last_frame,native=CGRectNull,accepted=CGRectNull;
         // The projections above move no native frame: the snapshot still holds.
         if(!hwm_zoom_bounds_lookup(snap_ids,snap_bounds,snap_found,snap_count,w->id,&native) || hwm_resize_busy(w)) {pending=unready=true;continue;}

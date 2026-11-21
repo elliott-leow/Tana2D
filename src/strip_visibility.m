@@ -8,6 +8,26 @@
 #define HWM_VISIBILITY_OWNS_SCHEDULE 1
 #endif
 static NSMutableDictionary *hwm_visibility_companions;
+/* The windows that have a companion, kept as plain ids: frames ask about
+ * every window, and walking the companions (an array copied each time) for
+ * each one cost every frame once any companion had been recorded. */
+static uint64_t hwm_visibility_generation,hwm_visibility_parents_generation;
+static uint32_t hwm_visibility_parents[128]; static int hwm_visibility_parent_count; static bool hwm_visibility_parents_overflow;
+static bool hwm_visibility_has_companion(uint32_t wid)
+{
+    if(!hwm_visibility_companions.count) return false;
+    if(hwm_visibility_parents_generation!=hwm_visibility_generation || !hwm_visibility_parents_generation) {
+        hwm_visibility_parents_generation=hwm_visibility_generation; hwm_visibility_parent_count=0; hwm_visibility_parents_overflow=false;
+        for(NSNumber *key in hwm_visibility_companions) {
+            uint32_t parent=[hwm_visibility_companions[key][@"parent"] unsignedIntValue];
+            if(hwm_visibility_parent_count<128) hwm_visibility_parents[hwm_visibility_parent_count++]=parent;
+            else hwm_visibility_parents_overflow=true;
+        }
+    }
+    if(hwm_visibility_parents_overflow) return true;
+    for(int i=0;i<hwm_visibility_parent_count;i++) if(hwm_visibility_parents[i]==wid) return true;
+    return false;
+}
 static NSMutableDictionary *hwm_external_border_surfaces;
 static double hwm_visibility_scan=-100, hwm_visibility_frame=-100;
 /* Discovery snapshots are immutable. The worker publishes one under this
@@ -30,6 +50,7 @@ static void hwm_visibility_record(struct window *w,uint32_t wid,pid_t pid,CGRect
     if(wid==w->id || hwm_visibility_companions[@(wid)]) return;
     float alpha=1;
     if(SLSGetWindowAlpha(g_connection,wid,&alpha)!=kCGErrorSuccess || alpha<=0) return;
+    ++hwm_visibility_generation;
     hwm_visibility_companions[@(wid)]=[NSMutableDictionary dictionaryWithDictionary:
         @{@"id":@(wid),@"pid":@(pid),@"parent":@(w->id),@"parentPid":@(w->application->pid),
           @"alpha":@(alpha),@"hidden":@NO,@"dx":@(frame.origin.x-parent.origin.x),@"dy":@(frame.origin.y-parent.origin.y)}];
@@ -128,7 +149,7 @@ static void hwm_visibility_prepare(struct view *view,double now)
         NSDictionary *entry=hwm_visibility_companions[key];
         if(!hwm_visibility_owned(key.unsignedIntValue,[entry[@"pid"] intValue]) ||
            !hwm_visibility_owned([entry[@"parent"] unsignedIntValue],[entry[@"parentPid"] intValue]))
-            [hwm_visibility_companions removeObjectForKey:key];
+            { [hwm_visibility_companions removeObjectForKey:key]; ++hwm_visibility_generation; }
     }
     if(!hwm_borders_external) return;
     if(due) hwm_visibility_discover_async();
@@ -188,7 +209,9 @@ static void hwm_visibility_set(struct window *w,bool hidden,CGRect frame)
             return;
         }
     }
-    for(NSMutableDictionary *entry in hwm_visibility_companions.allValues) {
+    if(!hwm_visibility_has_companion(w->id)) return;
+    for(NSNumber *key in hwm_visibility_companions) {
+        NSMutableDictionary *entry=hwm_visibility_companions[key];
         if([entry[@"parent"] unsignedIntValue]!=w->id || [entry[@"parentPid"] intValue]!=w->application->pid) continue;
         bool hide=hidden || hwm_overview_active || hwm_plane_fit_active;
         if([entry[@"hidden"] boolValue]==hide) continue;

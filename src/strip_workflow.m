@@ -362,7 +362,14 @@ static bool hwm_undo_restore(void)
         if (active && hwm_workflow_in_view(view, active) && hwm_workflow_column(active) == tab.column)
             (void)hwm_workflow_set_tab(tab.column, tab.active);
     }
-    if (restored) { hwm_plane_scale=hwm_plane_zoom_clamp(hwm_workflow_undo.scale); hwm_plane_fit_active=fabs(hwm_plane_scale-1)>.001; hwm_layout(view, true); hwm_plane_set_camera(view, hwm_workflow_undo.offset, hwm_workflow_undo.camera_y, true); }
+    if (restored) {
+        /* The zoom animates back with the camera: set directly it changed in
+         * one frame, and a transition still running then overwrote it. */
+        double scale = hwm_plane_zoom_clamp(hwm_workflow_undo.scale);
+        hwm_layout(view, true);
+        hwm_plane_transition_to(view, hwm_workflow_undo.offset, hwm_workflow_undo.camera_y, scale, true);
+        hwm_plane_fit_active = fabs(scale - 1) > .001;
+    }
     hwm_workflow_restoring = false;
     return restored;
 }

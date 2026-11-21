@@ -100,6 +100,7 @@ struct window
     bool is_child;   /* attached to a parent window in WindowServer */
     bool is_modal;   /* AXModal when it was created */
     bool is_eligible;
+    uint64_t admit_since; /* read_os_timer() when admission was first armed (WINDOW_ADMIT) */
     uint8_t notification;
     uint8_t rule_flags;
     uint8_t flags;
@@ -117,6 +118,7 @@ struct window
     bool strip_float_animating;
     double strip_close_start;
     float strip_close_alpha;
+    double strip_close_restore_at; /* when a close request still unanswered gets its opacity back */
     bool strip_close_pending;
     bool strip_float_full,strip_ordered_out;
     /* In native fullscreen on a Space of its own. Its tile left the plane and
@@ -169,6 +171,9 @@ struct window
     int strip_native_failures; /* native placements that failed since the camera last moved */
     bool strip_native_riding;  /* at 100% in motion: the native frame itself follows the camera */
     bool strip_undocumented;   /* Tana2D took its document tag while it lies under the menu bar */
+    uint32_t strip_plane_display; /* display of the plane its world position is on (plane_displays.m); 0 unknown */
+    double strip_plane_pinned;    /* when it was last sent back to its plane's desktop */
+    bool strip_plane_carried;     /* just carried onto this plane: its first frame there is projected afresh */
 };
 
 enum window_flag
@@ -234,11 +239,18 @@ bool window_is_real(struct window *window);
 bool window_is_standard(struct window *window);
 bool window_has_window_role(struct window *window);
 bool window_is_dialog(struct window *window);
+bool window_has_transient_role(struct window *window);
+void window_refresh_admission(struct window *window, bool modal);
+bool ax_element_is_modal(AXUIElementRef element);
 bool window_level_is_standard(struct window *window);
 bool window_is_unknown(struct window *window);
 bool window_observe(struct window *window);
 void window_unobserve(struct window *window);
 struct window *window_create(struct application *application, AXUIElementRef window_ref, uint32_t window_id);
 void window_destroy(struct window *window);
+// Unobserves and destroys a window that has gone; never waits long on a busy application.
+void window_release(struct window *window);
+// Frees windows parked by window_release whose application has answered or quit.
+void window_release_parked(void);
 
 #endif

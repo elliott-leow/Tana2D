@@ -98,6 +98,8 @@ typedef NS_ENUM(NSInteger, TanaAutofocusMode) {
 - (TanaConfigSnapshot *)copySnapshot;
 @property(nonatomic, readonly, copy) NSString *path;
 @property(nonatomic, readonly, copy) NSString *lastError;
+/* Sets one key of "settings" and atomically writes the private file. */
+- (BOOL)setSetting:(id)value forKey:(NSString *)key error:(NSError **)error;
 /* Updates only the appRules entry and atomically writes the private file. */
 - (BOOL)rememberRuleForBundleIdentifier:(NSString *)bundleIdentifier width:(double)width floating:(BOOL)floating openBesideCurrent:(BOOL)openBesideCurrent error:(NSError **)error;
 @end

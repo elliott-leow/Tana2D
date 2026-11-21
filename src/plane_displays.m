@@ -1,0 +1,503 @@
+/* One plane per display (see plane_displays.h).
+ *
+ * Every display's desktop is a plane of its own. Only one is live at a time:
+ * the camera globals (hwm_plane_y, hwm_plane_scale and the rest) and
+ * hwm_space belong to it, and the frame clock draws only its windows. The
+ * other planes rest as they were last drawn; their cameras are kept in
+ * hwm_planes. The plane under the pointer becomes live as soon as nothing
+ * is in progress on the one that is (no drag, gesture, glide or zoom), so
+ * gestures, shortcuts, hover and new windows always act on the plane being
+ * looked at. A window dragged onto another display joins that display's
+ * plane where it is let go.
+ *
+ * With a single display, or with Spaces spanning displays, there is one
+ * plane and none of this does anything. */
+
+static bool hwm_planes_pointer_hidden; // The pointer is over a display showing native fullscreen.
+static double hwm_planes_waiting_since=-1; // The pointer has been over another plane, waiting for this one to rest.
+static HWMPlaneRect hwm_planes_hidden_on; // The fullscreen display the pointer was last found over...
+static double hwm_planes_hidden_checked=-10; // ...and when; a Space change asks again at once.
+static void hwm_hover_reset(void);
+static bool hwm_planes_hidden_now(void);
+static void hwm_underlap_release_all(void);
+
+static HWMDisplayPlane *hwm_planes_live(void)
+{
+    int i=hwm_display_planes_for_space(&hwm_planes,hwm_space);
+    return i>=0 ? &hwm_planes.plane[i] : NULL;
+}
+static bool hwm_planes_is_plane_space(uint64_t sid)
+{
+    return sid && (sid==hwm_space || hwm_display_planes_for_space(&hwm_planes,sid)>=0);
+}
+static HWMPlaneRect hwm_planes_rect(CGRect r) { return (HWMPlaneRect){r.origin.x,r.origin.y,r.size.width,r.size.height}; }
+
+/* The camera a view's windows are drawn with: the live globals for the live
+ * plane, the kept camera for any other. x is always the view's own. */
+static HWMPlaneCamera hwm_view_camera(struct view *view,double now)
+{
+    if(!view) return (HWMPlaneCamera){0,0,1};
+    if(hwm_view_live(view)) return (HWMPlaneCamera){view->strip_offset,hwm_plane_camera_y(now),hwm_plane_scale};
+    int i=hwm_display_planes_for_space(&hwm_planes,view->sid);
+    if(i<0 || !hwm_planes.plane[i].kept) return (HWMPlaneCamera){view->strip_offset,0,1};
+    return (HWMPlaneCamera){view->strip_offset,hwm_planes.plane[i].camera.y,hwm_plane_zoom_clamp(hwm_planes.plane[i].camera.scale)};
+}
+
+/* The display a view's plane is on, or 0. */
+static uint32_t hwm_planes_display_of(uint64_t sid)
+{
+    int i=hwm_display_planes_for_space(&hwm_planes,sid);
+    return i>=0 ? hwm_planes.plane[i].display : 0;
+}
+
+/* Whether a frame drawn on the live plane lies mostly on another display.
+ * macOS gives a window to the display holding most of it, so the live plane
+ * never puts a native frame there: such a window is drawn by its transform
+ * alone (see hwm_zoom_render_native and hwm_render). */
+static bool hwm_planes_spills(CGRect frame)
+{
+    if(hwm_planes.display_count<2 || CGRectIsNull(frame)) return false;
+    HWMDisplayPlane *live=hwm_planes_live();
+    if(!live) return false;
+    return hwm_display_planes_elsewhere(&hwm_planes,live->frame,(HWMPlanePoint){CGRectGetMidX(frame),CGRectGetMidY(frame)});
+}
+
+/* The live plane's whole display, for the drag's edge pan (see
+ * hwm_plane_edge_pan_on): empty with one display, where no edge leads on. */
+static HWMPlaneRect hwm_planes_live_display(void)
+{
+    HWMDisplayPlane *live=hwm_planes.display_count>1 ? hwm_planes_live() : NULL;
+    return live ? live->frame : (HWMPlaneRect){0,0,0,0};
+}
+
+/* Whether the pointer is over another plane's display during a drag: the
+ * window is being carried there, so the live plane neither docks nor tiles
+ * it against its own windows. */
+static bool hwm_planes_drag_elsewhere(CGPoint point)
+{
+    if(hwm_planes.count<2) return false;
+    int at=hwm_display_planes_at(&hwm_planes,(HWMPlanePoint){point.x,point.y});
+    return at>=0 && hwm_planes.plane[at].space!=hwm_space;
+}
+
+static int hwm_planes_read(HWMDisplayNow *out)
+{
+    int count=0;
+    uint32_t *list=display_manager_active_display_list(&count);
+    if(!list || count<=0) return 0;
+    int n=0;
+    for(int i=0;i<count && n<HWM_DISPLAY_PLANES;i++) {
+        uint32_t did=list[i];
+        HWMDisplayNow d={.display=did,.space=display_space_id(did),.frame=hwm_planes_rect(CGDisplayBounds(did))};
+        d.user=d.space && space_is_user(d.space);
+        int spaces=0; uint64_t *sids=display_space_list(did,&spaces);
+        for(int j=0;sids && j<spaces && d.space_count<HWM_DISPLAY_SPACES;j++) if(space_is_user(sids[j])) d.spaces[d.space_count++]=sids[j];
+        if(!(d.frame.width>0) || !(d.frame.height>0)) continue;
+        out[n++]=d;
+    }
+    return n;
+}
+
+/* The live camera into its plane's record. At rest the targets are where it is. */
+static void hwm_planes_save_live(void)
+{
+    HWMDisplayPlane *p=hwm_planes_live();
+    struct view *view=hwm_view();
+    if(!p || !view) return;
+    p->camera=(HWMPlaneCamera){view->strip_target_offset,hwm_plane_y_target,hwm_plane_scale};
+    p->fit=hwm_plane_fit_active; p->workspace=hwm_zoom_workspace; p->kept=true;
+}
+
+/* Makes plane `index` live: its Space becomes hwm_space and its kept camera
+ * the live one. The plane that was live is left exactly as drawn. */
+static void hwm_planes_load(int index)
+{
+    if(index<0 || index>=hwm_planes.count) return;
+    HWMDisplayPlane *p=&hwm_planes.plane[index];
+    hwm_space=p->space;
+    struct view *view=hwm_view();
+    double y=p->kept ? p->camera.y : 0, scale=p->kept ? hwm_plane_zoom_clamp(p->camera.scale) : 1;
+    if(!isfinite(y)) y=0;
+    hwm_camera_animating=false; hwm_camera_rate=0;
+    hwm_plane_y=hwm_plane_y_from=hwm_plane_y_target=y;
+    hwm_plane_y_scrolling=false; hwm_plane_y_initial_velocity=hwm_plane_y_current_velocity=0;
+    hwm_plane_scale=scale;
+    hwm_plane_fit_active=p->kept ? p->fit : false;
+    hwm_zoom_workspace=p->kept ? p->workspace && scale<1 : false;
+    if(view) {
+        // The kept x is authoritative: a plane moved to a new desktop has a new view.
+        if(p->kept && isfinite(p->camera.x)) view->strip_offset=p->camera.x;
+        view->strip_scrolling=false; view->strip_target_offset=view->strip_from_offset=view->strip_offset;
+    }
+    hwm_scroll_initial_velocity=hwm_scroll_current_velocity=0;
+    hwm_rubber=0; hwm_held_lead=0; hwm_settle_pending=false; hwm_zoom_detent_armed=false;
+    hwm_zoom_rest_focus_armed=false; hwm_focus_after_scroll=false;
+    hwm_rendered_offset=view ? view->strip_offset : 0; hwm_rendered_camera_y=y;
+    // Every cache of the live display's geometry is the other display's now.
+    atomic_store(&hwm_live_display,hwm_planes.display_count>1 ? p->display : 0);
+    hwm_screen_stamp=hwm_space_visible_stamp=hwm_underlap_bar_stamp=-10;
+    atomic_fetch_add(&hwm_workspace_frame_epoch,1);
+    hwm_hover_reset();
+    if(view && view->layout==VIEW_STRIP) {
+        hwm_place_unplaced(view);
+        hwm_layout(view,false);
+    }
+    dispatch_async(dispatch_get_main_queue(),^{ if(hwm_ready) hwm_ca_rebind(); });
+    hwm_state_pending=true;
+    hwm_wake();
+}
+
+/* Switches to plane `index`. The plane left behind keeps its windows where
+ * they are; its menu bar goes back to macOS (the glass belongs to the live
+ * display), and its windows give back their document tag. */
+static void hwm_planes_activate(int index)
+{
+    if(index<0 || index>=hwm_planes.count || hwm_planes.plane[index].space==hwm_space) return;
+    hwm_planes_save_live();
+    hwm_underlap_release_all();
+    uint64_t from=hwm_space;
+    hwm_planes_load(index);
+    hwm_planes_waiting_since=-1;
+    // Its desktop may be covered by fullscreen where the last one's was not, or the reverse.
+    if(hwm_planes_hidden_now()!=atomic_load(&hwm_plane_hidden)) hwm_fullscreen_space_changed();
+    debug("tana2d: plane %llu (display %u) is live, was %llu\n",(unsigned long long)hwm_space,hwm_planes.plane[index].display,(unsigned long long)from);
+    hwm_menu_status();
+}
+
+/* Nothing is in progress on the live plane that switching would cut short.
+ * `force` lets a camera still gliding or settling stop where it is. */
+static bool hwm_planes_switchable(bool force)
+{
+    if(!hwm_ready || hwm_paused || hwm_suspended || hwm_overview_active || mission_control_is_active()) return false;
+    if(hwm_plane_pointer_owned() || g_mouse_state.window || hwm_drag_window || hwm_edge_window || hwm_resize_owned) return false;
+    if(__atomic_load_n(&__pending_gesture,__ATOMIC_RELAXED) || hwm_plane_gesture.active || hwm_pinch_raw_valid) return false;
+    if(hwm_plane_selecting || atomic_load(&hwm_workspace_browsing)) return false;
+    if(CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState,kCGMouseButtonLeft)) return false;
+    struct view *view=hwm_view();
+    if(!force && view && (hwm_camera_animating || view->strip_scrolling || hwm_plane_y_scrolling || hwm_zoom_landing)) return false;
+    return true;
+}
+
+/* A press or drag on a window of another plane: that plane becomes live at
+ * once, whatever the live one is doing with its camera. */
+/* The live camera stops where it is, so the plane is kept as last drawn:
+ * a transition is sampled now, a glide or settle stops at the last frame. */
+static void hwm_planes_freeze_live(void)
+{
+    struct view *view=hwm_view();
+    if(!view) return;
+    hwm_plane_camera_stop(view,hwm_clock());
+    if(view->strip_scrolling) {
+        view->strip_scrolling=false; view->strip_offset=view->strip_target_offset=hwm_rendered_offset;
+        hwm_scroll_current_velocity=0;
+    }
+    if(hwm_plane_y_scrolling) {
+        hwm_plane_y_scrolling=false; hwm_plane_y=hwm_plane_y_target=hwm_rendered_camera_y;
+        hwm_plane_y_initial_velocity=hwm_plane_y_current_velocity=0;
+    }
+}
+static bool hwm_planes_make_live(struct view *view)
+{
+    if(!view || hwm_view_live(view)) return view!=NULL;
+    int index=hwm_display_planes_for_space(&hwm_planes,view->sid);
+    if(index<0 || hwm_drag_window || hwm_resize_owned || __atomic_load_n(&__pending_gesture,__ATOMIC_RELAXED)) return false;
+    hwm_planes_freeze_live();
+    hwm_planes_activate(index);
+    return hwm_view_live(view);
+}
+
+/* Recomputes whether the plane under the input is out of sight: the live
+ * plane's desktop is covered by native fullscreen, or the pointer is over a
+ * display that shows native fullscreen. Gestures, clicks and hover then
+ * belong to macOS and that application. */
+static bool hwm_planes_hidden_now(void)
+{
+    return (hwm_space && !space_is_visible(hwm_space)) || hwm_planes_pointer_hidden;
+}
+
+/* The plane under `point` becomes live when it can. Returns true when the
+ * live plane changed. Cheap while the pointer stays on the live display. */
+static bool hwm_planes_follow(CGPoint point,bool force)
+{
+    if(!hwm_ready || hwm_planes.display_count<2) {
+        if(hwm_planes_pointer_hidden) { hwm_planes_pointer_hidden=false; hwm_fullscreen_space_changed(); }
+        return false;
+    }
+    HWMPlanePoint p={point.x,point.y};
+    HWMDisplayPlane *live=hwm_planes_live();
+    if(live && !hwm_planes_pointer_hidden && hwm_display_rect_contains(live->frame,p)) { hwm_planes_waiting_since=-1; return false; }
+    /* Over a display showing fullscreen, asked again at most twice a second
+     * while the pointer stays on it (and on every Space change). */
+    double now=hwm_now();
+    if(hwm_planes_pointer_hidden && !force && hwm_display_rect_contains(hwm_planes_hidden_on,p) && now-hwm_planes_hidden_checked<.5) return false;
+    int at=hwm_display_planes_at(&hwm_planes,p);
+    bool hidden;
+    if(at>=0) hidden=!space_is_visible(hwm_planes.plane[at].space);
+    else {
+        // A display with no plane: native fullscreen, or Spaces spanning displays.
+        hidden=false;
+        for(int i=0;i<hwm_planes.display_count && !hidden;i++) if(hwm_display_rect_contains(hwm_planes.display_frame[i],p)) {
+            uint64_t sid=display_space_id(hwm_planes.display_id[i]);
+            hidden=sid && !space_is_user(sid);
+        }
+    }
+    hwm_planes_hidden_checked=now; hwm_planes_hidden_on=(HWMPlaneRect){0,0,0,0};
+    if(hidden) for(int i=0;i<hwm_planes.display_count;i++) if(hwm_display_rect_contains(hwm_planes.display_frame[i],p)) hwm_planes_hidden_on=hwm_planes.display_frame[i];
+    bool changed=false;
+    if(!hidden && at>=0 && hwm_planes.plane[at].space!=hwm_space) {
+        if(!hwm_planes_switchable(force)) {
+            if(hwm_planes_waiting_since<0) hwm_planes_waiting_since=now;
+            return false;
+        }
+        hwm_planes_freeze_live();
+        hwm_planes_activate(at); changed=true;
+    } else hwm_planes_waiting_since=-1;
+    // Only at rest: the event tap must see the release of anything begun.
+    if(hidden!=hwm_planes_pointer_hidden && (changed || hwm_planes_switchable(true))) {
+        hwm_planes_pointer_hidden=hidden;
+        hwm_fullscreen_space_changed();
+    }
+    return changed;
+}
+static bool hwm_planes_follow_cursor(bool force)
+{
+    if(hwm_planes.display_count<2 && !hwm_planes_pointer_hidden) return false;
+    CGPoint cursor;
+    if(SLSGetCurrentCursorLocation(g_connection,&cursor)!=kCGErrorSuccess) return false;
+    // A switch that has waited a second for the live plane to rest stops its camera.
+    if(!force && hwm_planes_waiting_since>=0 && hwm_now()-hwm_planes_waiting_since>1) force=true;
+    return hwm_planes_follow(cursor,force);
+}
+
+/* Fingers on the trackpad with no gesture in hand yet: a gesture about to
+ * begin acts on the plane under the pointer, even if the live one was still
+ * gliding when the pointer left it. */
+static void hwm_planes_gesture_begins(void)
+{
+    if(hwm_planes.display_count<2 || __atomic_load_n(&__pending_gesture,__ATOMIC_RELAXED)) return;
+    hwm_planes_follow_cursor(true);
+}
+
+/* Puts `w` on the plane of `dest` at world point `world`. `w` may belong to
+ * another plane or to none. Its world position is in dest's world from now
+ * on; it is drawn there once dest is live (at once if it is). */
+static bool hwm_planes_place(struct window *w,struct view *dest,HWMPlanePoint world)
+{
+    if(!w || !dest || dest->layout!=VIEW_STRIP || !isfinite(world.x) || !isfinite(world.y)) return false;
+    struct view *from=window_manager_find_managed_window(&g_window_manager,w);
+    if(from) {
+        space_manager_untile_window(from,w);
+        window_manager_remove_managed_window(&g_window_manager,w->id);
+    }
+    if(window_space(w->id)!=dest->sid && !scripting_addition_move_window_to_space(dest->sid,w->id))
+        warn("tana2d: could not move %u to the plane on display %u\n",w->id,hwm_planes_display_of(dest->sid));
+    double now=hwm_now();
+    HWMPlaneCamera camera=hwm_view_camera(dest,now);
+    CGRect bounds=hwm_bounds(dest);
+    if(!(w->strip_width>0) || !(w->strip_height>0)) {
+        CGRect native=CGRectNull;
+        if(SLSGetWindowBounds(g_connection,w->id,&native)!=kCGErrorSuccess || CGRectIsNull(native)) native=w->frame;
+        w->strip_width=fmax(160,native.size.width); w->strip_height=fmax(100,native.size.height);
+    }
+    w->strip_world_x=w->strip_from_x=world.x; w->strip_world_y=w->strip_from_y=world.y;
+    w->strip_from_width=w->strip_width; w->strip_from_height=w->strip_height;
+    w->strip_vel_x=w->strip_vel_y=w->strip_vel_width=w->strip_vel_height=0;
+    w->strip_start=now-hwm_duration;
+    // Drawn, as far as the next layout knows, exactly where it now belongs.
+    w->strip_last_frame=CGRectMake(bounds.origin.x+(world.x-camera.x)*camera.scale,bounds.origin.y+(world.y-camera.y)*camera.scale,
+                                   w->strip_width,w->strip_height);
+    w->strip_last_offset=camera.x; w->strip_last_camera_y=camera.y; w->strip_last_plane_scale=camera.scale; w->strip_last_shift=0;
+    w->strip_initialized=true; w->strip_placed=true; w->strip_shelf=0; w->strip_column=w->id; w->strip_full_width=false;
+    w->strip_transform_dirty=true; w->strip_native_move_pending=false; w->strip_size_pending=false;
+    w->strip_plane_carried=true; // Still drawn where it was let go: the first frame on dest projects it.
+    w->strip_plane_display=hwm_planes_display_of(dest->sid);
+    struct view *view=space_manager_tile_window_on_space(&g_space_manager,w,dest->sid);
+    window_manager_add_managed_window(&g_window_manager,w,view);
+    hwm_state_pending=true;
+    hwm_wake();
+    return view==dest;
+}
+
+/* A drag let go over another plane's display: the window joins that plane
+ * where it was let go, with the pointer at the same place in it, and that
+ * plane becomes live (the pointer is over it). */
+static bool hwm_planes_carry(struct window *w,struct view *from,CGPoint pointer)
+{
+    if(!w || hwm_planes.count<2) return false;
+    int to=hwm_display_planes_at(&hwm_planes,(HWMPlanePoint){pointer.x,pointer.y});
+    if(to<0 || hwm_planes.plane[to].space==(from ? from->sid : hwm_space) || !space_is_visible(hwm_planes.plane[to].space)) return false;
+    struct view *dest=space_manager_find_view(&g_space_manager,hwm_planes.plane[to].space);
+    if(!dest || dest->layout!=VIEW_STRIP) return false;
+    CGRect shown=w->strip_last_frame; double scale=w->strip_last_plane_scale>0 ? w->strip_last_plane_scale : 1;
+    if(CGRectIsNull(shown) && SLSGetWindowBounds(g_connection,w->id,&shown)==kCGErrorSuccess) scale=1;
+    HWMPlaneCamera camera=hwm_view_camera(dest,hwm_now());
+    HWMPlanePoint world=hwm_display_plane_landing(hwm_planes_rect(shown),scale,(HWMPlanePoint){pointer.x,pointer.y},
+                                                  w->strip_width,w->strip_height,hwm_planes_rect(hwm_bounds(dest)),camera);
+    if(!hwm_planes_place(w,dest,world)) return false;
+    hwm_planes_activate(to);
+    debug("tana2d: %u carried to the plane on display %u at %.0f,%.0f\n",w->id,hwm_planes.plane[to].display,world.x,world.y);
+    return true;
+}
+
+/* A window the plane draws itself while dragged (zoomed out, or Fn-dragged)
+ * is shown only on the display whose desktop it is on. Over another plane's
+ * display it moves to that display's desktop, as macOS's own drags do, and
+ * back when the pointer returns; let go there, hwm_planes_carry makes it
+ * that plane's. AppKit's own title-bar drags are left to macOS. */
+static uint64_t hwm_planes_hop_space; // The desktop a dragged window was moved to, or 0.
+static void hwm_planes_drag_hop(struct window *w,CGPoint point)
+{
+    if(!w || hwm_planes.count<2 || hwm_drag_native) return;
+    int at=hwm_display_planes_at(&hwm_planes,(HWMPlanePoint){point.x,point.y});
+    uint64_t want=at>=0 ? hwm_planes.plane[at].space : hwm_space;
+    uint64_t on=hwm_planes_hop_space ? hwm_planes_hop_space : hwm_space;
+    if(want==on) return;
+    // Asked only as the pointer crosses: a display showing fullscreen keeps no window.
+    if(want!=hwm_space && !space_is_visible(want)) want=hwm_space;
+    if(want==on) return;
+    if(scripting_addition_move_window_to_space(want,w->id)) hwm_planes_hop_space=want==hwm_space ? 0 : want;
+}
+/* The drag ended without carrying the window off: back to its own plane's desktop. */
+static void hwm_planes_drag_hop_end(struct window *w)
+{
+    if(!w || !hwm_planes_hop_space) return;
+    struct view *home=window_manager_find_managed_window(&g_window_manager,w);
+    uint64_t sid=home && home->layout==VIEW_STRIP ? home->sid : hwm_space;
+    if(sid!=hwm_planes_hop_space) scripting_addition_move_window_to_space(sid,w->id);
+    hwm_planes_hop_space=0;
+}
+
+/* A window whose plane went away (its display was disconnected) is given
+ * to the plane of the display it is on now, where it is on screen. */
+static void hwm_planes_rehome(struct window *w)
+{
+    if(!w) return;
+    uint32_t did=window_display_id(w->id);
+    int to=hwm_display_planes_for_display(&hwm_planes,did);
+    if(to<0) to=hwm_display_planes_for_space(&hwm_planes,hwm_space);
+    if(to<0) return;
+    struct view *dest=space_manager_find_view(&g_space_manager,hwm_planes.plane[to].space);
+    CGRect frame=CGRectNull;
+    if(SLSGetWindowBounds(g_connection,w->id,&frame)!=kCGErrorSuccess || CGRectIsNull(frame)) frame=w->frame;
+    HWMPlaneCamera camera=hwm_view_camera(dest,hwm_now());
+    CGRect bounds=hwm_bounds(dest);
+    HWMPlanePoint world={camera.x+(frame.origin.x-bounds.origin.x)/camera.scale,camera.y+(frame.origin.y-bounds.origin.y)/camera.scale};
+    if(!isfinite(world.x) || !isfinite(world.y)) world=(HWMPlanePoint){camera.x,camera.y};
+    if(frame.size.width>=160 && frame.size.height>=100) { w->strip_width=frame.size.width; w->strip_height=frame.size.height; }
+    hwm_planes_place(w,dest,world);
+}
+
+/* Whether a window's world position belongs to another plane than the one
+ * on `sid` (it was last laid out on a plane that is gone). */
+static bool hwm_planes_foreign(struct window *w,uint64_t sid)
+{
+    uint32_t display=hwm_planes_display_of(sid);
+    return w->strip_plane_display && display && w->strip_plane_display!=display &&
+           hwm_display_planes_for_display(&hwm_planes,w->strip_plane_display)<0;
+}
+
+/* The plane on the display with this UUID (a saved layout names displays so). */
+static int hwm_planes_for_display_uuid(NSString *uuid)
+{
+    for(int i=0;uuid && i<hwm_planes.count;i++) {
+        CFStringRef own=display_uuid(hwm_planes.plane[i].display);
+        bool same=own && [(__bridge NSString *)own isEqualToString:uuid];
+        if(own) CFRelease(own);
+        if(same) return i;
+    }
+    return -1;
+}
+
+/* Keeps the planes in step with the displays: on start, and after any
+ * display or Space change. */
+static void hwm_planes_refresh(void)
+{
+    HWMDisplayNow now[HWM_DISPLAY_PLANES];
+    int count=hwm_planes_read(now);
+    if(!count) return; // Asleep or reconfiguring: keep what there is.
+    hwm_planes_hidden_checked=-10;
+    hwm_planes_save_live();
+    uint64_t removed[HWM_DISPLAY_PLANES]; int removed_count=0;
+    int before=hwm_planes.count;
+    hwm_display_planes_sync(&hwm_planes,now,count,removed,&removed_count);
+    if(hwm_planes.count!=before || removed_count)
+        debug("tana2d: %d plane%s on %d display%s\n",hwm_planes.count,hwm_planes.count==1?"":"s",hwm_planes.display_count,hwm_planes.display_count==1?"":"s");
+    // The live plane went (its display was disconnected), or moved to a new desktop.
+    if(hwm_display_planes_for_space(&hwm_planes,hwm_space)<0 && hwm_planes.count) {
+        int next=-1;
+        for(int i=0;i<removed_count && next<0;i++) if(removed[i]==hwm_space) {
+            // Moved to another desktop of the same display: still the same plane.
+            uint32_t did=space_display_id(hwm_space);
+            next=hwm_display_planes_for_display(&hwm_planes,did);
+        }
+        if(next<0) {
+            CGPoint cursor;
+            if(SLSGetCurrentCursorLocation(g_connection,&cursor)==kCGErrorSuccess) next=hwm_display_planes_at(&hwm_planes,(HWMPlanePoint){cursor.x,cursor.y});
+        }
+        if(next<0) next=0;
+        hwm_planes_load(next);
+    }
+    for(int i=0;i<removed_count;i++) {
+        struct view *gone=table_find(&g_space_manager.view,&removed[i]);
+        if(!gone || gone->layout!=VIEW_STRIP) continue;
+        uint32_t ids[256]; int n=0;
+        for(struct window_node *node=window_node_find_first_leaf(gone->root);node;node=window_node_find_next_leaf(node))
+            for(int j=0;j<node->window_count && n<256;j++) ids[n++]=node->window_list[j];
+        for(int j=0;j<n;j++) hwm_planes_rehome(window_manager_find_window(&g_window_manager,ids[j]));
+    }
+    HWMDisplayPlane *live=hwm_planes_live();
+    uint32_t display=live && hwm_planes.display_count>1 ? live->display : 0;
+    if(atomic_exchange(&hwm_live_display,display)!=display) atomic_fetch_add(&hwm_workspace_frame_epoch,1);
+    bool hidden=hwm_planes_hidden_now();
+    if(hidden!=atomic_load(&hwm_plane_hidden)) hwm_fullscreen_space_changed();
+}
+
+/* The plane Space a window on `sid` belongs on. New windows join the live
+ * plane, the one being looked at; one already placed stays on its own
+ * display's plane (a desktop other than the plane's sends it there). */
+static uint64_t hwm_planes_destination(struct window *w,uint64_t sid)
+{
+    if(hwm_planes.count<2) return hwm_space;
+    if(!w || !w->strip_placed) return hwm_space;
+    if(hwm_planes_is_plane_space(sid)) return sid;
+    int i=hwm_display_planes_for_display(&hwm_planes,space_display_id(sid));
+    return i>=0 ? hwm_planes.plane[i].space : hwm_space;
+}
+
+/* A plane window that macOS gave to another plane's desktop (it reassigns
+ * windows by where most of them lie) goes back to its own, at most once a
+ * second each so the two never fight. Windows in flight are left alone. */
+static void hwm_planes_pin(struct window *w,struct view *home,uint64_t actual)
+{
+    if(!w || !home || hwm_planes.count<2 || actual==home->sid || !hwm_planes_is_plane_space(actual)) return;
+    if(w->id==hwm_drag_window || g_mouse_state.window==w || w->strip_fullscreen_away) return;
+    double now=hwm_now();
+    if(now-w->strip_plane_pinned<1) return;
+    w->strip_plane_pinned=now;
+    debug("tana2d: %u was moved to another display's desktop; back to its plane\n",w->id);
+    scripting_addition_move_window_to_space(home->sid,w->id);
+    w->strip_transform_dirty=true;
+}
+
+/* The housekeeping sweep found `w`, a window that was a tile, ordered in on
+ * plane Space `sid` with no plane holding it. A window can only get there by
+ * a path that lost it: coming back from native fullscreen while its exit was
+ * not seen, or its plane's view going with a removed desktop. It goes back on
+ * that plane where it was (or, from a plane that is gone, where it is on
+ * screen). Windows the plane leaves alone on purpose are not tiles here:
+ * floating, minimized, hidden, sticky and secondary windows, and windows in
+ * fullscreen or on their way out. */
+static void hwm_planes_readopt(struct window *w,uint64_t sid)
+{
+    if(!w || !w->strip_initialized || !w->is_root || w->strip_close_ghost || w->strip_close_pending || w->strip_owner ||
+       window_check_flag(w,WINDOW_FULLSCREEN) || !hwm_planes_is_plane_space(sid) || !window_manager_should_manage_window(w)) return;
+    if(w->strip_fullscreen_away) { hwm_fullscreen_return(w); return; }
+    struct view *dest=space_manager_find_view(&g_space_manager,sid);
+    if(!dest || dest->layout!=VIEW_STRIP) return;
+    if(hwm_planes_foreign(w,sid)) { hwm_planes_rehome(w); return; }
+    debug("tana2d: %u was on no plane; back on its plane at %.0f,%.0f\n",w->id,w->strip_world_x,w->strip_world_y);
+    struct view *view=space_manager_tile_window_on_space(&g_space_manager,w,sid);
+    window_manager_add_managed_window(&g_window_manager,w,view);
+    w->strip_transform_dirty=true;
+    if(view && view->layout==VIEW_STRIP) hwm_layout(view,true);
+}

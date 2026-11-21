@@ -69,9 +69,10 @@ typedef struct {
     size_t seam_count;
 } HWMDragSnap;
 
+static bool hwm_tile_holding(uint32_t wid);
 static bool hwm_drag_snap_proposal_at(struct view *view,struct window *moving,CGPoint raw,HWMDragSnap *out)
 {
-    if(!view || !moving || !out || hwm_snap_free || !isfinite(hwm_plane_scale) || hwm_plane_scale<=0) return false;
+    if(!view || !moving || !out || hwm_snap_free || hwm_tile_holding(moving->id) || !isfinite(hwm_plane_scale) || hwm_plane_scale<=0) return false;
     size_t needed=0;
     for(struct window_node *n=window_node_find_first_leaf(view->root);n;n=window_node_find_next_leaf(n)) needed+=n->window_count;
     if(needed>hwm_drag_snap_capacity) {

@@ -12,7 +12,7 @@ struct window_node { int window_count; uint32_t window_list[4]; struct window_no
 struct view { struct window_node *root; };
 struct window {
     uint32_t id; struct application *application; uint8_t flags,rule_flags;
-    bool is_root,is_child,is_modal,role,standard,dialog,movable,normal_level;
+    bool is_root,is_child,is_modal,role,standard,dialog,transient,movable,normal_level;
     double strip_world_x,strip_world_y,strip_last_plane_scale,strip_start;
     CGRect strip_last_frame;
     bool strip_initialized,strip_offscreen,strip_close_ghost,strip_sticky,strip_plane_scaled,strip_native_riding,strip_float_animating;
@@ -43,6 +43,7 @@ static bool window_check_rule_flag(struct window *w,uint8_t f) { return (w->rule
 static bool window_has_window_role(struct window *w) { return w->role; }
 static bool window_is_standard(struct window *w) { return w->role && w->standard; }
 static bool window_is_dialog(struct window *w) { return w->dialog; }
+static bool window_has_transient_role(struct window *w) { return w->transient; }
 static bool window_can_move(struct window *w) { return w->movable; }
 static bool window_level_is_standard(struct window *w) { return w->normal_level; }
 static bool window_is_sticky(uint32_t id) { (void)id; return false; }
@@ -186,10 +187,25 @@ static void test_release_and_late_parent(void)
     hwm_satellite_refresh_parent(c,parents[2]); assert(floated==1); // Once.
 }
 
+/* A grey hover tag over a tile is the application's to place: it never
+ * follows the tile, even read at the normal level it is announced with. */
+static void test_transient_is_not_a_satellite(void)
+{
+    reset();
+    struct window *tag=&windows[1];
+    tag->dialog=false; tag->role=false; tag->transient=true;   /* AXHelpTag */
+    native[1]=CGRectMake(400,300,123,20);
+    assert(!hwm_satellite_valid(tag));
+    hwm_satellite_adopt(tag);
+    assert(!tag->strip_owner);
+    assert(!hwm_render_satellites(&plane,clock_now+=.016) && !rides && !transforms && !ax_moves);
+}
+
 int main(void)
 {
     @autoreleasepool {
         test_owner_and_pan(); test_zoom_and_visibility(); test_user_move_and_top_edge(); test_release_and_late_parent();
+        test_transient_is_not_a_satellite();
         puts("plane satellite tests passed");
     }
     return 0;

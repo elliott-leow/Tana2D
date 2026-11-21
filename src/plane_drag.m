@@ -165,11 +165,16 @@ static bool hwm_drag_native_sync(struct view *view,struct window *window)
 /* The parent supplies the placement policy. It runs once, after the final
  * native sample is accepted, never on forced interruption. */
 static bool hwm_drag_snap_commit(struct view *view,struct window *window);
-static void hwm_tile_raise_pair(void);
+static void hwm_tile_raise_group(void);
 
 static void hwm_drag_complete(struct view *view,struct window *window,bool snap)
 {
     if(!window || hwm_drag_window!=window->id) return;
+    /* Let go over another display: the window joins that display's plane
+     * (below), never docking or tiling with this one's windows first. A
+     * cancelled drag (Escape) is put back on this plane instead. */
+    bool carried=!hwm_drag_cancelled && hwm_planes_drag_elsewhere(hwm_drag_point);
+    if(carried) snap=false;
     bool native=hwm_drag_native;
     bool recovered_native=native && hwm_drag_native_recovered;
     hwm_drag_move_pending=false;
@@ -195,10 +200,19 @@ static void hwm_drag_complete(struct view *view,struct window *window,bool snap)
         scripting_addition_set_shadow(window->id,hwm_drag_shadow);
         scripting_addition_set_layer(window->id,hwm_drag_restore_layer);
         if(view) hwm_layout(view,share_screen);
-        if(share_screen) hwm_tile_raise_pair();
+        if(share_screen) hwm_tile_raise_group();
     }
     hwm_drag_committed=false;
+    /* An edge pan leaves the camera between points. At 100% native frames
+     * rest on whole points, so every window hopped a pixel as it settled:
+     * ease the camera onto the grid, as a pan's release does. */
+    if(view && hwm_plane_scale==1 && !view->strip_scrolling && !hwm_plane_y_scrolling && !hwm_camera_animating) {
+        double now=hwm_now(),rest_x=hwm_offset(view,now),rest_y=hwm_plane_camera_y(now);
+        if(rest_x!=round(rest_x) || rest_y!=round(rest_y)) hwm_plane_set_camera(view,rest_x,rest_y,true);
+    }
     hwm_drop_target=0; hwm_tile_reset(); hwm_drag_snap_reset(); hwm_snap_ease_reset(); hwm_preview_hide(); hwm_hold_focus(); hwm_wake();
+    if(!(carried && hwm_planes_carry(window,view,hwm_drag_point))) hwm_planes_drag_hop_end(window);
+    hwm_planes_hop_space=0;
 }
 
 /* A title-bar release is not immediately trustworthy: AppKit can publish the

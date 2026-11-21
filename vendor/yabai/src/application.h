@@ -83,6 +83,13 @@ bool application_is_frontmost(struct application *application);
 bool application_is_hidden(struct application *application);
 uint32_t application_main_window(struct application *application);
 uint32_t application_focused_window(struct application *application);
+void application_focused_window_async(struct application *application, uint32_t only);
+/* Posts WINDOW_ADMIT for a new window once its application has settled it.
+ * The event's param1 packs the answers; see WINDOW_ADMIT_PARAM. */
+/* The longest a new window waits for its busy application before it is decided. */
+#define WINDOW_ADMIT_MAX_MS 300
+#define WINDOW_ADMIT_PARAM(modal, busy, attempt) ((modal ? 1 : 0) | (busy ? 2 : 0) | ((attempt) << 2))
+void ax_window_admit_after(AXUIElementRef element, uint32_t wid, int attempt);
 CFArrayRef application_window_list(struct application *application);
 bool application_observe(struct application *application);
 void application_unobserve(struct application *application);

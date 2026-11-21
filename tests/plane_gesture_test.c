@@ -163,5 +163,58 @@ int main(void) {
     for(int i=0;i<3;i++) fingers[i].x+=.2;
     assert(hwm_plane_gesture_sample(&fast,1,fingers,3,1.01,1600,.625,1,camera,&out));
     near(out.x,-.2*1600*hwm_plane_pan_speed(1));
+    /* Three fingers: a thumb at the lower left, two fingers upper right.
+     * tri() moves the thumb by (tx,ty) and both fingers by (fx,fy) per frame
+     * for `frames` 10 ms frames and returns the frame that began a zoom. */
+    {
+        double d,total;
+        #define TRI(t,i,tx,ty,fx,fy) (HWMPlaneContact[3]){{1,.35+(i)*(tx),.35+(i)*(ty)},{2,.55+(i)*(fx),.60+(i)*(fy)},{3,.63+(i)*(fx),.62+(i)*(fy)}}
+        // All three closing on their middle: a zoom out within about 100 ms, paid out in full.
+        HWMPlaneTriPinch z={0}; int began=-1; total=0;
+        for(int i=0;i<=40;i++) {
+            int r=hwm_plane_tri_pinch_sample(&z,1,TRI(z,i<20?i:20,.004,.004,-.004,-.004),3,1+i*.01,.625,false,&d);
+            if(r==HWM_TRI_BEGIN) { assert(began<0); began=i; }
+            if(began<0) assert(r==HWM_TRI_NONE); else assert(r!=HWM_TRI_NONE && r!=HWM_TRI_END);
+            total+=d;
+        }
+        assert(began>=5 && began<=14 && z.mode==HWM_TRI_ZOOMING && z.backlog==0);
+        near(total,log(hwm_plane_tri_size(TRI(z,20,.004,.004,-.004,-.004),.625)/hwm_plane_tri_size(TRI(z,0,0,0,0,0),.625)));
+        assert(total<0);
+        // One finger lifts early: held. All lift: the zoom ends.
+        assert(hwm_plane_tri_pinch_sample(&z,1,TRI(z,20,.004,.004,-.004,-.004),2,1.41,.625,false,&d)==HWM_TRI_HOLD);
+        assert(hwm_plane_tri_pinch_sample(&z,1,NULL,0,1.42,.625,false,&d)==HWM_TRI_END && !z.tracking);
+        // The thumb rests while two fingers close on it: still a zoom.
+        HWMPlaneTriPinch anchored={0}; began=-1;
+        for(int i=0;i<=40 && began<0;i++) if(hwm_plane_tri_pinch_sample(&anchored,1,TRI(a,i,0,0,-.004,-.004),3,2+i*.01,.625,false,&d)==HWM_TRI_BEGIN) began=i;
+        assert(began>0 && d<0);
+        // A pan, the fingers splaying a third as fast as they travel: never a zoom, however far.
+        HWMPlaneTriPinch pan={0};
+        for(int i=0;i<=80;i++) assert(hwm_plane_tri_pinch_sample(&pan,1,TRI(p,i,.006,0,.008,0),3,3+i*.01,.625,false,&d)==HWM_TRI_NONE);
+        assert(pan.mode==HWM_TRI_PANNING);
+        // Decided: a clear pinch later in the same gesture does not zoom, nor after a partial lift.
+        assert(hwm_plane_tri_pinch_sample(&pan,1,TRI(p,0,0,0,0,0),3,3.81,.625,false,&d)==HWM_TRI_NONE);
+        assert(hwm_plane_tri_pinch_sample(&pan,1,TRI(p,0,0,0,0,0),2,3.82,.625,false,&d)==HWM_TRI_NONE && pan.mode==HWM_TRI_PANNING);
+        // One finger sets off 6 mm ahead of the others, which then follow: a pan.
+        HWMPlaneTriPinch lead={0};
+        for(int i=0;i<=6;i++) {
+            HWMPlaneContact c[3]={{1,.35,.35},{2,.55,.60},{3,.63+i*.006,.62}};
+            assert(hwm_plane_tri_pinch_sample(&lead,1,c,3,4+i*.01,.625,false,&d)==HWM_TRI_NONE);
+        }
+        for(int i=1;i<=40;i++) {
+            HWMPlaneContact c[3]={{1,.35+i*.006,.35},{2,.55+i*.006,.60},{3,.666+i*.006,.62}};
+            assert(hwm_plane_tri_pinch_sample(&lead,1,c,3,4.06+i*.01,.625,false,&d)==HWM_TRI_NONE);
+        }
+        assert(lead.mode==HWM_TRI_PANNING);
+        // At 100% parting fingers have nothing to zoom; closing ones still do.
+        HWMPlaneTriPinch full={0}; began=-1;
+        for(int i=0;i<=30;i++) assert(hwm_plane_tri_pinch_sample(&full,1,TRI(f,i,-.004,-.004,.004,.004),3,5+i*.01,.625,true,&d)==HWM_TRI_NONE);
+        HWMPlaneTriPinch closing={0};
+        for(int i=0;i<=30 && began<0;i++) if(hwm_plane_tri_pinch_sample(&closing,1,TRI(c,i,.004,.004,-.004,-.004),3,6+i*.01,.625,true,&d)==HWM_TRI_BEGIN) began=i;
+        assert(began>0);
+        // A fourth finger ends a zoom.
+        HWMPlaneContact four[4]={{1,.3,.3},{2,.5,.5},{3,.6,.6},{4,.7,.7}};
+        assert(hwm_plane_tri_pinch_sample(&closing,1,four,4,6+began*.01+.01,.625,true,&d)==HWM_TRI_END);
+        #undef TRI
+    }
     puts("plane gesture tests passed: 24 directions, both zooms, fast motion, contact transitions");
 }

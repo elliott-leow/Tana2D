@@ -9,13 +9,15 @@
 enum { WINDOW_FULLSCREEN=0x02 };
 enum { VIEW_STRIP=4 };
 typedef enum { HWM_PLANE_INTERRUPT_UNMANAGE, HWM_PLANE_INTERRUPT_FULLSCREEN } HWMPlaneInterruptReason;
-struct view { int layout; };
+struct view { int layout; uint64_t sid; };
+struct application { int pid; };
 struct window {
-    uint32_t id; AXUIElementRef ref; uint8_t flags; CGRect frame;
-    double strip_world_x,strip_world_y,strip_width,strip_height,strip_native_resize_until;
+    uint32_t id; AXUIElementRef ref; uint8_t flags; CGRect frame; struct application *application;
+    double strip_world_x,strip_world_y,strip_width,strip_height,strip_native_resize_until,strip_added;
     bool strip_size_pending,strip_native_resize_pending,strip_native_move_pending,strip_transform_dirty,strip_full_width;
-    bool strip_fullscreen_away,strip_fullscreen_probe;
+    bool strip_fullscreen_away,strip_fullscreen_probe,strip_placed,strip_initialized;
     CGRect strip_fullscreen_world; CGSize strip_fullscreen_checked;
+    uint32_t strip_plane_display;
 };
 
 /* The model: three windows on a 1710x1112 display, plane Space 1. */
@@ -23,15 +25,24 @@ static struct window windows[3];
 static CGRect bounds[3];
 static uint64_t spaces[3];
 static bool ax_fullscreen[3],ax_settable[3]={true,true,true},managed[3];
-static int ax_queries,ax_sets,aborts,resets,untiles,retiles,layouts,focused_calls,cancels,menus;
+static int ax_queries,ax_sets,aborts,resets,untiles,retiles,layouts,cancels,menus;
 static CFBooleanRef ax_set_value;
 static NSString *last_hud;
-static struct view plane={VIEW_STRIP};
+/* Spaces: 1 the plane's desktop, 5 another desktop, 7 native fullscreen. */
+static struct view plane={VIEW_STRIP,1};
+static struct application app={42};
 static uint64_t hwm_space=1;
 static bool plane_visible=true,hwm_ready=true;
 static _Atomic bool hwm_plane_hidden;
 static double clock_now=100;
 static struct { uint32_t focused_window_id; int window; } g_window_manager;
+static struct { int front_pid; } g_process_manager;
+static struct { struct window *window; } g_mouse_state;
+#include "../src/plane_displays.h"
+static HWMDisplayPlanes hwm_planes;
+static bool hwm_planes_pointer_hidden;
+static int transitions,activations,moves; static HWMPlaneCamera last_transition; static uint64_t moved_to;
+static uint32_t hwm_preserve_focus_window; static double hwm_preserve_focus_until;
 static int g_space_manager,g_connection;
 static const CFStringRef kAXFullscreenAttribute=CFSTR("AXFullScreen");
 
@@ -45,8 +56,12 @@ static struct view *window_manager_find_managed_window(void *m,struct window *w)
 static void window_manager_remove_managed_window(void *m,uint32_t id) { (void)m; managed[id-1]=false; }
 static void window_manager_add_managed_window(void *m,struct window *w,struct view *v) { (void)m; managed[w->id-1]=v!=NULL; }
 static void space_manager_untile_window(struct view *v,struct window *w) { (void)v; (void)w; ++untiles; }
+// Never the fullscreen Space: tiled there, a window was lost from the plane.
 static struct view *space_manager_tile_window_on_space(void *sm,struct window *w,uint64_t sid) { (void)sm; (void)w; assert(sid==hwm_space); ++retiles; return &plane; }
-static bool window_manager_should_manage_window(struct window *w) { return !window_check_flag(w,WINDOW_FULLSCREEN); }
+static bool space_is_user(uint64_t sid) { return sid && sid!=7; }
+static bool scripting_addition_move_window_to_space(uint64_t sid,uint32_t wid) { ++moves; moved_to=sid; spaces[wid-1]=sid; return true; }
+static bool minimized[3];
+static bool window_manager_should_manage_window(struct window *w) { return !window_check_flag(w,WINDOW_FULLSCREEN) && !minimized[w->id-1]; }
 static uint64_t window_space(uint32_t id) { return spaces[id-1]; }
 static bool space_is_visible(uint64_t sid) { return sid==hwm_space ? plane_visible : !plane_visible; }
 static bool hwm_window_left_strip(struct window *w) { return hwm_space && window_space(w->id)!=hwm_space; }
@@ -62,11 +77,19 @@ static CGRect mock_display_bounds(CGDirectDisplayID d) { (void)d; return CGRectM
 #define CGDisplayBounds mock_display_bounds
 static void hwm_plane_abort_interaction(struct window *w,HWMPlaneInterruptReason r) { (void)w; assert(r==HWM_PLANE_INTERRUPT_FULLSCREEN); ++aborts; }
 static bool hwm_plane_reset_transform(struct window *w) { (void)w; ++resets; return true; }
-static struct view *hwm_view(void) { return &plane; }
+static bool hwm_view_live(struct view *v) { return v==&plane; }
+static bool hwm_planes_switchable(bool force) { (void)force; return true; }
+static void hwm_planes_activate(int index) { (void)index; ++activations; }
+static bool hwm_plane_pointer_owned(void) { return false; }
+static bool hwm_planes_hidden_now(void) { return (hwm_space && !space_is_visible(hwm_space)) || hwm_planes_pointer_hidden; }
+static void hwm_hover_reset(void) {}
+static uint64_t hwm_planes_destination(struct window *w,uint64_t sid) { (void)w; (void)sid; return hwm_space; }
+static CGRect hwm_bounds(struct view *v) { (void)v; return CGRectMake(0,38,1710,1074); }
+static HWMPlaneRect hwm_plane_frame_rect(struct view *v,struct window *w) { (void)v; return (HWMPlaneRect){w->strip_world_x,w->strip_world_y,w->strip_width,w->strip_height}; }
+static void hwm_plane_transition_to(struct view *v,double x,double y,double scale,bool animate) { assert(v==&plane && animate); ++transitions; last_transition=(HWMPlaneCamera){x,y,scale}; }
 static void hwm_layout(struct view *v,bool animate) { (void)v; (void)animate; ++layouts; }
 static void hwm_wake(void) {}
 static double hwm_now(void) { return clock_now; }
-static void horizontal_focused(struct window *w,struct view *v) { (void)w; assert(v==&plane); ++focused_calls; }
 static void hwm_workspace_cancel(void) { ++cancels; }
 static void hwm_menu_status(void) { ++menus; }
 static void hwm_hud(NSString *text) { last_hud=text; }
@@ -76,11 +99,14 @@ static void debug(const char *format,...) { (void)format; }
 static void reset(void)
 {
     for(int i=0;i<3;i++) {
-        windows[i]=(struct window){.id=(uint32_t)i+1,.ref=(AXUIElementRef)(intptr_t)(i+1),
-            .strip_world_x=400.0*i,.strip_world_y=20,.strip_width=500,.strip_height=600};
-        bounds[i]=CGRectMake(12+520*i,51,500,600); spaces[i]=1; ax_fullscreen[i]=false; ax_settable[i]=true; managed[i]=true;
+        windows[i]=(struct window){.id=(uint32_t)i+1,.ref=(AXUIElementRef)(intptr_t)(i+1),.application=&app,
+            .strip_world_x=400.0*i,.strip_world_y=20,.strip_width=500,.strip_height=600,.strip_placed=true,.strip_initialized=true};
+        bounds[i]=CGRectMake(12+520*i,51,500,600); spaces[i]=1; ax_fullscreen[i]=false; ax_settable[i]=true; managed[i]=true; minimized[i]=false;
     }
-    ax_queries=ax_sets=aborts=resets=untiles=retiles=layouts=focused_calls=cancels=menus=0;
+    ax_queries=ax_sets=aborts=resets=untiles=retiles=layouts=cancels=menus=0;
+    transitions=activations=moves=0; moved_to=0; g_process_manager.front_pid=0; g_mouse_state.window=NULL;
+    hwm_planes=(HWMDisplayPlanes){.count=1,.display_count=1}; hwm_planes.plane[0]=(HWMDisplayPlane){.display=1,.space=1,.frame={0,0,1710,1112},.camera={0,0,1}};
+    hwm_planes_pointer_hidden=false;
     hwm_fullscreen_probe_count=0; plane_visible=true; atomic_store(&hwm_plane_hidden,false); last_hud=nil;
     g_window_manager.focused_window_id=1;
 }
@@ -147,8 +173,10 @@ static void test_exit(void)
     horizontal_fullscreen_exited(w);
     assert(!w->strip_fullscreen_away && w->strip_world_x==0 && w->strip_world_y==20 && w->strip_width==500 && w->strip_height==600);
     assert(w->strip_native_resize_pending && w->strip_native_resize_until>clock_now && w->strip_transform_dirty);
-    assert(focused_calls==1 && layouts>=2);
-    horizontal_fullscreen_exited(w); assert(focused_calls==1); // Once only.
+    // Focused: the camera shows it at 100%, centred, as Return to window does.
+    assert(transitions==1 && last_transition.scale==1 && layouts>=2);
+    assert(last_transition.x==(500-1710)*.5 && last_transition.y==20-(1074-600)*.5 && hwm_preserve_focus_window==1);
+    horizontal_fullscreen_exited(w); assert(transitions==1); // Once only.
 
     // The exit notification read fullscreen still: the sweep finds it back.
     reset(); w=&windows[1]; g_window_manager.focused_window_id=1;
@@ -158,7 +186,59 @@ static void test_exit(void)
     spaces[1]=1; ax_fullscreen[1]=false; bounds[1]=CGRectMake(532,51,500,600);
     hwm_fullscreen_sweep();
     assert(managed[1] && retiles==1 && !w->strip_fullscreen_away && !window_check_flag(w,WINDOW_FULLSCREEN));
-    assert(w->strip_world_x==400 && focused_calls==0); // Not focused: the camera stays.
+    assert(w->strip_world_x==400 && transitions==0); // Not focused: the camera stays.
+}
+
+/* The reported bug: the exit resize arrives while the window is still on
+ * the fullscreen Space. It used to be tiled there, a Space with no plane,
+ * and was never on the plane again. Now it waits until it lands. */
+static void test_exit_before_landing(void)
+{
+    reset();
+    struct window *w=&windows[0];
+    bounds[0]=CGRectMake(0,38,1710,1074); ax_fullscreen[0]=true; spaces[0]=7;
+    assert(hwm_fullscreen_began(w,&plane) && !managed[0]);
+    // WINDOW_RESIZED: the attribute reads windowed, the Space is still 7.
+    ax_fullscreen[0]=false; window_clear_flag(w,WINDOW_FULLSCREEN);
+    horizontal_fullscreen_returning(w);
+    assert(!managed[0] && retiles==0 && w->strip_fullscreen_away); // Not tiled on Space 7.
+    hwm_fullscreen_sweep(); assert(!managed[0] && w->strip_fullscreen_away);
+    // The animation ends on the plane's desktop: the sweep returns it to its place.
+    spaces[0]=1; bounds[0]=CGRectMake(12,51,500,600);
+    hwm_fullscreen_sweep();
+    assert(managed[0] && retiles==1 && !w->strip_fullscreen_away && w->strip_world_x==0 && w->strip_world_y==20);
+    assert(transitions==1); // Focused: brought into view.
+
+    // macOS put it on another desktop: it goes back to the plane's.
+    reset(); w=&windows[1]; g_process_manager.front_pid=42; // Its application is in front.
+    bounds[1]=CGRectMake(0,38,1710,1074); ax_fullscreen[1]=true; spaces[1]=7;
+    assert(hwm_fullscreen_began(w,&plane));
+    ax_fullscreen[1]=false; spaces[1]=5; window_clear_flag(w,WINDOW_FULLSCREEN);
+    horizontal_fullscreen_returning(w);
+    assert(managed[1] && moves==1 && moved_to==1 && spaces[1]==1 && w->strip_world_x==400 && transitions==1);
+
+    // Minimized meanwhile: nothing to return, and nothing is kept waiting.
+    reset(); w=&windows[2];
+    bounds[2]=CGRectMake(0,38,1710,1074); ax_fullscreen[2]=true; spaces[2]=7;
+    assert(hwm_fullscreen_began(w,&plane));
+    ax_fullscreen[2]=false; spaces[2]=1; minimized[2]=true;
+    hwm_fullscreen_sweep();
+    assert(!managed[2] && !w->strip_fullscreen_away && retiles==0);
+}
+
+/* A window already fullscreen when Tana2D started was never a tile. */
+static void test_exit_never_tiled(void)
+{
+    reset();
+    struct window *w=&windows[0];
+    managed[0]=false; w->strip_initialized=false; w->strip_placed=true; spaces[0]=1;
+    horizontal_fullscreen_returning(w);
+    // Placed as a new window is, in view: not at a world origin it never had.
+    assert(managed[0] && !w->strip_placed && w->strip_added>0 && !w->strip_fullscreen_away);
+    // One with a place in the saved layout goes back to it.
+    reset(); w=&windows[1]; managed[1]=false; spaces[1]=1; w->strip_world_x=-300;
+    horizontal_fullscreen_returning(w);
+    assert(managed[1] && w->strip_placed && w->strip_world_x==-300 && !w->strip_fullscreen_away);
 }
 
 /* While the fullscreen Space is in front, gestures and the pointer are
@@ -177,6 +257,12 @@ static void test_space_change(void)
     // A missed Space notification is corrected by the sweep.
     plane_visible=false; hwm_fullscreen_sweep(); assert(atomic_load(&hwm_plane_hidden));
     plane_visible=true; hwm_fullscreen_sweep(); assert(!atomic_load(&hwm_plane_hidden));
+    // With two displays: the pointer over one showing fullscreen hides the plane from input.
+    int before=cancels;
+    hwm_planes_pointer_hidden=true; hwm_fullscreen_space_changed();
+    assert(atomic_load(&hwm_plane_hidden) && cancels==before+1);
+    hwm_planes_pointer_hidden=false; hwm_fullscreen_space_changed();
+    assert(!atomic_load(&hwm_plane_hidden));
 }
 
 /* F11 toggles the focused window like its green button. */
@@ -196,7 +282,8 @@ static void test_toggle(void)
 int main(void)
 {
     @autoreleasepool {
-        test_enter(); test_renderer_probe(); test_exit(); test_space_change(); test_toggle();
+        test_enter(); test_renderer_probe(); test_exit(); test_exit_before_landing(); test_exit_never_tiled();
+        test_space_change(); test_toggle();
         puts("plane fullscreen tests passed");
     }
     return 0;

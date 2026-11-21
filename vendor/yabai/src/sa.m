@@ -438,6 +438,25 @@ static __thread bool hwm_sa_plane_defer;
 /* Client handoff diagnostics. ACK means transaction submitted, not displayed. */
 static __thread uint64_t hwm_sa_frames_sent,hwm_sa_frames_held,hwm_sa_replies;
 static __thread long long hwm_sa_ack_wait_total_ms,hwm_sa_ack_wait_max_ms;
+/* Every other wait on the helper: ordinary commands (a batch of them shares
+ * one HWM_SA_TIMEOUT_MS deadline), unbatched commands, and handing a frame
+ * over, including connecting and, for a frame that is not deferred, its
+ * reply. These hold the frame thread up just as a deferred reply's wait does. */
+static __thread long long hwm_sa_command_wait_total_ms,hwm_sa_command_wait_max_ms;
+static inline void hwm_sa_command_waited(long long began)
+{
+    long long waited = began >= 0 ? hwm_sa_monotonic_ms() - began : 0;
+    if (waited <= 0) return;
+    hwm_sa_command_wait_total_ms += waited;
+    if (waited > hwm_sa_command_wait_max_ms) hwm_sa_command_wait_max_ms = waited;
+}
+static bool hwm_sa_commands_flush(void)
+{
+    long long began = hwm_sa_monotonic_ms();
+    bool flushed = hwm_sa_pipeline_flush(&hwm_sa_pipeline);
+    hwm_sa_command_waited(began);
+    return flushed;
+}
 
 static bool hwm_sa_plane_flush(void);
 
@@ -576,7 +595,7 @@ bool scripting_addition_batch_flush(void)
 {
     if(hwm_sa_batch_depth>0 && hwm_sa_batch_barrier) hwm_sa_batch_barrier();
     bool settled = hwm_sa_plane_settle();
-    return hwm_sa_plane_flush() && hwm_sa_pipeline_flush(&hwm_sa_pipeline) && settled;
+    return hwm_sa_plane_flush() && hwm_sa_commands_flush() && settled;
 }
 
 bool scripting_addition_batch_end(void)
@@ -596,7 +615,7 @@ bool scripting_addition_batch_end_deferred(void)
     hwm_sa_plane_reap();
     bool settled = !hwm_sa_plane_pending_failed;
     hwm_sa_plane_pending_failed = false;
-    if (!hwm_sa_pipeline_flush(&hwm_sa_pipeline)) { hwm_sa_plane_transform_count = 0; hwm_sa_plane_carried = 0; return false; }
+    if (!hwm_sa_commands_flush()) { hwm_sa_plane_transform_count = 0; hwm_sa_plane_carried = 0; return false; }
     hwm_sa_plane_defer = true;
     bool sent = hwm_sa_plane_flush();
     hwm_sa_plane_defer = false;
@@ -611,12 +630,16 @@ static bool scripting_addition_send_bytes(char *bytes, int length)
      * absolute transaction on the helper socket. */
     if (!hwm_sa_plane_settle() || !hwm_sa_plane_flush()) return false;
     if (hwm_sa_batch_depth > 0) return hwm_sa_pipeline_send(&hwm_sa_pipeline, g_sa_socket_file, bytes, (size_t) length, HWM_SA_TIMEOUT_MS);
-    return hwm_sa_send(g_sa_socket_file, bytes, (size_t) length, HWM_SA_TIMEOUT_MS);
+    long long began = hwm_sa_monotonic_ms();
+    bool sent = hwm_sa_send(g_sa_socket_file, bytes, (size_t) length, HWM_SA_TIMEOUT_MS);
+    hwm_sa_command_waited(began);
+    return sent;
 }
 
 /* The plane payload replies with one byte: 1 after its single absolute
  * transform transaction is submitted, 0 for malformed input or failure to
  * create the transaction. Unlike legacy commands, this makes backend failure observable. */
+static bool hwm_sa_plane_deliver(const unsigned char *bytes, size_t length, bool defer, long long start);
 static bool hwm_sa_plane_send(const unsigned char *bytes, size_t length, bool defer)
 {
     hwm_sa_plane_held = false;
@@ -625,6 +648,13 @@ static bool hwm_sa_plane_send(const unsigned char *bytes, size_t length, bool de
         if (hwm_sa_plane_pending_count >= HWM_SA_PLANE_IN_FLIGHT) { ++hwm_sa_frames_held; hwm_sa_plane_held = true; return true; }
     } else if (!hwm_sa_plane_settle()) return false;
     long long start = hwm_sa_monotonic_ms();
+    bool delivered = hwm_sa_plane_deliver(bytes, length, defer, start);
+    hwm_sa_command_waited(start);
+    return delivered;
+}
+/* Connects if need be and sends; without defer, also waits for the reply. */
+static bool hwm_sa_plane_deliver(const unsigned char *bytes, size_t length, bool defer, long long start)
+{
     if (!bytes || !length || start < 0 || start > LLONG_MAX - HWM_SA_TIMEOUT_MS) return false;
     long long deadline = start + HWM_SA_TIMEOUT_MS;
     int stream = hwm_sa_plane_stream_open(deadline);
@@ -675,7 +705,7 @@ static bool hwm_sa_plane_flush(void)
     if (!hwm_sa_plane_transform_count) return true;
     /* All earlier ordinary commands must reach Dock before an absolute
      * compositor transaction is committed. */
-    if (!hwm_sa_pipeline_flush(&hwm_sa_pipeline)) {
+    if (!hwm_sa_commands_flush()) {
         hwm_sa_plane_transform_count = 0; hwm_sa_plane_carried = 0;
         return false;
     }
@@ -763,7 +793,7 @@ bool scripting_addition_set_input_shape(uint32_t wid, CGRect local_rect)
     if (hwm_sa_batch_depth > 0 && hwm_sa_batch_barrier) hwm_sa_batch_barrier();
     /* Drain ordinary commands and queued transforms before this unbatched
      * lease command opens a separate ACK socket. */
-    if (!hwm_sa_pipeline_flush(&hwm_sa_pipeline) || !hwm_sa_plane_flush()) return false;
+    if (!hwm_sa_commands_flush() || !hwm_sa_plane_flush()) return false;
     return hwm_sa_input_shape_send(bytes, sizeof(bytes));
 }
 
@@ -772,7 +802,7 @@ bool scripting_addition_clear_input_shape(void)
     unsigned char bytes[HWM_INPUT_SHAPE_PACKET_CLEAR_BYTES];
     if (!scripting_addition_input_shape_supported() || !hwm_input_shape_packet_encode_clear(bytes, sizeof(bytes))) return false;
     if (hwm_sa_batch_depth > 0 && hwm_sa_batch_barrier) hwm_sa_batch_barrier();
-    if (!hwm_sa_pipeline_flush(&hwm_sa_pipeline) || !hwm_sa_plane_flush()) return false;
+    if (!hwm_sa_commands_flush() || !hwm_sa_plane_flush()) return false;
     return hwm_sa_input_shape_send(bytes, sizeof(bytes));
 }
 

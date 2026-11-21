@@ -14,7 +14,7 @@ struct window {
     double strip_from_width,strip_from_height,strip_size_sent_at;
     bool strip_initialized,strip_plane_scaled,strip_transform_dirty,strip_native_move_pending,strip_size_pending,strip_native_resize_pending,strip_offscreen;
     CGRect frame,strip_last_frame;
-    CGPoint strip_server_moved; int strip_native_failures; bool strip_native_riding;
+    CGPoint strip_server_moved; int strip_native_failures; bool strip_native_riding; bool strip_plane_carried;
     bool strip_fullscreen_probe;
 };
 static struct { uint32_t focused_window_id; } g_window_manager={1};
@@ -96,6 +96,7 @@ static AXError mockCopy(AXUIElementRef e,CFStringRef attr,CFTypeRef *out) { asse
 #define AXUIElementSetMessagingTimeout mockTimeout
 #define AXUIElementSetAttributeValue mockSet
 #define AXUIElementCopyAttributeValue mockCopy
+static bool hwm_planes_spills(CGRect frame) { (void)frame; return false; } // One display.
 #include "../src/native_zoom.m"
 #undef AXUIElementSetMessagingTimeout
 #undef AXUIElementSetAttributeValue

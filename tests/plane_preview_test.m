@@ -110,25 +110,45 @@ int main(void) { @autoreleasepool {
     if(getenv("TANA2D_RENDER_PREVIEW"))
         assert([[bitmap representationUsingType:NSBitmapImageFileTypePNG properties:@{}]writeToFile:@"build/tile-preview.png" atomically:YES]);
     [bitmap release];CGImageRelease(rendered);CGContextRelease(canvas);
-    CGRect left=CGRectMake(0,0,594,900),right_half=CGRectMake(606,0,594,900);
-    hwm_preview_split_show(left,right_half); preview_clock+=.3; hwm_preview_render(preview_clock);
+    CGRect halves[]={CGRectMake(0,0,594,900),CGRectMake(606,0,594,900)};
+    const char labels[2][HWM_PREVIEW_LABEL]={"Firefox","Ghostty"};
+    hwm_preview_split_show(halves,2,0,labels); preview_clock+=.3; hwm_preview_render(preview_clock);
     assert(hwm_preview_split_mode && hwm_preview_surface()->drawn.split);
+    assert(hwm_preview_surface()->drawn.slot_count==2 && !strcmp(hwm_preview_surface()->drawn.labels[1],"Ghostty"));
     draws=hwm_preview_draws;
     for(int i=0;i<120;i++) {
         preview_clock+=1.0/120;
-        hwm_preview_split_show(CGRectOffset(left,10,20),CGRectOffset(right_half,10,20));
+        CGRect moved[]={CGRectOffset(halves[0],10,20),CGRectOffset(halves[1],10,20)};
+        hwm_preview_split_show(moved,2,0,labels);
         hwm_preview_render(preview_clock);
     }
     assert(hwm_preview_draws==draws); // Pair geometry translates without repainting.
+    // Choosing the other side repaints the same surface with the columns swapped.
+    hwm_preview_split_show(halves,2,1,labels); preview_clock+=.1; hwm_preview_render(preview_clock);
+    for(int i=0;i<4 && hwm_preview_draws==draws;i++) { preview_clock+=1.0/120; hwm_preview_render(preview_clock); }
+    assert(hwm_preview_draws>draws);
     colors=CGColorSpaceCreateDeviceRGB();
     canvas=CGBitmapContextCreate(NULL,1200,900,8,0,colors,(CGBitmapInfo)kCGImageAlphaPremultipliedLast);CGColorSpaceRelease(colors);
-    hwm_preview_draw_split(canvas,CGSizeMake(1200,900),left,right_half);
+    hwm_preview_draw_split(canvas,CGSizeMake(1200,900),halves,2,0,labels);
     rendered=CGBitmapContextCreateImage(canvas);bitmap=[[NSBitmapImageRep alloc]initWithCGImage:rendered];
-    assert([[bitmap colorAtX:300 y:450]alphaComponent]>.15);
-    assert([[bitmap colorAtX:900 y:450]alphaComponent]>.15);
-    assert([[bitmap colorAtX:600 y:450]alphaComponent]<.01); // The actual gap stays clear.
+    // The held window's column is the stronger one; both are visible; the gap stays clear.
+    double held=[[bitmap colorAtX:150 y:200]alphaComponent],other=[[bitmap colorAtX:750 y:200]alphaComponent];
+    assert(held>.25 && other>.08 && held>other+.1);
+    assert([[bitmap colorAtX:600 y:450]alphaComponent]<.01);
+    assert([[bitmap colorAtX:297 y:450]alphaComponent]>.85); // The label pill is opaque enough to read.
     if(getenv("TANA2D_RENDER_PREVIEW"))
         assert([[bitmap representationUsingType:NSBitmapImageFileTypePNG properties:@{}]writeToFile:@"build/screen-share-preview.png" atomically:YES]);
+    [bitmap release];CGImageRelease(rendered);CGContextRelease(canvas);
+    CGRect thirds[]={CGRectMake(0,0,392,900),CGRectMake(404,0,392,900),CGRectMake(808,0,392,900)};
+    const char three[3][HWM_PREVIEW_LABEL]={"Firefox","Ghostty","Ghostty"};
+    colors=CGColorSpaceCreateDeviceRGB();
+    canvas=CGBitmapContextCreate(NULL,1200,900,8,0,colors,(CGBitmapInfo)kCGImageAlphaPremultipliedLast);CGColorSpaceRelease(colors);
+    hwm_preview_draw_split(canvas,CGSizeMake(1200,900),thirds,3,1,three);
+    rendered=CGBitmapContextCreateImage(canvas);bitmap=[[NSBitmapImageRep alloc]initWithCGImage:rendered];
+    assert([[bitmap colorAtX:600 y:200]alphaComponent]>[[bitmap colorAtX:200 y:200]alphaComponent]+.1);
+    assert([[bitmap colorAtX:398 y:450]alphaComponent]<.01 && [[bitmap colorAtX:802 y:450]alphaComponent]<.01);
+    if(getenv("TANA2D_RENDER_PREVIEW"))
+        assert([[bitmap representationUsingType:NSBitmapImageFileTypePNG properties:@{}]writeToFile:@"build/screen-share-preview-3.png" atomically:YES]);
     [bitmap release];CGImageRelease(rendered);CGContextRelease(canvas);
     for(int i=0;i<2;i++) if(hwm_preview_surfaces[i].context) CGContextRelease(hwm_preview_surfaces[i].context);
     puts("preview translation cache, multi-contact seams, click-through, retry, and fade tests passed");

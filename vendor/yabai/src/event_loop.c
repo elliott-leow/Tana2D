@@ -16,6 +16,20 @@ volatile uint64_t __last_cmd_tab_time;
  * menu notification must discard only focus that Tana queued automatically;
  * keyboard navigation and pointer clicks remain explicit user requests. */
 static void horizontal_cancel_automatic_focus(void);
+/* The slowest named section of the event being handled. A stall names its
+ * event type in `strip pacing`; an event type such as MOUSE_MOVED covers
+ * several round trips, and this says which one held the frames up. */
+static const char *event_section_name;
+static double event_section_ms;
+static inline uint64_t event_section_begin(void) { return read_os_timer(); }
+static inline void event_section_end(const char *name, uint64_t began)
+{
+    double ms = (double)(read_os_timer()-began)*1000.0/(double)read_os_freq();
+    if (ms > event_section_ms) { event_section_ms = ms; event_section_name = name; }
+}
+/* Times the statements as one named section. Name leaf work only: an
+ * enclosing section always outlasts the ones inside it, and would win. */
+#define EVENT_SECTION(name, ...) do { uint64_t event_section_began_ = event_section_begin(); __VA_ARGS__; event_section_end(name, event_section_began_); } while (0)
 
 static EVENT_HANDLER(HORIZONTAL_RECONCILE) { (void)context; (void)param1; horizontal_reconcile(); }
 static EVENT_HANDLER(HORIZONTAL_RESUME) { (void)context; (void)param1; horizontal_resume(); }
@@ -45,8 +59,14 @@ static void update_window_notifications(void)
     SLSRequestNotificationsForWindows(g_connection, window_list, window_count);
 }
 
+/* The window that had focus before an application came forward and focus was
+ * cleared while its focused window is asked for (APPLICATION_FRONT_SWITCHED):
+ * the focus that follows still comes from it. */
+static uint32_t window_focus_cleared_from;
 static void window_did_receive_focus(struct window_manager *wm, struct mouse_state *ms, struct window *window)
 {
+    if (!wm->focused_window_id && window_focus_cleared_from) wm->focused_window_id = window_focus_cleared_from;
+    window_focus_cleared_from = 0;
     struct window *focused_window = window_manager_find_window(wm, wm->focused_window_id);
     horizontal_focus_transition(focused_window,window);
     // The opacity setting is checked first: the two Space lookups are WindowServer round trips.
@@ -122,7 +142,7 @@ static EVENT_HANDLER(APPLICATION_LAUNCHED)
 
     if (!__atomic_load_n(&process->ns_application, __ATOMIC_RELAXED)) {
         debug("%s: %s (%d) missing ns_application. fetching..\n", __FUNCTION__, process->name, process->pid);
-        __atomic_store_n(&process->ns_application, workspace_application_create_running_ns_application(process), __ATOMIC_RELEASE);
+        EVENT_SECTION("ns_application", __atomic_store_n(&process->ns_application, workspace_application_create_running_ns_application(process), __ATOMIC_RELEASE));
 
         if (!__atomic_load_n(&process->ns_application, __ATOMIC_RELAXED)) {
             debug("%s: %s (%d) unable to fetch ns_application..\n", __FUNCTION__, process->name, process->pid);
@@ -137,7 +157,9 @@ static EVENT_HANDLER(APPLICATION_LAUNCHED)
         }
     }
 
-    if (!workspace_application_is_finished_launching(process)) {
+    bool finished;
+    EVENT_SECTION("finished_launching", finished = workspace_application_is_finished_launching(process));
+    if (!finished) {
         debug("%s: %s (%d) is not finished launching, subscribing to finishedLaunching changes\n", __FUNCTION__, process->name, process->pid);
         workspace_application_observe_finished_launching(g_workspace_context, process);
 
@@ -156,7 +178,9 @@ static EVENT_HANDLER(APPLICATION_LAUNCHED)
         } else { return; }
     }
 
-    if (!workspace_application_is_observable(process)) {
+    bool observable;
+    EVENT_SECTION("observable", observable = workspace_application_is_observable(process));
+    if (!observable) {
         debug("%s: %s (%d) is not observable, subscribing to activationPolicy changes\n", __FUNCTION__, process->name, process->pid);
         workspace_application_observe_activation_policy(g_workspace_context, process);
 
@@ -183,7 +207,9 @@ static EVENT_HANDLER(APPLICATION_LAUNCHED)
     struct application *application = window_manager_find_application(&g_window_manager, process->pid);
     if (application) { return; } else { application = application_create(process); }
 
-    if (!application_observe(application)) {
+    bool observed;
+    EVENT_SECTION("application_observe", observed = application_observe(application));
+    if (!observed) {
         bool ax_retry = application->ax_retry;
 
         application_unobserve(application);
@@ -277,17 +303,15 @@ static EVENT_HANDLER(APPLICATION_LAUNCHED)
         if (!space_is_visible(view->sid)) continue;
         if (!view_is_dirty(view))         continue;
 
-        window_node_flush(view->root);
+        EVENT_SECTION("layout_flush", window_node_flush(view->root));
         view_clear_flag(view, VIEW_IS_DIRTY);
     }
 
-    if(application_is_frontmost(application)) {
-        struct window *focus=window_manager_find_window(&g_window_manager,application_focused_window(application));
-        if(focus) window_did_receive_focus(&g_window_manager,&g_mouse_state,focus);
-    }
+    // Asked off this thread; WINDOW_FOCUSED brings the answer.
+    if (application_is_frontmost(application)) application_focused_window_async(application, 0);
 
     if (true) {
-        update_window_notifications();
+        EVENT_SECTION("window_notifications", update_window_notifications());
     }
 }
 
@@ -362,6 +386,8 @@ static EVENT_HANDLER(APPLICATION_TERMINATED)
 
     application_unobserve(application);
     application_destroy(application);
+    // Windows parked for a busy application can go now that it has quit.
+    window_release_parked();
 
     //
     // @cleanup
@@ -439,8 +465,11 @@ static EVENT_HANDLER(APPLICATION_FRONT_SWITCHED)
         }
     }
 
+    /* Unless Tana2D asked for this focus itself, the application is asked
+     * which window it focused off this thread; WINDOW_FOCUSED brings the
+     * answer, and until then no window has focus, as when it has none. */
     uint32_t application_focused_window_id = horizontal_expected_focus(application);
-    if (!application_focused_window_id) application_focused_window_id = application_focused_window(application);
+    if (!application_focused_window_id) application_focused_window_async(application, 0);
     if (!application_focused_window_id) {
         struct window *focused_window = window_manager_find_window(&g_window_manager, g_window_manager.focused_window_id);
         if (focused_window) {
@@ -448,6 +477,7 @@ static EVENT_HANDLER(APPLICATION_FRONT_SWITCHED)
         }
 
         g_window_manager.last_window_id = g_window_manager.focused_window_id;
+        if (g_window_manager.focused_window_id) window_focus_cleared_from = g_window_manager.focused_window_id;
         g_window_manager.focused_window_id = 0;
         g_window_manager.focused_window_psn = application->psn;
         g_mouse_state.ffm_window_id = 0;
@@ -596,9 +626,33 @@ static EVENT_HANDLER(APPLICATION_HIDDEN)
     event_signal_push(SIGNAL_APPLICATION_HIDDEN, application);
 }
 
+/* A new window's application has had time to settle it (ax_window_admit_after). */
+static EVENT_HANDLER(WINDOW_ADMIT)
+{
+    uint32_t window_id = (uint32_t)(intptr_t) context;
+    struct window *window = window_manager_find_window(&g_window_manager, window_id);
+    if (!window) return;
+    if (!__sync_bool_compare_and_swap(&window->id_ptr, &window->id, &window->id)) return;
+    bool modal = param1 & 1, busy = param1 & 2;
+    int attempt = param1 >> 2;
+    // Still busy, perhaps with this window: not settled yet. A busy
+    // application is waited for at most WINDOW_ADMIT_MAX_MS in all: each
+    // question can take as long as the application does to answer, and ten
+    // slow answers held a new window off the plane for seconds.
+    double waited_ms = (double) (read_os_timer() - window->admit_since) * 1000.0 / (double) read_os_freq();
+    if (busy && waited_ms < WINDOW_ADMIT_MAX_MS) { ax_window_admit_after(window->ref, window->id, attempt + 1); return; }
+    window_manager_admit_settled_window(&g_space_manager, &g_window_manager, window, modal);
+}
+
 static EVENT_HANDLER(WINDOW_CREATED)
 {
-    uint32_t window_id = ax_window_id(context);
+    // Asked off this thread by every poster (ax_window_created, the Firefox
+    // scan, the adoption sweep). No id means the element is not a window or
+    // its application did not answer in time; asking again here would wait
+    // on that same busy application with every frame held. A window missed
+    // that way is still listed by WindowServer and the adoption sweep
+    // (hwm_adopt_missed_windows) asks for it again off this thread.
+    uint32_t window_id = (uint32_t) param1;
     if (!window_id) { CFRelease(context); return; }
 
     struct window *existing_window = window_manager_find_window(&g_window_manager, window_id);
@@ -624,30 +678,21 @@ static EVENT_HANDLER(WINDOW_CREATED)
         }
     }
 
+    // Not a tile yet: what it was announced with is confirmed first.
     if (window_manager_should_manage_window(window) && !window_manager_find_managed_window(&g_window_manager, window)) {
-        uint64_t sid;
-
-        if (g_window_manager.window_origin_mode == WINDOW_ORIGIN_DEFAULT) {
-            sid = window_space(window->id);
-        } else if (g_window_manager.window_origin_mode == WINDOW_ORIGIN_FOCUSED) {
-            sid = g_space_manager.current_space_id;
-        } else /* if (g_window_manager.window_origin_mode == WINDOW_ORIGIN_CURSOR) */ {
-            sid = space_manager_cursor_space();
-        }
-
-        struct view *view = space_manager_tile_window_on_space(&g_space_manager, window, sid);
-        window_manager_add_managed_window(&g_window_manager, window, view);
+        window->admit_since = read_os_timer();
+        ax_window_admit_after(window->ref, window->id, 0);
     }
 
-    if(application_is_frontmost(application) && application_focused_window(application)==window->id)
-        window_did_receive_focus(&g_window_manager,&g_mouse_state,window);
+    // Asked off this thread; WINDOW_FOCUSED brings the answer if it is this window.
+    if (application_is_frontmost(application)) application_focused_window_async(application, window->id);
 
     if (window_manager_is_window_eligible(window)) {
         event_signal_push(SIGNAL_WINDOW_CREATED, window);
     }
 
     if (true) {
-        update_window_notifications();
+        EVENT_SECTION("window_notifications", update_window_notifications());
     }
 }
 
@@ -661,10 +706,10 @@ static EVENT_HANDLER(WINDOW_DESTROYED)
 
     debug("%s: %s %d\n", __FUNCTION__, window->application ? window->application->name : "<unknown>", window->id);
 
-    horizontal_removing(window,false);
+    EVENT_SECTION("horizontal_removing", horizontal_removing(window,false));
     struct view *view = window_manager_find_managed_window(&g_window_manager, window);
     if (view) {
-        space_manager_untile_window(view, window);
+        EVENT_SECTION("untile", space_manager_untile_window(view, window));
         window_manager_remove_managed_window(&g_window_manager, window->id);
     }
 
@@ -677,11 +722,10 @@ static EVENT_HANDLER(WINDOW_DESTROYED)
 
     window_manager_remove_scratchpad_for_window(&g_window_manager, window, false);
     window_manager_remove_window(&g_window_manager, window->id);
-    window_unobserve(window);
-    window_destroy(window);
+    EVENT_SECTION("window_release", window_release(window));
 
     if (true) {
-        update_window_notifications();
+        EVENT_SECTION("window_notifications", update_window_notifications());
     }
 }
 
@@ -746,7 +790,12 @@ static EVENT_HANDLER(WINDOW_MOVED)
     // its edge-clamped coordinates on every display-synchronized position event.
     if (horizontal_window_moved(window)) return;
     horizontal_event_settle();
-    CGPoint new_origin = window_ax_origin(window);
+    // From WindowServer, as for tiles: asking the application over
+    // Accessibility waited on it for every move of a floating window.
+    CGPoint new_origin;
+    CGRect ws_frame;
+    if (SLSGetWindowBounds(g_connection, window->id, &ws_frame) == kCGErrorSuccess) new_origin = ws_frame.origin;
+    else new_origin = window_ax_origin(window);
     if (CGPointEqualToPoint(new_origin, window->frame.origin)) {
         debug("%s:DEBOUNCED %s %d\n", __FUNCTION__, window->application->name, window->id);
         return;
@@ -850,14 +899,21 @@ static EVENT_HANDLER(WINDOW_RESIZED)
             window_manager_purify_window(&g_window_manager, window);
         }
     } else if (was_fullscreen && !is_fullscreen) {
-        window_manager_wait_for_native_fullscreen_transition(window);
-
-        if (window_manager_should_manage_window(window) && !window_manager_find_managed_window(&g_window_manager, window)) {
-            struct view *view = space_manager_tile_window_on_space(&g_space_manager, window, window_space(window->id));
-            window_manager_add_managed_window(&g_window_manager, window, view);
+        if (horizontal_fullscreen_exit_owned()) {
+            // yabai sleeps here, 100 ms at a time on macOS 27, until the
+            // display stops animating: every frame waited. The plane needs no
+            // wait. It tiles the window once it is back on a plane's desktop
+            // (during the animation it can still be on the fullscreen Space,
+            // where tiling it lost it) and adopts the size AppKit restores.
+            horizontal_fullscreen_returning(window);
+        } else {
+            window_manager_wait_for_native_fullscreen_transition(window);
+            if (window_manager_should_manage_window(window) && !window_manager_find_managed_window(&g_window_manager, window)) {
+                struct view *view = space_manager_tile_window_on_space(&g_space_manager, window, window_space(window->id));
+                window_manager_add_managed_window(&g_window_manager, window, view);
+            }
+            horizontal_fullscreen_exited(window);
         }
-        // The plane puts the tile back where it was before fullscreen.
-        horizontal_fullscreen_exited(window);
     } else if (!was_fullscreen == !is_fullscreen) {
         if (g_mouse_state.current_action == MOUSE_MODE_MOVE && g_mouse_state.window == window) {
             g_mouse_state.window_frame.size = g_mouse_state.window->frame.size;
@@ -1468,7 +1524,9 @@ static EVENT_HANDLER(MOUSE_MOVED)
     if (dt < 120.0f) goto out;
 
     if (!horizontal_hover_allowed(point)) goto out;
+    uint64_t section = event_section_begin();
     struct window *window = window_manager_find_window_at_point(&g_window_manager, point);
+    event_section_end("ffm_window_at_point", section);
 
     if (window) {
         if (window->id == g_window_manager.focused_window_id) goto out;
@@ -1505,7 +1563,9 @@ static EVENT_HANDLER(MOUSE_MOVED)
             }
 
             CFRelease(window_list);
+            section = event_section_begin();
             window_manager_focus_window_without_raise(&window->application->psn, window->id);
+            event_section_end("ffm_focus", section);
             g_mouse_state.ffm_window_id = window->id;
         } else if (g_window_manager.ffm_mode == FFM_AUTORAISE) {
 
@@ -1769,6 +1829,7 @@ static void *event_loop_run(void *context)
             int type = __atomic_load_n(&next->type, __ATOMIC_RELAXED);
             if (horizontal_event_settles(type, __atomic_load_n(&next->context, __ATOMIC_RELAXED),
                                          __atomic_load_n(&next->param1, __ATOMIC_RELAXED))) horizontal_event_settle();
+            event_section_name = NULL; event_section_ms = 0;
             uint64_t began = read_os_timer();
             switch (type) {
 #define EVENT_TYPE_ENTRY(value) case value: EVENT_HANDLER_##value(__atomic_load_n(&next->context, __ATOMIC_RELAXED), __atomic_load_n(&next->param1, __ATOMIC_RELAXED)); break;

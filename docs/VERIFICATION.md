@@ -3,6 +3,36 @@
 This record covers the separate Tana2D fork. Historical Tana evidence is retained
 in [TANA-VERIFICATION.md](TANA-VERIFICATION.md).
 
+## Fullscreen return and one plane per display — November 20, 2026
+
+Two causes of windows lost after native fullscreen were found in the code.
+When an exit resize arrived during the exit animation, the engine tiled the
+window on the Space it was on at that moment. That was often still the
+fullscreen Space, which has a float view and no plane, so the window was
+never managed again. Hover focus also hit-tested the plane's recorded window
+frames while a fullscreen application covered them. Resting the pointer where a
+plane window would be focused that window, and macOS left fullscreen to show
+it. Exits are now handed to `horizontal_fullscreen_returning`, which tiles the
+window only once it is on an ordinary desktop, and on its own plane. Hover does
+nothing while the plane under the pointer is hidden. The sweep re-adopts any
+former tile found on a plane's desktop with no plane holding it.
+`plane_fullscreen_test` covers an exit seen on the fullscreen Space, an exit
+onto another desktop, a window minimized meanwhile, and a window that was
+already fullscreen at start (placed in view, or at its saved place).
+
+Each display with separate Spaces now has its own plane (`plane_displays.h`,
+`plane_displays.m`). `plane_displays_test` covers plane bookkeeping across
+display connection, disconnection with desktops merged into a remaining
+display, rearrangement, removed desktops, fullscreen at start, spanning
+Spaces, and where a carried window lands. `plane_geometry_test` covers drag
+edge panning that stops when the pointer crosses onto another display. With
+one display the build was installed and checked live: `strip planes` reports
+one live plane holding all 11 windows with the saved camera restored, and
+Tana2D idled at 0.0-0.1% CPU with no frame stalls. Nothing was tested on two
+physical displays (none was connected). WindowServer's handling of windows
+hopping desktops mid-drag, and macOS reassigning windows that straddle
+displays, are designed for, not observed.
+
 ## Native gestures excluded from pinch — October 28, 2026
 
 Screenshot-region dragging exposed an ownership gap: raw two-finger separation
@@ -1867,3 +1897,305 @@ helper had set went with the old Dock, and every window fell back to its
 native anchor at the top left. Nothing moved in the plane, so the reconnect
 redrew nothing. On reconnect the tick now marks every tile's transform dirty
 and every satellite's scale stale, so the next frame places them all again.
+
+## 2026-11-10: Pointer-aimed tiling and split groups
+
+The user reported that tiling by dragging one window over another (Firefox
+and a terminal, each half the screen) was "very bad". Reading the previous
+design against that goal found these causes:
+
+- Side and intent came from the held window's outline, not the pointer. The
+  side was the outline's centre relative to the target's, and intent needed a
+  decreasing centre distance. Carrying a window past the target's middle
+  counted as a retreat (more than 12 points beyond the closest approach), and
+  the offer could not return until the window came closer than ever before.
+  So a window could only land on the side it approached from; aiming for the
+  far half was refused, and a regression test asserted that.
+- Nothing remembered that the two windows belonged together. Every path that
+  shows a window at 100% (click, Control + Option + Command + 0 or F, the
+  four-finger swipe, Command-Tab reveal, keyboard navigation, auto-centring
+  after a pan) centred the one half-width window. That left its partner a
+  quarter-screen off the edge: the pair never filled the screen, unless it
+  had been made at 100% and the camera was never moved again.
+- Zoomed out, the screen-sized pair was centred on the target, both ways, and
+  covered whatever windows were already there. A third window dropped on a
+  pair formed a new pair over the same place, hiding the first partner.
+
+The replacement (`plane_tile_intent.h`, `plane_tile_geometry.h`,
+`plane_tile.m`, `plane_tile_commit.m`, `plane_split.m`):
+
+- The pointer is the aim. The target is the window, or split group, under the
+  pointer (world point = held origin + grab offset), and the half it is over
+  is the side. Over a group, the column boundary nearest the pointer is where
+  the held window joins. Member middles have 8% hysteresis; the offered
+  target keeps 12 display points of extra reach.
+- The offer appears after the pointer has stayed at or under 650 display
+  points/s for 0.12 s over the target (speed measured over about 60 ms of
+  samples, because frames resample a still pointer). Sweeps never stop that
+  long. Once offered, side changes are immediate, with a haptic tick. A target
+  already under the pointer at drag start needs a leave or 48 points of travel.
+  Command, Escape and leaving withdraw. After button-up nothing re-plans, so
+  what was shown at release is what lands.
+- Groups are recognised from geometry alone. Two to four windows qualify when
+  they sit at the origins of equal columns across a screen-sized block, are no
+  larger than their columns, and are at least half their columns' size (for
+  terminals that keep whole cells). Every 100% framing path, the pan
+  auto-centre targets and a pinch detent within the auto-centre reach frame
+  the group's block.
+- At 100% the block is the screen in view. Zoomed out it is centred on a lone
+  target with its top level with the target's, blended over 90-100% zoom. A
+  group target keeps its block. A third window makes equal columns, down to a
+  360-point minimum (four columns on the 1710-point panel). Dragging a member
+  over its partner swaps them.
+- On release, every column is assigned and other windows under the block move
+  to the nearest free place (`hwm_plane_find_free`, moved to `plane_split.m`).
+  If an app keeps a size larger than its column, the members return to their
+  pre-drag rectangles and the displaced windows to theirs, and a HUD names the
+  app. Docking magnets are suspended while an offer is shown, so the held
+  window follows the pointer exactly.
+- The preview draws every column. The held window's column is solid, with its
+  app name and "Release to tile"; the others are dashed and named. Checked
+  visually in `build/screen-share-preview.png` and `-3.png`.
+
+Validation: `make all test` passed. That includes `plane_tile_intent_test`
+(tracker timing, sweeps, slow glides, start-under rule, release latch, group
+recognition with cell tolerance, column choice and hysteresis, blocks and
+plans) and `plane_tile_runtime_test` (left/right halves at 25/50/100%, side
+switching without a second pause, sweeps, leaving, Command/Escape, release
+freeze, closing targets, make-room, refused-size rollback, third column,
+member swap, group framing on click and on pan auto-centre), all with
+address/undefined sanitizers. `tests/live_overlap_tiling.py` was updated for
+the pointer-aimed landing but not run (it injects pointer input).
+
+## 2026-11-12: Window names on the zoomed-out plane
+
+Below 60% zoom every tile wears a pill near its top with its application's
+icon and its title (`src/plane_labels.m`); the pills fade in over 60-50% and
+`settings.windowLabels` moves or disables the threshold.
+
+- Each pill is a click-through surface of Tana2D's own, at its window's level
+  and sublevel, ordered directly above it and ordered again on every
+  `SLS_WINDOW_ORDERED` (808) for that window, as yabai's insert feedback is. A
+  dialog or a window in front covers the pill with the window.
+- Pills move by helper transform in the frame's transaction, at scale 1: they
+  keep their size on screen and are never redrawn for a pan or zoom. Painting,
+  creating, shaping and ordering run on a serial queue. A new title or a
+  narrower room is painted into a second face and swapped in by alpha in one
+  transaction. A face that no longer fits stays up only while its replacement
+  is painting.
+- A pill sits below the band `hwm_plane_center_click` keeps for the title bar
+  (`max(8, 32 x zoom)` points), so a click on a name selects its window. The
+  four hit tests in `plane_resize.m` look through pills and the outline,
+  however they are stacked.
+- Titles come from the asynchronous AX cache. A title-changed notification
+  expires the window's entry; nothing is polled.
+
+Validation: `make all test` passed, including the new `plane_labels_test`
+(paint and order above the window, pixels, rest, pan, fade, 808 reorder,
+double-buffered title change, truncation steps, icon-only and empty rooms,
+hide/retire/re-show without repaint, rejected transactions, overlay
+hit-testing, deferred paints, failed paints, pool exhaustion, the non-helper
+alpha path) under address/undefined sanitizers. Live on the installed build
+(M5, macOS 27.2, eight windows): at 40% every visible window showed its pill.
+A partly hidden window's pill was covered by the window in front. Captures
+during a `strip pan 500 0` glide and at rest showed the pills in the same
+place on their windows, so none trailed. Pills of windows partly off screen
+stayed on the visible part and truncated as it narrowed. At rest zoomed out
+the frame clock stayed idle (0 frames in 6 s) and Tana2D read 0.2% CPU.
+Clicking a pill and live title updates were not exercised live.
+
+## 2026-11-12: Hover tags and other late-settling windows no longer tile
+
+Reproduced on the installed build before the change. AppKit gives every grey
+hover tooltip a window of its own, with role `AXHelpTag`. A probe app raised one
+over a floating panel. Tana2D tracked the tag as not floating, and the layout
+stream listed it as a 123x20 tile at world (2971.5, -32). The tile was removed
+when the tag closed. New tiles are placed beside the focused window and the
+camera centres them, which is the "tiles, takes focus, goes away" report. An
+`AXCreated` observer showed why it happens only sometimes. In one of four
+announcements the tag was still at the normal level (0) and reached level 103
+5 ms later. Admission read the level once, at the announcement, and the
+custom-role rule took any non-dialog role for a main window. The same snapshot
+admitted other windows an app finishes setting up late. A titled window raised
+to the status level 5 ms after opening stayed a tile. A window attached to a
+parent 5 ms after opening was a tile until the sweep evicted it about 0.3 s
+later.
+
+Now:
+- Help tags, menus, popovers, sheets and drawers are transient surfaces
+  (`window_manager_is_transient_window`). They are never tiles or satellites,
+  and they are not eligible for hover focus.
+- A new window becomes a tile only after it has settled (`WINDOW_ADMIT`,
+  20 ms; first 50 ms, see below). Its WindowServer parent and modality are
+  read again, and its level is read live. A window that turns out not to be a
+  main window floats as if it had been announced that way.
+
+Validation: `make test` passed, with new admission cases (a help tag, menu and
+popover announced at the normal level; windows raised, parented or made modal
+after their announcement) and a satellite case. The admission test fails
+without the transient exclusion. Installed and live: six tooltip runs on the
+new build left the tag floating and out of the layout every time. That
+includes one run where the tag was announced at level 0. The raised window and
+the late child never entered the layout. A normal window still became a tile.
+Tracking to tile took 30-49 ms, against 5-7 ms before.
+
+The hold was then cut to 20 ms: the latest setup any probe or tooltip showed
+finished 5 ms after the announcement. On the 20 ms build the raised window and
+the late child still never entered the layout, and a normal window still
+became a tile.
+
+A fixed hold still lost a race, though. One run of eight of the raised-window
+probe became a tile. Its "5 ms" raise waited behind the probe's first draw: a
+watcher saw the window at the normal level 64 ms after the announcement. A
+probe built to hit this every time (it answers the manager's first questions,
+is busy from 25 to 85 ms, and raises at 30 ms) became a tile in three runs of
+three. Admission now waits for the application, not only for the clock
+(`ax_window_admit_after`):
+
+- 20 ms after the announcement, the application is asked, on its own queue,
+  whether the window is modal.
+- An answer within 4 ms means its main thread is idle and has run the setup
+  it had queued, and the window is decided.
+- A slower answer means it is still busy, perhaps with the window, and it is
+  asked again 20 ms later, up to ten times.
+
+On the new build, the busy probe stayed off the plane in three runs of three;
+the raised window (four runs) and the late child stayed out; a normal window
+still became a tile, 6 to 26 ms after Tana2D tracked it. A raise the
+application itself schedules later than the hold (45 ms in the probe) is still
+a tile: the application is idle when asked, and no wait shorter than its own
+delay can see it. `make test` passed.
+
+## 2026-11-20: Bug-fix pass (performance, visual, HCI)
+
+A review of the whole tree, and of the installed build's own pacing record
+(10 h up: stalls of 502 ms in `popup_focus_check`, 457 ms in `underlap`,
+1248 ms in `application_observe`, 302 ms in `window_create`, about 500 ms in
+window ordering and application switches), found and fixed the following.
+
+Input and gestures:
+- A two-finger scroll beside a resting thumb counted as three fingers, so it
+  panned the plane and then zoomed it (two fingers moving against a still
+  thumb look exactly like the thumb-anchored zoom). Contacts the system is
+  scrolling an application with, while three are down, are now the
+  application's until they lift, and any pan they made eases back.
+- Whose a two-finger pinch is (the app's or the plane's) carried over from
+  the previous gesture after a two-finger click; it is decided afresh.
+- A trackpad that dropped out mid-touch locked out every other trackpad until
+  relaunch; ownership now lapses after 0.3 s without reports. Trackpads are
+  registered again after unlock and when one is connected, and the system
+  pinch fallback honours `pinchApps`.
+- The finish to 100% after pinching in was decided by the sign of the last
+  noise report before the lift (about half of pinches stayed at 94%); it now
+  follows the net zoom of the last 60 ms.
+- With three contacts down, the system's own pinch events zoomed a second time.
+- The decision log reported distances as if every trackpad were 160 mm wide
+  (this one is 122 mm); it now logs the trackpad's own millimetres.
+
+Tiling and dragging:
+- Windows sliding under a still pointer during an edge pan armed the tile
+  offer; at 100% the offer's haptic ticked every frame of an edge pan, and the
+  zoomed-out preview restarted its animation every frame.
+- A member of a screen-filling pair could not be put down anywhere else on
+  screen at 100%: anywhere over its own column was "return". Return now needs
+  the window brought back close to its place.
+- Arrow-key navigation re-centred the single window right after framing its
+  group. The edge pan stalled for 0.2 s entering a corner and ran away for
+  drags begun inside the band. A drag ending at 100% left the camera between
+  points (a one-pixel hop). Projected native drags scored tiling from the
+  magnet-shifted position. Group recognition and rollback used the
+  pixel-snapped origin (wrong by up to 0.5/zoom). Tile windows on screen did
+  nothing, silently, right after a tile. Split-preview names cut mid-character
+  disappeared.
+
+Camera and focus:
+- After a reboot every window sat at world (0,0) (the saved layout is per
+  boot and failed silently); a grid is arranged instead, and windows the file
+  does not know are placed from where they are on screen.
+- The window under a still pointer took focus as the camera rested after a
+  click, keyboard navigation, a close handoff or a new window. Closing a
+  window handed focus to the window above or below, often off screen; it now
+  goes to the most visible window, then the nearest.
+- A command during a zoom transition froze the zoom part-way; it now carries
+  on to its scale. Pinching or scrolling during a glide jumped ahead to the
+  glide's destination. A flick that auto-centres overshot by up to 95 points.
+  Undo snapped the zoom. Return to 100% on a dialog or floating window sent
+  the camera to a stale or zero rectangle. Keyboard move commands stacked a
+  window on its neighbour; it now trades places. Windows flew in from far away
+  on resume while zoomed out. Keyboard navigation put a tall window's title
+  bar under the menu bar.
+
+Overlays:
+- A window-name pill whose reorder failed (its window closing) stayed on
+  screen indefinitely; a pill too wide for a narrowing window spilled over
+  its neighbour; failed paints waited for unrelated input; a retitling window
+  repainted without limit (now at most twice a second); a title change during
+  a fetch was lost. Pausing left the outline, pills and preview on screen. A
+  closing window faded back in before it closed (opacity now returns only if
+  it is still there 0.3 s later).
+
+Performance (frame thread and main thread):
+- No synchronous Accessibility call is left in application switches, new
+  windows' focus check, application launch's focus check, focus-change
+  notifications (which also blocked the event tap on the main thread),
+  floating windows' moves, or late title rules. Tooltips are no longer tracked
+  as windows (about seven round trips each). WINDOW_CREATED never asks a
+  window's id itself.
+- Hover does no WindowServer work while the camera moves and stops its walk at
+  the desktop. Hover no longer falls through to yabai's focus-follows-mouse
+  (which sleeps 40 ms) while locked. yabai's fullscreen-exit wait (sleeping in
+  100 ms steps) is skipped. The state snapshot no longer reads every window's
+  level (6.3 ms to 2.6 ms worst frame in a scripted pan).
+- The housekeeping timer runs at 4 Hz at rest instead of 10 Hz; companion
+  bookkeeping no longer allocates per window per frame; parked windows of quit
+  applications are freed.
+- Admission: a saved app rule made every new window of that app tile before
+  it settled (bypassing WINDOW_ADMIT); busy applications are waited for at
+  most 300 ms.
+- Config saves start from the file on disk (an unsaved-to-memory edit was
+  overwritten) and no longer trigger a "Config reloaded" HUD over their own
+  confirmation.
+
+Validation: `make test` passes, with new and updated cases (edge pan corner
+and in-band speed, member drop and return, delayed close opacity, label
+tests). The reviewers' scratch reproductions for the orphaned and overflowing
+pill, the stale pinch owner and the dropped trackpad pass. Installed and live
+(macOS 27.2): idle 0.0-0.8% CPU, scripted pans and zooms with no dropped
+frames and worst frame 0.5-3 ms. One 493 ms `underlap` frame was reproduced
+only while `screencapture` ran: WindowServer holds queries during a capture.
+
+Not changed: the `underlap` query still runs on the frame thread (normally
+under 3 ms); `application_observe` and `window_create` still make synchronous
+Accessibility calls at launch and window creation; a three-finger pinch still
+keeps the small pan made before it is recognised.
+
+## 2026-11-20: Three-finger pan intermittently choppy
+
+Cause: the trackpad's report clock runs 0.9% slow against the host clock (a
+standalone MultitouchSupport probe: 0.50 s of drift over 58 s; reports the
+device spaces 8.00 ms apart arrive 8.07 ms apart). `hwm_mt_report_time` mapped
+reports by the smallest delay ever seen, so mapped report times fell behind
+the frame clock by up to a second, reset, and fell behind again (`strip
+frame-log`: arrival minus report time read 130 ms to 950 ms). Past 50 ms the
+pan resampler treated every report as stale and drew the raw report, so 124 Hz
+reports sampled at 60 Hz stepped unevenly. Past 0.8 s the tick's
+lost-lift check (`start - strip_last_time > .8`) ended the live pan on every
+frame; the next report restarted it with no motion, so every other report was
+dropped (an `m0m0m0` pattern in the frame log's input offsets), slow pans did
+not move at all, the release glide lost its speed, and the restart's focus
+work made 5-10 ms ticks. Two-finger pinch presentation compared the same
+lagging times with the vsync and lost its prediction too.
+
+Fix: the mapping's offset may rise toward the current delay by up to 5% of
+the time between reports, enough to follow any drift and a fraction of a
+millisecond per report, so a late report does not delay the ones after it.
+The lost-lift check measures from when the frame thread last took a report
+in, on its own clock.
+
+Validation: a new `plane_multitouch_test` case (two minutes of reports from a
+clock 0.9% slow, with late and bunched deliveries) keeps every mapped report
+within 8 ms of its arrival; it fails with the slew set to zero. `make test`
+passes. Live on the installed build: report lag median 0.0 ms (max 15 ms, one
+bunched delivery), no dropped reports, worst tick 0.28 ms during pans (from
+5-10 ms), and the 90th-percentile frame-to-frame change in pan speed 49-70%
+(from 200%, which means a full stop or a reversal between frames).

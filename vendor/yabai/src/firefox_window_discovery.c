@@ -58,7 +58,8 @@ static void firefox_discovery_scan(pid_t pid)
     if (CFGetTypeID(windows) == CFArrayGetTypeID()) {
         for (CFIndex i = 0; i < CFArrayGetCount(windows); ++i) {
             AXUIElementRef ref = (AXUIElementRef) CFArrayGetValueAtIndex(windows, i);
-            if (ax_window_id(ref)) event_loop_post(&g_event_loop, WINDOW_CREATED, (void *) CFRetain(ref), 0);
+            uint32_t id = ax_window_id(ref);
+            if (id) event_loop_post(&g_event_loop, WINDOW_CREATED, (void *) CFRetain(ref), (int) id);
         }
     }
     CFRelease(windows);

@@ -111,6 +111,19 @@ static bool hwm_render(struct view *view, double now)
              * wobble during a pan, and slow motion moves a pixel at a time
              * rather than a whole (two-pixel) point. hwm_zoom_render_native
              * places native frames with the same rule in whole points. */
+            /* At 100% a window comes to rest at its world position rounded
+             * to whole points (hwm_zoom_render_native), as native frames
+             * are. Every frame of its motion is drawn on that same grid: a
+             * window whose world position ends in .5 otherwise rode half a
+             * point off its resting frame, and hopped a pixel ~0.1 s after
+             * each pan or glide stopped (measured live: 860 -> 861). A
+             * window animating from where it was drawn takes the offset on
+             * over its flight, so its first frame does not step either. */
+            if(plane_scale==1) {
+                double grid=isfinite(t) && t<1 ? fmax(0,t) : 1;
+                x+=(round(window->strip_world_x)-window->strip_world_x)*grid;
+                y+=(round(window->strip_world_y)-window->strip_world_y)*grid;
+            }
             x=hwm_pixel(x*plane_scale)/plane_scale; y=hwm_pixel(y*plane_scale)/plane_scale;
             own_offset=hwm_pixel(own_offset*plane_scale)/plane_scale; own_y=hwm_pixel(own_y*plane_scale)/plane_scale;
             CGRect base=CGRectMake(round(hwm_plane_project_physical(x,own_offset,bounds.origin.x,plane_scale)),
@@ -130,7 +143,7 @@ static bool hwm_render(struct view *view, double now)
             // for rest, so a window that the camera sweeps out of view and
             // back costs no helper command in the middle of the motion.
             if(hidden && travelling && !window->strip_offscreen) active=true;
-            else if(hidden && (!window->strip_offscreen || hwm_visibility_companions.count)) {
+            else if(hidden && (!window->strip_offscreen || hwm_visibility_has_companion(window->id))) {
                 if(!batched) { hwm_batch_begin_plane(); batched=true; }
                 hwm_visibility_set(window,true,frame);
             }
@@ -167,7 +180,7 @@ static bool hwm_render(struct view *view, double now)
              * any resize, keep the presentation transform. */
             bool ride=plane_scale==1 && !resize && !anchor_moved && !hidden && !window->strip_size_pending &&
                       !window->strip_native_resize_pending && frame.origin.y>=screen.origin.y-.5 &&
-                      scripting_addition_plane_native_supported();
+                      !hwm_planes_spills(frame) && scripting_addition_plane_native_supported();
             bool send=ride ? move || window->strip_transform_dirty || !window->strip_native_riding :
                              move || window->strip_transform_dirty || !window->strip_plane_scaled || window->strip_last_plane_scale!=plane_scale;
             if(send) {
@@ -178,14 +191,14 @@ static bool hwm_render(struct view *view, double now)
                     hwm_batch_end(); return false;
                 }
                 if(ride) window->frame.origin=frame.origin;
-                window->strip_plane_scaled=!ride; window->strip_native_riding=ride; window->strip_transform_dirty=false;
+                window->strip_plane_scaled=!ride; window->strip_native_riding=ride; window->strip_transform_dirty=false; window->strip_plane_carried=false;
                 window->strip_last_frame=base;
                 window->strip_last_offset=own_offset;
                 window->strip_last_camera_y=own_y;
                 window->strip_last_shift=shift;
             }
             window->strip_last_plane_scale=plane_scale;
-            if(!hidden && (window->strip_offscreen || hwm_visibility_companions.count) &&
+            if(!hidden && (window->strip_offscreen || hwm_visibility_has_companion(window->id)) &&
                !(travelling && hwm_visibility_defer_reveal(window))) {
                 if(!batched) { hwm_batch_begin_plane(); batched=true; }
                 hwm_visibility_set(window,false,frame);

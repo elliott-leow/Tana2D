@@ -1,4 +1,8 @@
-"""Installed-app overlap offer and native titlebar release in disposable windows."""
+"""Installed-app tiling offer and native titlebar release in disposable windows.
+
+The pointer is carried onto the right half of the peer and held there; the
+offer must show the screen-sized pair, and release must tile the held window
+on the right and the peer on the left, both at equal half widths."""
 import json
 import subprocess
 import time
@@ -55,16 +59,17 @@ try:
     before = presented(moving)
     anchor = presented(peer)
     x, y = before['displayedX'] + 40, before['displayedY'] + 5
-    probe = subprocess.Popen([str(ROOT / 'build/plane_pointer_probe'), str(x), str(y), '225', '0', 'native', '2000'])
+    # Pointer from world 9380 to 10300: the right half of the peer (10000-10500).
+    probe = subprocess.Popen([str(ROOT / 'build/plane_pointer_probe'), str(x), str(y), '460', '0', 'native', '2000'])
     offer = wait(lambda: (p if (p := presented(moving))['tileOffer'] else None), 1.5)
-    assert offer['nativeDrag'] and offer['tilePeer'] == peer, offer
+    assert offer['nativeDrag'] and offer['tileTarget'] == peer and offer['tileIndex'] == 1, offer
     assert offer['snapPreviewVisible'], offer
-    assert abs(offer['worldX'] - 9750) < 4, offer
+    assert abs(offer['worldX'] - 10220) < 4, offer
     vp = initial['viewport']
     width, height = vp['width'], vp['height']
     left_width = (width - 12) // 2
     split_x = round(anchor['worldX'] + anchor['worldWidth'] / 2 - width / 2)
-    split_y = round(anchor['worldY'] + anchor['worldHeight'] / 2 - height / 2)
+    split_y = round(anchor['worldY'])  # Top level with the peer.
     def painted_preview():
         p = presented(moving)
         if not p['tileOffer'] or not p['snapPreviewVisible']:
@@ -74,13 +79,13 @@ try:
     preview = wait(painted_preview, 1)
     probe.wait(timeout=5)
     after = wait(lambda: (p if not (p := presented(moving))['drag'] else None))
-    assert abs(after['worldX'] - split_x) < 1 and abs(after['worldY'] - split_y) < 1, after
     stationary = presented(peer)
-    assert after['worldWidth'] == left_width and after['worldHeight'] == height
-    assert stationary['worldWidth'] == width - 12 - left_width and stationary['worldHeight'] == height
-    assert abs(stationary['worldX'] - after['worldX'] - left_width - 12) < 1
+    assert abs(stationary['worldX'] - split_x) < 1 and abs(stationary['worldY'] - split_y) < 1, stationary
+    assert abs(after['worldX'] - split_x - left_width - 12) < 1 and abs(after['worldY'] - split_y) < 1, after
+    assert stationary['worldWidth'] == left_width and stationary['worldHeight'] == height
+    assert after['worldWidth'] == width - 12 - left_width and after['worldHeight'] == height
     report = {'native_titlebar_drag': True, 'offer_visible_while_held': True, 'preview_matches_landing': True,
-              'release_tiles': True, 'both_resized_to_equal_halves': True}
+              'pointer_side_chosen': True, 'release_tiles': True, 'both_resized_to_equal_halves': True}
     print(json.dumps(report), flush=True)
 finally:
     if probe and probe.poll() is None:

@@ -1473,11 +1473,14 @@ struct window **window_manager_find_application_windows(struct window_manager *w
 
 struct window *window_manager_create_and_add_window(struct space_manager *sm, struct window_manager *wm, struct application *application, AXUIElementRef window_ref, uint32_t window_id, bool one_shot_rules)
 {
-    struct window *window = window_create(application, window_ref, window_id);
+    struct window *window;
+    EVENT_SECTION("window_create", window = window_create(application, window_ref, window_id));
 
-    char *window_title = window_title_ts(window);
-    char *window_role = window_role_ts(window);
-    char *window_subrole = window_subrole_ts(window);
+    char *window_title, *window_role, *window_subrole;
+    EVENT_SECTION("window_describe",
+                  window_title = window_title_ts(window);
+                  window_role = window_role_ts(window);
+                  window_subrole = window_subrole_ts(window));
     debug("%s:%d %s - %s (%s:%s:%d)\n", __FUNCTION__, window->id, window->application->name, window_title, window_role, window_subrole, window->is_root);
 
     if (window_is_unknown(window)) {
@@ -1491,7 +1494,9 @@ struct window *window_manager_create_and_add_window(struct space_manager *sm, st
     // NOTE(asmvik): Attempt to track **all** windows.
     //
 
-    if (!window_observe(window)) {
+    bool observed;
+    EVENT_SECTION("window_observe", observed = window_observe(window));
+    if (!observed) {
         debug("%s: could not observe %s %d\n", __FUNCTION__, window->application->name, window->id);
         window_manager_remove_lost_focused_event(wm, window->id);
         window_unobserve(window);
@@ -1520,13 +1525,14 @@ struct window *window_manager_create_and_add_window(struct space_manager *sm, st
         // no such rule matches this window, it will be ignored if it does not have a role of kAXWindowRole.
         //
 
-        window_manager_apply_manage_rules_to_window(sm, wm, window, window_title, window_role, window_subrole, one_shot_rules);
+        EVENT_SECTION("window_manage_rules", window_manager_apply_manage_rules_to_window(sm, wm, window, window_title, window_role, window_subrole, one_shot_rules));
 
         if (window_manager_is_window_eligible(window)) {
             window->is_eligible = true;
-            window_manager_apply_rules_to_window(sm, wm, window, window_title, window_role, window_subrole, one_shot_rules);
-            window_manager_purify_window(wm, window);
-            window_manager_set_window_opacity(wm, window, wm->normal_window_opacity);
+            EVENT_SECTION("window_rules",
+                          window_manager_apply_rules_to_window(sm, wm, window, window_title, window_role, window_subrole, one_shot_rules);
+                          window_manager_purify_window(wm, window);
+                          window_manager_set_window_opacity(wm, window, wm->normal_window_opacity));
 
             if (application->is_hidden)                              goto out;
             if (window_check_flag(window, WINDOW_MINIMIZE))          goto out;
@@ -2252,6 +2258,39 @@ void window_manager_make_window_floating(struct space_manager *sm, struct window
                 window_manager_add_managed_window(wm, window, view);
             }
         }
+    }
+}
+
+/* WINDOW_ADMIT: a new window has settled, and is decided again on what it
+ * is now (see ax_window_admit_after). */
+void window_manager_admit_settled_window(struct space_manager *sm, struct window_manager *wm, struct window *window, bool modal)
+{
+    if (window_manager_find_managed_window(wm, window)) return;
+
+    window_refresh_admission(window, modal);
+
+    switch (window_manager_settled_admission(window)) {
+    case WINDOW_ADMISSION_TILE: {
+        uint64_t sid;
+
+        if (wm->window_origin_mode == WINDOW_ORIGIN_DEFAULT) {
+            sid = window_space(window->id);
+        } else if (wm->window_origin_mode == WINDOW_ORIGIN_FOCUSED) {
+            sid = sm->current_space_id;
+        } else /* if (wm->window_origin_mode == WINDOW_ORIGIN_CURSOR) */ {
+            sid = space_manager_cursor_space();
+        }
+
+        struct view *view = space_manager_tile_window_on_space(sm, window, sid);
+        window_manager_add_managed_window(wm, window, view);
+    } break;
+    case WINDOW_ADMISSION_FLOAT: {
+        debug("%s: %s %d settled as a floating window\n", __FUNCTION__, window->application->name, window->id);
+        window_set_flag(window, WINDOW_FLOAT);
+        if (window_manager_is_window_eligible(window)) scripting_addition_set_layer(window->id, LAYER_ABOVE);
+        horizontal_window_settled_float(window);
+    } break;
+    case WINDOW_ADMISSION_UNCHANGED: break;
     }
 }
 

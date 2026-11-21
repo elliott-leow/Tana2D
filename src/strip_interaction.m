@@ -19,6 +19,8 @@ static void horizontal_mouse_down(struct window *w, CGPoint p)
     hwm_edge_window=0; hwm_edge_neighbor=0; hwm_edge_changed=false;
     if(!hwm_ready || hwm_paused || hwm_overview_active || !w) return;
     struct view *v=window_manager_find_managed_window(&g_window_manager,w);
+    // A press on another display's plane: that plane is the one being used.
+    if(v && v->layout==VIEW_STRIP && !hwm_view_live(v)) hwm_planes_make_live(v);
 #ifdef HWM_NATIVE_ZOOM
     hwm_zoom_native_press(v,w);
 #endif

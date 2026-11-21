@@ -52,6 +52,14 @@ static bool menu_focus_suppressed(void)
     uint64_t now = read_os_timer();
     if ((double)(now - ffm_menu_check_time) / read_os_freq() < 0.25) return true;
     ffm_menu_check_time = now;
+    /* Whether each menu is still open is read from WindowServer alone: is
+     * its application alive, and does it still show a menu-level window.
+     * This runs on the event thread whenever the pointer moves, frames
+     * included, and the Accessibility questions it used to ask as well (the
+     * menu's role and window id, up to 0.1 s each, per menu, of a busy app)
+     * added up to a measured half-second freeze in the middle of a pan.
+     * AXUIElementGetPid reads the element itself and asks nothing. */
+    uint64_t section = event_section_begin();
     CFArrayRef on_screen = NULL;
     for (CFIndex i = CFArrayGetCount(ffm_menus); i-- > 0;) {
         AXUIElementRef menu = (AXUIElementRef) CFArrayGetValueAtIndex(ffm_menus, i);
@@ -63,28 +71,17 @@ static bool menu_focus_suppressed(void)
             gone = true;
             debug("menu-focus-recovery: owner exited %d\n", owner);
         }
-        uint32_t wid = 0;
-        if (!gone) {
-            CFTypeRef role = NULL;
-            // A hung app must not hold the event thread for AX's 6 s default.
-            AXUIElementSetMessagingTimeout(menu, 0.1f);
-            AXError error = AXUIElementCopyAttributeValue(menu, kAXRoleAttribute, &role);
-            if (role) CFRelease(role);
-            gone = error == kAXErrorInvalidUIElement;
-            wid = ax_window_id(menu);
-            uint8_t ordered = 1;
-            if (wid && SLSWindowIsOrderedIn(g_connection, wid, &ordered) == kCGErrorSuccess && !ordered) gone = true;
-            if (!wid && owner_error == kAXErrorSuccess) {
-                if (!on_screen) on_screen = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);
-                if (!menu_focus_pid_has_menu(on_screen, owner)) gone = true;
-            }
+        if (!gone && owner_error == kAXErrorSuccess) {
+            if (!on_screen) on_screen = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);
+            if (!menu_focus_pid_has_menu(on_screen, owner)) gone = true;
         }
-        // Transient AX/SkyLight failures are not evidence that a menu closed.
+        // Transient SkyLight failures are not evidence that a menu closed.
         if (gone) {
             CFArrayRemoveValueAtIndex(ffm_menus, i);
-            debug("menu-focus-recovery: cleared stale menu %u (%ld remain)\n", wid, CFArrayGetCount(ffm_menus));
+            debug("menu-focus-recovery: cleared stale menu (%ld remain)\n", CFArrayGetCount(ffm_menus));
         }
     }
     if (on_screen) CFRelease(on_screen);
+    event_section_end("menu_focus_check", section);
     return CFArrayGetCount(ffm_menus) != 0;
 }

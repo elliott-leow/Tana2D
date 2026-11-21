@@ -11,7 +11,28 @@ with two fingers or drag the background to pan, pinch to zoom, and click a
 window to enter it. Three-finger panning and pinching also work directly,
 without holding a key. Fn/🌐 activation is available as an opt-in setting.
 
-While browsing, pinch to zoom, swipe to pan. The pinch is read from the fingers' separation,
+A pinch belongs to whoever has a use for it, decided as the fingers land:
+
+- **Three fingers** closing or parting always zoom the plane, wherever the
+  pointer is. A three-finger gesture is a pan or a zoom, never both: it zooms
+  once the fingers' spacing has changed by 3.5 mm and by at least 0.8 of how
+  far they have travelled together, and a swipe that has travelled 5.6 mm
+  stays a pan until the fingers lift.
+- **Two fingers** zoom the plane too, everywhere, with one exception: over
+  the content of an application that takes a pinch itself (a map, a document
+  page, a canvas) the pinch is that application's, and Tana2D does not read
+  those fingers at all. macOS cannot say whether what is under the pointer
+  responds to a pinch, so these applications are a list: `"pinchApps"` in
+  `settings`, bundle identifiers, by default Maps, Preview, Photos, Freeform,
+  Google Earth, Figma and Sketch. Browsers are not on it, so a pinch over a
+  web page zooms the plane. **Two-finger pinch: this app / the workspace** in
+  the menu and palette adds or removes the focused application and saves it.
+- Even over those applications the plane keeps the pinch on the title bar
+  (the top 32 points, where a window is dragged from) and resize edges, and
+  whenever it is zoomed out or in workspace mode, so the way back to 100%
+  always works.
+
+The two-finger pinch is read from the fingers' separation,
 so the thumb may rest or both fingers drift while they part; the fingers need
 not move against each other. A pair of fingers zooms once its spread has
 matched its shared travel for a few hundredths of a second, both overall and
@@ -20,7 +41,28 @@ is still a scroll; a pair decided a scroll stays one until it lifts, so a
 scroll in an application never turns into a zoom part-way. Clicks and drags
 (including screenshot selections) exclude their contacts from zoom until
 every finger lifts; rotations also stay separate from pinch zoom. A pinch the
-system's own recogniser reports zooms at once. Zoom stays anchored at the pointer all the way
+system's own recogniser reports zooms at once.
+
+Four more checks keep a scroll from zooming, since the fingers of a scroll
+can part or close a little on their own (they curl toward each other as they
+land for the next stroke, and one finger may do all the moving):
+
+- The spread has to reach 4 mm when the fingers move against each other, and
+  5.6 mm otherwise. The zoom catches up on that distance once it starts.
+  These distances (and the three-finger ones above) are a share of the
+  trackpad's width, quoted for a 160 mm trackpad: on a 122 mm MacBook
+  trackpad they are about three quarters as long. The log reports the
+  trackpad's own millimetres.
+- At 100% there is nothing to zoom in to, so parting fingers never zoom and
+  never take a scroll away from the application.
+- Fingers that close must have started at least 30 mm apart. Two fingers
+  side by side, as in a scroll, have nowhere to close to.
+- Two fingers that land within a second of scrolling (including its
+  momentum) need twice the spread.
+
+Each decision is logged with its distances (`log show --predicate 'process ==
+"tana2d" AND eventMessage CONTAINS "pinch"'`); `held` lines are pinches these
+checks declined. Zoom stays anchored at the pointer all the way
 back to **100%** and preserves every window's size. A pinch toward 100% that
 comes to rest at 90% or more finishes the zoom to exactly 100% about the same
 point. There are no workspace walls. A pinch zooms out until every window
@@ -37,6 +79,16 @@ cutoff (`"zoomClickThreshold"`, default 0.5); below it, plain body clicks select
 Title bars, native window controls and resize edges retain their own behavior
 outside explicit workspace mode. Selection commits on release; dragging application content keeps its native
 drag behavior instead. Recent interaction history expires after 30 seconds.
+
+Zoomed out far enough that title bars are hard to read, every window wears
+its name: a pill near its top with the application's icon and the window's
+title (the application's name until the title arrives). Names fade in below
+60% and are fully shown by 50%, where a click on a window selects it; a pill
+sits just below the title bar, so clicking a name enters that window. A name
+stays on its window through every pan and pinch, keeps its size on screen,
+and is covered by whatever covers the window, such as a dialog or another
+window in front. `"windowLabels"` sets the zoom below which names show
+(default 0.6); 0 turns them off.
 
 Zoom never remaps the pointer or
 changes display configuration. At 100%, once the camera rests, every visible
@@ -83,8 +135,9 @@ own Accessibility permission, and set up its bundled window helper. Quit other
 window managers before starting it. The setup page checks these requirements.
 
 Full operation requires the helper's existing macOS security prerequisites.
-See [installation and setup](docs/INSTALL.md). Supported configuration is one
-connected display on macOS 14 or later. Real gesture feel and login persistence
+See [installation and setup](docs/INSTALL.md). Supported configuration is
+macOS 14 or later, with one display or several (see
+[Several displays](#several-displays)). Real gesture feel and login persistence
 require testing on the target Mac.
 
 ## Controls
@@ -98,7 +151,8 @@ require testing on the target Mac.
 | F11 (Fn + F11 on a laptop) | Enter or leave native fullscreen for the focused window |
 | Control + Option + Command + M | Reset zoom to 100% and resize the active window to fill the usable screen |
 | Three-finger swipe | Browse the workspace in any direction, including diagonals |
-| Pinch | Zoom out or return up to 100% |
+| Three-finger pinch | Zoom the plane out, or back up to 100%, anywhere |
+| Two-finger pinch | The same, except over the content of an application that takes a pinch itself (`pinchApps`: Maps, Preview and the like), where it is that application's |
 | Control + Option + Command + Return (or S) | Zoom out to the whole workspace; press again to return to the focused window at 100% |
 | Four-finger swipe down | Center the active window at 100% without resizing it |
 | Four-finger swipe up | Open the same click-to-center mode |
@@ -108,7 +162,9 @@ require testing on the target Mac.
 | Control + Shift + Option + Command + arrow | Move the focused window one grid step |
 | Click a window after panning or pinching out | Focus it and zoom to 100%; body drags stay with the app |
 | Drag a title bar, or Fn-drag a window | Follow the pointer; dock beside nearby windows, with a blue bar in the gap for every docked edge |
-| Deliberately overlap another window and pause briefly | Preview two side-by-side halves; release to accept, move away or Escape to cancel |
+| Drag a window over another and pause | Tile them side by side so they fill the screen at 100%; the half of the other window the pointer is over is where the dragged one goes. Release to accept; move off, press Escape or hold Command to cancel |
+| Drag a window to the edge of the screen | The camera moves that way, so the window can be carried anywhere on the plane; slowly just inside the edge, quickly at it |
+| Control + Option + Command + E | Tile the windows on screen into equal columns that fill it |
 | Hold Command while dragging | Place the window freely, without docking |
 | Drag a window edge or corner | Resize in plane coordinates, preserving the opposite edge |
 | Control + Option + Command + F | Return to the focused window at native size |
@@ -142,9 +198,49 @@ Native fullscreen works as it does without Tana2D: the green button, View >
 Enter Full Screen, Control + Command + F, or **F11** (Fn + F11 on a laptop
 keyboard; Tana2D takes the key before macOS's Show Desktop). The window goes to
 its own Space and its tile leaves the plane until it returns, to the same place.
-While a fullscreen application is in front, its trackpad gestures, scrolling
-and clicks are its own: swipe between Spaces, pinch to zoom the page, or open
-Mission Control as usual. Change the key with `"fullscreen"` in `shortcuts`.
+Leaving fullscreen by any route brings the camera back to that window at 100%.
+The window rejoins its plane only once macOS has put it back on an ordinary
+desktop: during the exit animation it can still be on the fullscreen Space, and
+the housekeeping sweep returns any tile it finds on a plane's desktop that no
+plane holds. A window that was already fullscreen when Tana2D started is
+placed in view like a new window when it leaves fullscreen. While a fullscreen
+application is in front, its trackpad gestures, scrolling, clicks and the
+pointer are its own: swipe between Spaces, pinch to zoom the page, or open
+Mission Control as usual. Hover focus is off then too, so resting the pointer
+where a plane window would be never focuses it and pulls you out of
+fullscreen. Change the key with `"fullscreen"` in `shortcuts`.
+
+### Several displays
+
+With **Displays have separate Spaces** on (the macOS default, in Desktop &
+Dock settings), every display has a plane of its own: its own windows, pan and
+zoom. The plane under the pointer is the live one. Gestures, shortcuts, hover
+focus and new windows act on it. Moving the pointer onto another display makes
+that display's plane live as soon as nothing is in progress on the current one.
+A glide or zoom still running on the plane you left either finishes first or,
+after a second or as soon as you start a gesture or click over the other
+display, stops where it is. The plane you left stays exactly as it was. Its
+camera is kept, and saved per display with the layout.
+
+Drag a window onto another display to move it to that display's plane. It
+lands where you let go, with the pointer at the same place in the window, at
+the zoom of the plane it lands on. While the pointer is over the other display
+the window does not dock or tile against windows of the plane it came from.
+Edge panning also stops on that side, since the edge leads somewhere. Command-Tab,
+the Dock or an application bringing a window forward on another display makes
+that display's plane live, so its camera can show the window.
+
+A display showing a fullscreen application has no live plane. Over it,
+gestures and the pointer belong to that application, as above. When a display
+is disconnected, its windows join the plane of the display macOS moves them
+to, where they appear on screen. Windows that would lie mostly over a
+neighbouring display are drawn by the plane without moving their macOS frame
+there, so macOS does not hand them to that display. With separate Spaces off,
+one Space spans every display and there is a single plane, as before.
+`tana2d -m strip planes` prints each display's plane, its camera and whether
+it is live. The multi-display behaviour is built on the macOS Spaces model and
+covered by unit tests, but it has not yet been tried on a second physical
+display.
 
 Camera commands animate position and zoom together. Zoom preserves native
 window dimensions. Control + Option + Command + M explicitly resizes the active
@@ -155,6 +251,11 @@ to aim across a zoomed-out plane. A three-finger pan moves the plane 1.55 times
 the fingers' travel at 100%, 1.17 times at 50% and 0.89 times at 25%,
 multiplied by `swipeGain`. Two-finger scrolls in workspace mode follow the same
 curve from 1.25 times macOS's own scroll distance at 100%.
+
+When the Mac is busy, the fingers' reports and their lift can reach Tana2D
+together, with no frame drawn in between. The pan is then released from the
+last report rather than from the frame on screen, so the distance moved, the
+glide and centering are the same as on an idle Mac.
 
 A three-finger pan that is still moving when the fingers lift carries on
 briefly and eases to rest; a pan that stops before lifting stays exactly where
@@ -224,22 +325,61 @@ See [verification](docs/VERIFICATION.md) for the checks performed on this fork.
 MIT. Includes the MIT-licensed [yabai](https://github.com/asmvik/yabai) foundation.
 The packaged app includes its third-party license notice.
 
-### Content drags and overlap tiling
+### Content drags
 
 A zoomed-out body press can still click to enter a window. Once it moves five
 display points, the original press is handed to the application so files, text,
 and tabs retain native drag-and-drop behavior. Title bars and explicit Fn-drags
 move whole windows.
 
-During a window drag, a deliberate approach with substantial overlap offers
-**Release to share screen**. Release to resize both apps into equal side-by-side
-halves. At 100% the pair fills the usable screen; while zoomed out, the same
-native screen-sized pair is arranged around the target. Neither app changes
-size before release, and zoom stays unchanged.
+### Tiling windows side by side
 
-Passing over a window, grazing its edge, or making a small adjustment does not
-tile. Moving back away from the target withdraws the offer. Move away, press Escape, or hold
-Command to decline. Fixed-size apps do not offer the split. Past resize hints cannot veto it;
-the application’s actual accepted size determines whether the halves fit. If an app refuses the requested size, both
-released frames are restored. Ordinary edge docking remains available as its
-own gesture.
+Drag a window by its title bar (or Fn-drag it) over another window and pause
+for a moment. The screen the pair will fill appears as columns: the dragged
+window's column is solid and says **Release to tile**, the other window's is
+dashed and named. The pointer chooses the side: over the left half of the
+other window the dragged window goes on the left, over the right half on the
+right. Once the columns show, moving the pointer across the middle switches
+sides at once, with a tick on the trackpad; there is no second pause.
+Release to tile.
+
+The tiled windows are a group that fills exactly one screen. At 100% the
+group is the screen being looked at. Zoomed out, it forms where the other
+window was, and showing either window at 100% (clicking it, Control + Option
++ Command + 0, the four-finger swipe, Command-Tab, keyboard navigation, or a
+pan or pinch that comes to rest near it) frames the whole group, so both
+windows fill the screen. Windows the new group would cover move to the
+nearest free place, as a new window would. Zoom never changes.
+
+Drag a third window over a group to add it as a column: the columns become
+equal thirds, and the pointer chooses which boundary it joins at (up to four
+columns while each stays at least 360 points wide). Drag a member over its
+partner to trade places; bring it back close to its place to return it, or
+put it down anywhere else to take it out of the group.
+A group is recognised from the windows' own positions, so it survives undo,
+relaunch and app restarts; moving or resizing a member out of its column
+ends it.
+
+**Tile windows on screen** (Control + Option + Command + E, also in the menu
+and palette) does the same without dragging: the windows with at least a
+third of their area on screen, and the focused window, become one group of up
+to four equal columns in their left-to-right order, and the camera goes to
+it at 100%. Undo puts them back.
+
+To bring distant windows together, drag one toward the edge of the screen:
+within 44 points of it the camera moves that way after a moment, slowly near
+the inner side of the band and at up to 1500 points per second at the edge,
+while the window stays in hand. This works for title-bar drags at 100% as
+well as zoomed out. A drag that starts inside the band, such as on the title
+bar of a window at the top of the screen, pans only when the pointer goes
+further toward the edge.
+
+Sweeping across windows never tiles: the pointer has to slow down over a
+window. A window the pointer was already over when the drag began needs the
+pointer to leave it or travel a little first, so nudging overlapping windows
+never tiles them. Move off the window, press Escape, or hold Command to place
+freely instead. Fixed-size windows are never tiled. What is shown when the
+button goes up is exactly what happens. If an application then refuses to
+become narrow enough, every window returns to where it was before the drag.
+Ordinary edge docking is unchanged and separate: windows dock when their
+edges meet, and tile only when the pointer is over another window.

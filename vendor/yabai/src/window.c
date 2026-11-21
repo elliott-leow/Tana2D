@@ -823,19 +823,6 @@ bool window_is_undersized(struct window *window)
     return false;
 }
 
-static bool window_is_minimized(struct window *window)
-{
-    Boolean result = 0;
-    CFTypeRef value;
-
-    if (AXUIElementCopyAttributeValue(window->ref, kAXMinimizedAttribute, &value) == kAXErrorSuccess) {
-        result = CFBooleanGetValue(value);
-        CFRelease(value);
-    }
-
-    return result;
-}
-
 bool window_is_fullscreen(struct window *window)
 {
     Boolean result = 0;
@@ -1033,19 +1020,6 @@ char *window_subrole_ts(struct window *window)
     return result;
 }
 
-static bool window_is_root(struct window *window)
-{
-    bool result = false;
-    CFTypeRef value = NULL;
-
-    if (AXUIElementCopyAttributeValue(window->ref, kAXParentAttribute, &value) == kAXErrorSuccess) {
-        result = !(value && !CFEqual(value, window->application->ref));
-    }
-
-    if (value) CFRelease(value);
-    return result;
-}
-
 bool window_is_real(struct window *window)
 {
     bool win = false;
@@ -1094,12 +1068,27 @@ bool window_is_dialog(struct window *window)
                        CFEqual(subrole, kAXSystemFloatingWindowSubrole));
 }
 
-static bool window_ax_is_modal(struct window *window)
+/* Roles of the surfaces an application shows for a moment over its windows:
+ * help tags (the grey hover tooltips), menus, popovers, sheets and drawers.
+ * AppKit gives every tooltip a window of its own, with role AXHelpTag. */
+bool window_has_transient_role(struct window *window)
+{
+    CFStringRef role = window_role(window);
+    return role && (CFEqual(role, kAXHelpTagRole) ||
+                    CFEqual(role, kAXMenuRole) ||
+                    CFEqual(role, kAXMenuBarRole) ||
+                    CFEqual(role, kAXPopoverRole) ||
+                    CFEqual(role, kAXSheetRole) ||
+                    CFEqual(role, kAXDrawerRole));
+}
+
+// Any thread.
+bool ax_element_is_modal(AXUIElementRef element)
 {
     bool result = false;
     CFTypeRef value = NULL;
 
-    if (AXUIElementCopyAttributeValue(window->ref, kAXModalAttribute, &value) == kAXErrorSuccess && value) {
+    if (AXUIElementCopyAttributeValue(element, kAXModalAttribute, &value) == kAXErrorSuccess && value) {
         result = CFGetTypeID(value) == CFBooleanGetTypeID() && CFBooleanGetValue(value);
     }
 
@@ -1113,6 +1102,19 @@ bool window_level_is_standard(struct window *window)
     return level == g_layer_normal_window_level;
 }
 
+/* Accessibility announces a window as soon as it exists, and the application
+ * finishes setting it up afterwards: a help tag was seen at the normal level
+ * when announced and raised to its own level 5 ms later, and AppKit attaches
+ * a child window to its parent after the announcement. Read again what was
+ * snapshotted at creation and can be set late; the level is always read
+ * live. The parent is a WindowServer read. Modality was asked of the
+ * application off this thread (ax_window_admit_after) and is passed in. */
+void window_refresh_admission(struct window *window, bool modal)
+{
+    if (window_parent(window->id)) window->is_child = true;
+    if (modal) window->is_modal = true;
+}
+
 bool window_is_unknown(struct window *window)
 {
     CFStringRef subrole = window_subrole(window);
@@ -1120,6 +1122,37 @@ bool window_is_unknown(struct window *window)
 
     bool result = CFEqual(subrole, kAXUnknownSubrole);
     return result;
+}
+
+/* What window_create asks the application, in one round trip instead of one
+ * per attribute. A new window's application is often still busy with it, and
+ * every question waited its turn on the event loop: about 2 ms each when the
+ * application is idle, and a timeout each when it does not answer. */
+enum {
+    WINDOW_READ_POSITION, WINDOW_READ_SIZE, WINDOW_READ_ROLE, WINDOW_READ_SUBROLE, WINDOW_READ_TITLE,
+    WINDOW_READ_PARENT, WINDOW_READ_MODAL, WINDOW_READ_MINIMIZED, WINDOW_READ_FULLSCREEN, WINDOW_READ_COUNT
+};
+
+// The value read at index, or NULL where the application reported an error for it.
+static CFTypeRef window_read_value(CFArrayRef values, CFIndex index)
+{
+    if (!values || CFArrayGetCount(values) <= index) return NULL;
+    CFTypeRef value = CFArrayGetValueAtIndex(values, index);
+    if (!value || CFEqual(value, kCFNull)) return NULL;
+    if (CFGetTypeID(value) == AXValueGetTypeID() && AXValueGetType(value) == kAXValueTypeAXError) return NULL;
+    return value;
+}
+
+static bool window_read_bool(CFArrayRef values, CFIndex index)
+{
+    CFTypeRef value = window_read_value(values, index);
+    return value && CFGetTypeID(value) == CFBooleanGetTypeID() && CFBooleanGetValue(value);
+}
+
+static CFStringRef window_read_string(CFArrayRef values, CFIndex index)
+{
+    CFTypeRef value = window_read_value(values, index);
+    return value && CFGetTypeID(value) == CFStringGetTypeID() ? CFRetain(value) : NULL;
 }
 
 struct window *window_create(struct application *application, AXUIElementRef window_ref, uint32_t window_id)
@@ -1131,35 +1164,63 @@ struct window *window_create(struct application *application, AXUIElementRef win
     window->ref = window_ref;
     window->id = window_id;
     window->id_ptr = &window->id;
-    window->frame = window_ax_frame(window);
-    window->role = window_ax_role(window);
-    window->subrole = window_ax_subrole(window);
-    window->title = window_title(window);
+
+    const void *names[WINDOW_READ_COUNT] = {
+        [WINDOW_READ_POSITION]   = kAXPositionAttribute,
+        [WINDOW_READ_SIZE]       = kAXSizeAttribute,
+        [WINDOW_READ_ROLE]       = kAXRoleAttribute,
+        [WINDOW_READ_SUBROLE]    = kAXSubroleAttribute,
+        [WINDOW_READ_TITLE]      = kAXTitleAttribute,
+        [WINDOW_READ_PARENT]     = kAXParentAttribute,
+        [WINDOW_READ_MODAL]      = kAXModalAttribute,
+        [WINDOW_READ_MINIMIZED]  = kAXMinimizedAttribute,
+        [WINDOW_READ_FULLSCREEN] = kAXFullscreenAttribute,
+    };
+    CFArrayRef attributes = CFArrayCreate(NULL, names, WINDOW_READ_COUNT, &kCFTypeArrayCallBacks);
+    CFArrayRef values = NULL;
+    AXError read = attributes ? AXUIElementCopyMultipleAttributeValues(window_ref, attributes, 0, &values) : kAXErrorFailure;
+    if (attributes) CFRelease(attributes);
+    if (read != kAXErrorSuccess && values) { CFRelease(values); values = NULL; }
+
+    CFTypeRef position = window_read_value(values, WINDOW_READ_POSITION);
+    CFTypeRef size = window_read_value(values, WINDOW_READ_SIZE);
+    if (position && CFGetTypeID(position) == AXValueGetTypeID()) AXValueGetValue(position, kAXValueTypeCGPoint, &window->frame.origin);
+    if (size && CFGetTypeID(size) == AXValueGetTypeID()) AXValueGetValue(size, kAXValueTypeCGSize, &window->frame.size);
+    window->role = window_read_string(values, WINDOW_READ_ROLE);
+    window->subrole = window_read_string(values, WINDOW_READ_SUBROLE);
+    window->title = window_read_string(values, WINDOW_READ_TITLE);
     uint32_t parent = window_parent(window->id);
     window->is_child = parent != 0;
-    window->is_root = !parent || window_is_root(window);
-    window->is_modal = window_ax_is_modal(window);
+    // Attached in WindowServer, a root window's accessibility parent is still its application.
+    CFTypeRef ax_parent = window_read_value(values, WINDOW_READ_PARENT);
+    window->is_root = !parent || (ax_parent && CFEqual(ax_parent, application->ref));
+    window->is_modal = window_read_bool(values, WINDOW_READ_MODAL);
 
     if (window_shadow(window->id)) {
         window_set_flag(window, WINDOW_SHADOW);
     }
 
-    if (window_is_minimized(window)) {
+    if (window_read_bool(values, WINDOW_READ_MINIMIZED)) {
         window_set_flag(window, WINDOW_MINIMIZE);
     }
 
-    if (window_ax_can_move(window)) {
-        window_set_flag(window, WINDOW_MOVABLE);
+    // An application that let the read time out would let these time out too.
+    if (read != kAXErrorCannotComplete) {
+        if (window_ax_can_move(window)) {
+            window_set_flag(window, WINDOW_MOVABLE);
+        }
+
+        if (window_ax_can_resize(window)) {
+            window_set_flag(window, WINDOW_RESIZABLE);
+        }
     }
 
-    if (window_ax_can_resize(window)) {
-        window_set_flag(window, WINDOW_RESIZABLE);
-    }
-
-    if ((window_is_fullscreen(window)) ||
+    if ((window_read_bool(values, WINDOW_READ_FULLSCREEN)) ||
         (space_is_fullscreen(window_space(window->id)))) {
         window_set_flag(window, WINDOW_FULLSCREEN);
     }
+
+    if (values) CFRelease(values);
 
     if (window_is_sticky(window->id)) {
         window_set_flag(window, WINDOW_STICKY);
@@ -1176,4 +1237,64 @@ void window_destroy(struct window *window)
     if (window->title) CFRelease(window->title);
     CFRelease(window->ref);
     free(window);
+}
+
+/*
+ * A destroyed window's element answers every removal of its notifications
+ * with kAXErrorInvalidUIElement: they need nothing from the application. Yet
+ * the first removal waits for the application to say so, and one busy after
+ * closing a window held every frame up for as long as it was busy (measured:
+ * 408 ms; an idle one answers in under a millisecond). So the removals are
+ * asked with a short timeout. A window whose application does not answer in
+ * time keeps its memory, which its registrations name as their context, and
+ * the removals are asked again whenever another window is released.
+ */
+#define WINDOW_RELEASE_TIMEOUT 0.01f
+static struct window_parked { struct window *window; AXObserverRef observer; pid_t pid; } *window_parked;
+
+// False when the application did not answer; the removals still to do stay marked.
+static bool window_unobserve_with(AXObserverRef observer, struct window *window)
+{
+    AXUIElementSetMessagingTimeout(window->ref, WINDOW_RELEASE_TIMEOUT);
+    for (int i = 0; i < array_count(ax_window_notification); ++i) {
+        if (!(window->notification & (1 << i))) continue;
+        if (AXObserverRemoveNotification(observer, window->ref, ax_window_notification[i]) == kAXErrorCannotComplete) return false;
+        window->notification &= ~(1 << i);
+    }
+    return true;
+}
+
+void window_release_parked(void)
+{
+    // An application that has quit took its registrations with it. Freed
+    // first, so a busy application earlier in the list does not keep them.
+    for (int i = 0; i < buf_len(window_parked); ++i) {
+        struct window_parked *parked = &window_parked[i];
+        if (!(kill(parked->pid, 0) == -1 && errno == ESRCH)) continue;
+        CFRelease(parked->observer);
+        window_destroy(parked->window);
+        buf_del(window_parked, i);
+        --i;
+    }
+    for (int i = 0; i < buf_len(window_parked); ++i) {
+        struct window_parked *parked = &window_parked[i];
+        // Still busy: the rest wait for a later release rather than a timeout each.
+        if (!window_unobserve_with(parked->observer, parked->window)) break;
+        CFRelease(parked->observer);
+        window_destroy(parked->window);
+        buf_del(window_parked, i);
+        --i;
+    }
+}
+
+void window_release(struct window *window)
+{
+    window_release_parked();
+    AXObserverRef observer = window->application ? window->application->observer_ref : NULL;
+    if (!observer || window_unobserve_with(observer, window)) { window_destroy(window); return; }
+    // Late notifications naming it find it marked invalid, as queued events do.
+    __atomic_store_n(&window->id_ptr, NULL, __ATOMIC_RELEASE);
+    window->id = 0;
+    CFRetain(observer);
+    buf_push(window_parked, ((struct window_parked) { window, observer, window->application->pid }));
 }

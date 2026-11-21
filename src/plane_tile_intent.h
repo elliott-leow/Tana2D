@@ -1,133 +1,95 @@
 #ifndef HWM_PLANE_TILE_INTENT_H
 #define HWM_PLANE_TILE_INTENT_H
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
 #include "plane_tile_geometry.h"
 
-typedef struct { bool split; HWMPlaneRect moving,peer; } HWMPlaneTilePlan;
+/* When a held window means "tile with this one". The pointer, not the
+ * window's outline, says where the user is aiming: the target is whatever the
+ * pointer is over, and the offer appears once the pointer has slowed over it
+ * for a moment. A pointer sweeping across windows on its way somewhere else
+ * never stops long enough. Once offered, the pointer may move freely within
+ * the target (choosing a side never needs another pause); leaving it
+ * withdraws the offer. A window the pointer was already over when the drag
+ * began only counts after the pointer has left it or travelled a little, so a
+ * small adjustment of overlapping windows never tiles them.
+ *
+ * Samples are display points (world * zoom, so a camera carried along by an
+ * edge pan counts as motion) and monotonic seconds. Frames resample a still
+ * pointer, so speed is measured over a short time window rather than between
+ * consecutive samples. After the button is released nothing new can arm:
+ * what was offered at release is what lands. */
+#define HWM_PLANE_TILE_DWELL .12
+#define HWM_PLANE_TILE_FAST 650.0
+#define HWM_PLANE_TILE_START_TRAVEL 48.0
+#define HWM_PLANE_TILE_SAMPLES 16
 
-/* Reset when a drag starts or the candidate peer changes. Samples use raw
- * moving geometry and monotonic seconds, including a final button-up sample.
- * Once released, further samples cannot newly arm this tracker. */
 typedef struct {
-    bool sampled, timing, armed, released, retreated;
-    double last_time, last_x, last_y, best_distance, since;
-} HWMPlaneTileEvidence;
+    uint64_t target,start_target;
+    bool started,start_pending,armed,released;
+    double start_x,start_y,quiet_since;
+    double time[HWM_PLANE_TILE_SAMPLES],x[HWM_PLANE_TILE_SAMPLES],y[HWM_PLANE_TILE_SAMPLES];
+    unsigned count;
+} HWMPlaneTileIntent;
 
-static inline void hwm_plane_tile_evidence_reset(HWMPlaneTileEvidence *state)
+static inline void hwm_plane_tile_intent_reset(HWMPlaneTileIntent *state)
 {
-    if(state) *state=(HWMPlaneTileEvidence){0};
+    if(state) *state=(HWMPlaneTileIntent){0};
 }
-
-static inline bool hwm_plane_tile_evidence_update(HWMPlaneTileEvidence *state,double now,
-                                                  HWMPlaneRect moving,HWMPlaneRect origin,
-                                                  HWMPlaneRect peer,double scale,bool button_down)
+/* Display points per second over roughly the last 60 ms, or -1 while there
+ * is not yet enough history to tell. */
+static inline double hwm_plane_tile_intent_speed(const HWMPlaneTileIntent *state,double now)
+{
+    if(!state || !state->count) return -1;
+    unsigned last=state->count-1;
+    for(unsigned i=0;i<state->count;i++) {
+        double elapsed=now-state->time[i];
+        if(elapsed>.06 && i<last) continue;
+        // The newest sample at least 16 ms old, so equal frame samples are not mistaken for rest.
+        unsigned from=i;
+        while(from>0 && now-state->time[from]<.016) --from;
+        elapsed=now-state->time[from];
+        if(elapsed<.016) return -1;
+        return hypot(state->x[last]-state->x[from],state->y[last]-state->y[from])/elapsed;
+    }
+    return -1;
+}
+static inline bool hwm_plane_tile_intent_update(HWMPlaneTileIntent *state,double now,double x,double y,
+                                                uint64_t target,bool button_down)
 {
     if(!state) return false;
-    if(state->released || !button_down) {
-        /* Release can cancel a stale offer, but can never create one. */
-        if(state->armed) {
-            if(!hwm_plane_rect_valid(moving) || !hwm_plane_rect_valid(peer) ||
-               !isfinite(scale) || scale<=0) state->armed=false;
-            else {
-                double d=hypot(moving.x+moving.width*.5-peer.x-peer.width*.5,
-                               moving.y+moving.height*.5-peer.y-peer.height*.5)*scale;
-                if(!isfinite(d) || d>state->best_distance+12 ||
-                   hwm_plane_tile_overlap(moving,peer,scale)<.25) state->armed=false;
-            }
-        }
-        state->released=true; return state->armed;
+    if(state->released || !button_down) { state->released=true; return state->armed; }
+    if(!isfinite(now) || !isfinite(x) || !isfinite(y) ||
+       (state->count && now<state->time[state->count-1])) {
+        hwm_plane_tile_intent_reset(state); return false;
     }
-    if(!isfinite(now) || !isfinite(scale) || scale<=0 ||
-       !hwm_plane_rect_valid(moving) || !hwm_plane_rect_valid(origin) ||
-       !hwm_plane_rect_valid(peer) || (state->sampled && now<state->last_time)) {
-        hwm_plane_tile_evidence_reset(state);
-        return false;
+    if(!state->started) {
+        state->started=true; state->start_pending=target!=0; state->start_target=target;
+        state->start_x=x; state->start_y=y; state->target=target; state->quiet_since=now;
     }
-    double px=peer.x+peer.width*.5,py=peer.y+peer.height*.5;
-    double distance=hypot(moving.x+moving.width*.5-px,moving.y+moving.height*.5-py)*scale;
-    double initial=hypot(origin.x+origin.width*.5-px,origin.y+origin.height*.5-py)*scale;
-    double travel=hypot(moving.x-origin.x,moving.y-origin.y)*scale;
-    double overlap=hwm_plane_tile_overlap(moving,peer,scale);
-    if(!isfinite(distance) || !isfinite(initial) || !isfinite(travel)) {
-        hwm_plane_tile_evidence_reset(state); return false;
+    // Keep about a tenth of a second of history.
+    unsigned keep=0;
+    for(unsigned i=0;i<state->count;i++) if(now-state->time[i]<=.1) {
+        state->time[keep]=state->time[i]; state->x[keep]=state->x[i]; state->y[keep]=state->y[i]; ++keep;
     }
-    bool stacked=initial<=12 && hwm_plane_tile_overlap(origin,peer,scale)>=.8;
-    double speed=0;
-    if(state->sampled) {
-        double dt=now-state->last_time;
-        double step=hypot(moving.x-state->last_x,moving.y-state->last_y)*scale;
-        speed=dt>0?step/dt:(step>0?INFINITY:0);
-    } else state->best_distance=stacked?distance:initial;
-    state->sampled=true;
-    state->last_time=now; state->last_x=moving.x; state->last_y=moving.y;
-    if(state->retreated) {
-        if(distance>=state->best_distance-4) return false;
-        state->retreated=false;
+    if(keep==HWM_PLANE_TILE_SAMPLES) {
+        memmove(state->time,state->time+1,(HWM_PLANE_TILE_SAMPLES-1)*sizeof(double));
+        memmove(state->x,state->x+1,(HWM_PLANE_TILE_SAMPLES-1)*sizeof(double));
+        memmove(state->y,state->y+1,(HWM_PLANE_TILE_SAMPLES-1)*sizeof(double));
+        --keep;
     }
-    if(stacked && !state->timing && !state->armed) state->best_distance=distance;
-    if(distance<state->best_distance) state->best_distance=distance;
-    /* Allow small jitter, but invalidate a sustained retreat from the closest
-     * approach. A fast sweep restarts the settling interval. */
-    if(distance>state->best_distance+12) {
-        state->armed=false; state->timing=false; state->retreated=true;
-        return false;
-    }
-    if(overlap<.25) {
-        state->armed=false; state->timing=false;
-        return false;
+    state->time[keep]=now; state->x[keep]=x; state->y[keep]=y; state->count=keep+1;
+    if(state->start_pending && (target!=state->start_target ||
+       hypot(x-state->start_x,y-state->start_y)>=HWM_PLANE_TILE_START_TRAVEL)) state->start_pending=false;
+    if(target!=state->target) { state->target=target; state->armed=false; state->quiet_since=now; }
+    if(!target || (state->start_pending && target==state->start_target)) {
+        state->armed=false; state->quiet_since=now; return false;
     }
     if(state->armed) return true;
-    bool approaching=initial-distance>=4;
-    bool stacked_move=stacked && travel>=32 && overlap>=.6;
-    if(travel<18 || overlap<.38 || (!approaching && !stacked_move) || speed>450) {
-        state->timing=false;
-        return false;
-    }
-    if(!state->timing) { state->timing=true; state->since=now; }
-    if(now-state->since>=(stacked?.20:.15)) state->armed=true;
+    double speed=hwm_plane_tile_intent_speed(state,now);
+    if(speed<0 || speed>HWM_PLANE_TILE_FAST) state->quiet_since=now;
+    state->armed=now-state->quiet_since>=HWM_PLANE_TILE_DWELL;
     return state->armed;
-}
-
-/* Horizontal only, with hysteresis around the middle. A vertical approach
- * still produces side-by-side halves; its original x chooses a stable side. */
-static inline int hwm_plane_tile_horizontal_side(HWMPlaneRect moving,HWMPlaneRect peer,
-                                                HWMPlanePoint origin,int held)
-{
-    double dx=moving.x+moving.width*.5-peer.x-peer.width*.5;
-    double band=peer.width*.1;
-    if(held==0 && dx<=band) return 0;
-    if(held==1 && dx>=-band) return 1;
-    if(fabs(dx)<=band) dx=origin.x+moving.width*.5-peer.x-peer.width*.5;
-    return dx<=0?0:1;
-}
-
-/* A deliberate overlap always means equal side-by-side halves. At 100% these
- * fill the usable screen. Zoomed out, keep that native screen-sized pair
- * around the target instead of requesting enormous, unreadable app frames. */
-static inline bool hwm_plane_tile_plan(HWMPlaneRect moving,HWMPlaneRect peer,
-                                       HWMPlaneRect viewport,double scale,int side,double gap,
-                                       bool moving_resizable,bool peer_resizable,HWMPlaneTilePlan *out)
-{
-    if(!out || !hwm_plane_rect_valid(moving) || !hwm_plane_rect_valid(peer) ||
-       !hwm_plane_rect_valid(viewport) || !isfinite(scale) || scale<=0 || scale>1 ||
-       !isfinite(gap) || gap<0 || side<0 || side>1 || !moving_resizable || !peer_resizable) return false;
-    HWMPlaneRect region=viewport;
-    if(scale<1) {
-        region.width=viewport.width*scale; region.height=viewport.height*scale;
-        double cx=peer.x+peer.width*.5,cy=peer.y+peer.height*.5;
-        /* Blend the anchoring near 100% so crossing 100% does not switch the
-         * proposal from the target to the screen abruptly. */
-        double follow=fmin(1,(1-scale)/.1);
-        double screen_x=viewport.x+(viewport.width-region.width)*.5;
-        double screen_y=viewport.y+(viewport.height-region.height)*.5;
-        region.x=round(screen_x+(cx-region.width*.5-screen_x)*follow);
-        region.y=round(screen_y+(cy-region.height*.5-screen_y)*follow);
-    }
-    double left=floor((region.width-gap)/2),right=region.width-gap-left;
-    if(left<240 || right<240 || region.height<180) return false;
-    HWMPlaneRect a={region.x,region.y,left,region.height};
-    HWMPlaneRect b={region.x+left+gap,region.y,right,region.height};
-    if(!hwm_plane_rect_valid(a) || !hwm_plane_rect_valid(b)) return false;
-    *out=(HWMPlaneTilePlan){true,side==0?a:b,side==0?b:a};
-    return true;
 }
 #endif

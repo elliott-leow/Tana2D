@@ -43,6 +43,7 @@ static void hwm_batch_failed(void)
 {
     hwm_backend_ok=false; ++hwm_move_failures;
     hwm_plane_border_batch_failed();
+    hwm_plane_labels_batch_failed();
     // Queued commands updated caches before the helper acknowledged them.
     // Retain reset ownership, but retry every initialized plane transform.
     table_for(struct window *w,g_window_manager.window, {
@@ -176,6 +177,10 @@ static void hwm_layout(struct view *view, bool animate)
     hwm_state_pending=true;
     CGRect bounds=hwm_bounds(view);
     double now=hwm_now();
+    /* Another display's plane lays out with its own camera, not the live one
+     * (plane_displays.m). */
+    HWMPlaneCamera camera=hwm_view_camera(view,now);
+    uint32_t display=hwm_planes_display_of(view->sid);
     /* The former strip/column layout is deliberately no longer consulted here.
      * A managed window owns a point on the plane. Layout only initializes a
      * new point and retargets its animation; it never repacks neighbours. */
@@ -183,6 +188,7 @@ static void hwm_layout(struct view *view, bool animate)
     for (struct window_node *node=window_node_find_first_leaf(view->root);node;node=window_node_find_next_leaf(node)) for(int index=0;index<node->window_count;index++) {
         struct window *w=window_manager_find_window(&g_window_manager,node->window_list[index]);
         if(!w || w->strip_close_ghost) continue;
+        if(display) w->strip_plane_display=display;
         CGRect source=w->strip_last_frame;
         if(CGRectIsNull(source) || source.size.width<=0 || source.size.height<=0) {
             if(SLSGetWindowBounds(g_connection,w->id,&source)!=kCGErrorSuccess ||
@@ -192,8 +198,8 @@ static void hwm_layout(struct view *view, bool animate)
             source=CGRectMake(bounds.origin.x,bounds.origin.y,fmax(320,bounds.size.width*.5),fmax(180,bounds.size.height*.6));
         if(!w->strip_initialized) {
             if(!w->strip_placed) {
-                w->strip_world_x=(source.origin.x-bounds.origin.x)/hwm_plane_scale+view->strip_offset;
-                w->strip_world_y=(source.origin.y-bounds.origin.y)/hwm_plane_scale+hwm_plane_camera_y(now);
+                w->strip_world_x=(source.origin.x-bounds.origin.x)/camera.scale+camera.x;
+                w->strip_world_y=(source.origin.y-bounds.origin.y)/camera.scale+camera.y;
             }
             w->strip_width=fmax(160,source.size.width); w->strip_height=fmax(100,source.size.height);
             w->strip_shelf=0; w->strip_column=w->id;
@@ -213,7 +219,7 @@ static void hwm_layout(struct view *view, bool animate)
         /* The base frame was projected with this camera, not necessarily the
          * camera at a later layout request. Retaining it avoids a pan followed
          * by a resize/reflow jumping a tile along y. */
-        double source_camera_y=w->strip_initialized ? w->strip_last_camera_y : hwm_plane_camera_y(now);
+        double source_camera_y=w->strip_initialized ? w->strip_last_camera_y : camera.y;
         double source_shift=w->strip_last_shift;
         double source_scale=w->strip_last_plane_scale>0 ? w->strip_last_plane_scale : 1;
         bool restoring_tab=false;

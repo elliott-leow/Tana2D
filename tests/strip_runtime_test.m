@@ -32,7 +32,7 @@ static void hwm_menu_status(void) {}
 #define table_for(declaration,table,body) for(int slot=0;slot<4;slot++) { declaration=&windows[slot]; body; }
 #define AX_ENHANCED_UI_WORKAROUND(ref, body) do { (void)(ref); body; } while(0)
 struct area { double x,y,w,h; };
-struct application { int ref; bool is_hidden; pid_t pid; };
+struct application { int ref; bool is_hidden; pid_t pid; char *name; };
 struct window {
     uint32_t id; struct application *application;
     CGRect frame,strip_last_frame;
@@ -51,12 +51,14 @@ struct window {
     CGRect strip_float_from,strip_float_last,strip_float_target;
     double strip_float_start,strip_close_start;
     float strip_close_alpha;
+    double strip_close_restore_at;
     double strip_pop_start; int strip_pop; bool strip_pop_scaled,strip_close_scaled,strip_plane_scaled,strip_close_ghost;
     int strip_shelf; double strip_last_shift; float strip_rule_alpha;
     int strip_native_failures; bool strip_native_riding;
+    uint32_t strip_plane_display; double strip_plane_pinned; bool strip_plane_carried;
 };
 struct window_node { int window_count; uint32_t window_list[1]; struct window_node *next; struct area area; };
-struct view { int layout,window_gap; struct window_node *root; double strip_offset; bool strip_scrolling; };
+struct view { int layout,window_gap; struct window_node *root; double strip_offset; bool strip_scrolling; uint64_t sid; };
 static struct { int unused; uint32_t focused_window_id; } g_window_manager;
 static struct { struct window *window; CGPoint down_location; CGRect window_frame; int current_action,direction; } g_mouse_state;
 static int g_connection;
@@ -176,6 +178,20 @@ static bool hwm_window_left_strip(struct window *w) { (void)w; return false; }
 static bool hwm_fullscreen_began(struct window *w,struct view *v) { (void)w; (void)v; return false; }
 static bool hwm_fullscreen_frame_adoptable(struct window *w,CGRect f) { (void)w; (void)f; return true; }
 static void hwm_plane_border_batch_failed(void) {}
+static void hwm_plane_labels_batch_failed(void) {}
+/* One display: the plane is the only one (plane_displays.m). */
+static bool hwm_view_live(struct view *v) { return v==&view; }
+static HWMPlaneCamera hwm_view_camera(struct view *v,double now) { return (HWMPlaneCamera){v->strip_offset,hwm_plane_camera_y(now),hwm_plane_scale}; }
+static uint32_t hwm_planes_display_of(uint64_t sid) { (void)sid; return 0; }
+static bool hwm_planes_spills(CGRect f) { (void)f; return false; }
+static bool hwm_planes_make_live(struct view *v) { return v==&view; }
+static HWMPlaneRect hwm_planes_live_display(void) { return (HWMPlaneRect){0,0,0,0}; }
+static bool hwm_planes_drag_elsewhere(CGPoint p) { (void)p; return false; }
+static void hwm_planes_drag_hop(struct window *w,CGPoint p) { (void)w; (void)p; }
+static void hwm_planes_drag_hop_end(struct window *w) { (void)w; }
+static bool hwm_planes_carry(struct window *w,struct view *v,CGPoint p) { (void)w; (void)v; (void)p; return false; }
+static uint64_t hwm_planes_hop_space;
+static bool hwm_planes_follow(CGPoint p,bool force) { (void)p; (void)force; return false; }
 #include "../src/strip_layout.m"
 static bool hwm_borders_external;
 static CGError SLSGetWindowOwner(int connection,uint32_t wid,int *owner) { (void)connection; (void)wid; *owner=1; return kCGErrorSuccess; }
@@ -196,7 +212,7 @@ static CFArrayRef test_border_list(CGWindowListOption option,CGWindowID wid) {
 static int undo_captures;
 static void hwm_undo_capture(void) { ++undo_captures; }
 static void hwm_hold_focus(void) {}
-static CGPoint hwm_drag_world_origin,hwm_drag_pointer_origin,hwm_drag_point,hwm_drag_move;
+static CGPoint hwm_drag_world_origin,hwm_drag_world_start,hwm_drag_pointer_origin,hwm_drag_point,hwm_drag_move;
 static double hwm_drag_camera_x,hwm_drag_camera_y,hwm_drag_scale;
 static bool hwm_drag_shadow,hwm_drag_move_pending,hwm_drag_cancelled,hwm_plane_pick_automatic,hwm_drag_native,hwm_drag_native_moved;
 static _Atomic bool hwm_drag_release_pending;
@@ -213,6 +229,7 @@ static uint32_t hwm_nav_window;
 static double hwm_nav_time;
 static double hwm_drag_tick_time;
 static HWMPlaneEdgePan hwm_drag_edge_pan;
+static double hwm_drag_edge_panned_at=-10;
 static void hwm_plane_set_camera(struct view *v,double x,double y,bool animate);
 static bool presentation_unavailable;
 static CFArrayRef test_presentation_list(CGWindowListOption option,CGWindowID wid) {
@@ -270,13 +287,25 @@ static void hwm_preview_snap_show(CGRect frame,const HWMPlaneSnapSeam *seams,siz
     test_preview_seam_count=count; test_preview_gutter=gutter;
     for(size_t i=0;i<count;i++) test_preview_seams[i]=seams[i];
 }
-static void hwm_preview_split_show(CGRect moving,CGRect peer) { test_preview_frame=CGRectUnion(moving,peer); test_preview_visible=true; }
+#define HWM_PREVIEW_LABEL 48
+static CGRect test_preview_slots[4];
+static size_t test_preview_slot_count,test_preview_moving;
+static char test_preview_labels[4][HWM_PREVIEW_LABEL];
+static void hwm_preview_split_show(const CGRect *slots,size_t count,size_t moving,const char (*labels)[HWM_PREVIEW_LABEL]) {
+    test_preview_frame=slots[0];
+    for(size_t i=0;i<count && i<4;i++) {
+        test_preview_frame=CGRectUnion(test_preview_frame,slots[i]); test_preview_slots[i]=slots[i];
+        snprintf(test_preview_labels[i],HWM_PREVIEW_LABEL,"%s",labels[i]);
+    }
+    test_preview_slot_count=count; test_preview_moving=moving; test_preview_visible=true;
+}
 static void hwm_preview_tile_show(CGRect target) { test_preview_frame=target; test_preview_visible=true; }
 static void hwm_preview_hide(void) { test_preview_visible=false; }
 static void hwm_preview_hide_immediately(void) { test_preview_visible=false; }
 static void hwm_preview_show(CGRect outer,CGRect inner,bool animate) {
     (void)inner; (void)animate; test_preview_frame=outer; test_preview_visible=true;
 }
+#include "../src/plane_split.m"
 #include "../src/plane_snap.m"
 #include "../src/plane_drag.m"
 static void hwm_hud(NSString *text) { (void)text; }
@@ -319,6 +348,12 @@ static void event_loop_post(void *loop,int type,void *input,int action) {
 }
 static void SLSFindWindowAndOwner(int cid,uint32_t relative,int direction,int flags,CGPoint *point,CGPoint *local,uint32_t *wid,int *owner) {
     (void)cid; (void)relative; (void)direction; (void)flags; (void)point; (void)local; *wid=test_hit_id; *owner=test_hit_owner;
+}
+/* Window labels are covered by plane_labels_test.m; here the outline is the only overlay. */
+static bool hwm_plane_overlay_owns(uint32_t id) { return hwm_plane_border_owns(id); }
+static void hwm_plane_overlay_look_through(CGPoint *point,CGPoint *local,uint32_t *id,int *owner)
+{
+    if(*owner==g_connection && hwm_plane_overlay_owns(*id)) SLSFindWindowAndOwner(g_connection,*id,-1,0,point,local,id,owner);
 }
 #include "../src/plane_resize.m"
 #include "../src/plane_pick_event.m"
@@ -423,6 +458,38 @@ static void test_native_ride_at_full_size(void)
     assert(windows[0].strip_plane_scaled && !windows[0].strip_native_riding);
     native_ride_supported=false; test_camera_y=0; __pending_gesture=false;
 }
+/* At 100% a window comes to rest on whole points: hwm_zoom_render_native
+ * rounds its world and camera terms separately, as native frames are whole
+ * points. Its motion frames are drawn on the same grid. A world position
+ * ending in .5 otherwise rode half a point off its resting frame, and hopped
+ * a device pixel when each pan or glide stopped (seen live: 860 -> 861). */
+static void test_half_point_world_rests_where_it_rode(void)
+{
+    reset(); native_ride_supported=true; hwm_surface_scale=2; __pending_gesture=true;
+    windows[0].strip_world_x=windows[0].strip_from_x=424.5; windows[0].strip_start=clock_now-10;
+    const double cameras[]={100.25,100.5,101,101.75,102,102.4};
+    int whole=0;
+    for(unsigned k=0;k<sizeof cameras/sizeof *cameras;k++) {
+        view.strip_offset=cameras[k]; clock_now+=1.0/60; hwm_last_input=clock_now;
+        hwm_render(&view,clock_now);
+        assert(!windows[0].strip_offscreen);
+        double x=windows[0].strip_last_frame.origin.x;
+        assert(x*2==round(x*2)); // Motion still moves a device pixel at a time.
+        if(cameras[k]==round(cameras[k])) { assert(x==12+round(424.5)-cameras[k]); ++whole; }
+    }
+    assert(whole==2);
+    /* A window flying from where it was drawn takes the rest offset on over
+     * its flight: its first frame is exactly where it already was. */
+    view.strip_offset=102; clock_now+=1; hwm_render(&view,clock_now);
+    CGRect drawn=windows[0].strip_last_frame;
+    windows[0].strip_from_x=(drawn.origin.x-12)+102; windows[0].strip_world_x=600.5; windows[0].strip_start=clock_now;
+    windows[0].strip_vel_x=0;
+    hwm_render(&view,clock_now);
+    assert(fabs(windows[0].strip_last_frame.origin.x-drawn.origin.x)<=.5);
+    clock_now+=5; hwm_render(&view,clock_now);
+    assert(windows[0].strip_last_frame.origin.x==12+round(600.5)-102);
+    __pending_gesture=false; hwm_surface_scale=1; native_ride_supported=false;
+}
 static void test_retarget_during_scroll(void)
 {
     reset(); view.strip_offset=200; hwm_render(&view,clock_now);
@@ -485,8 +552,12 @@ static void test_floating_reversal_and_close_refusal(void)
     hwm_close_animated(w); clock_now+=.07;
     assert(hwm_render_closing(clock_now));
     assert(alphas[0]==0 && fade_duration[0]>0 && close_calls==0); // One fade request, run by the helper.
-    clock_now+=.1; assert(!hwm_render_closing(clock_now));
-    assert(close_calls==1 && fabs(alphas[0]-.85)<1e-6); // Refused close remains visible.
+    // Asked to close, it stays unseen while the application has time to close it...
+    clock_now+=.1; assert(hwm_render_closing(clock_now));
+    assert(close_calls==1 && alphas[0]==0);
+    // ...and, still here after that, it was refused: it is shown again.
+    clock_now+=.31; assert(!hwm_render_closing(clock_now));
+    assert(close_calls==1 && fabs(alphas[0]-.85)<1e-6);
     hwm_close_animated(w); clock_now+=.07; hwm_render_closing(clock_now);
     hwm_cancel_closing();
     assert(!w->strip_close_pending && fabs(alphas[0]-.85)<1e-6 && close_calls==1);
@@ -507,6 +578,7 @@ static void test_transition_walks_skip_when_idle(void)
     clock_now+=.07; assert(hwm_render_transitions(clock_now));
     clock_now+=.1; hwm_render_transitions(clock_now);
     assert(!w->strip_close_pending && !w->strip_close_scaled);
+    clock_now+=.31; hwm_render_transitions(clock_now); // A refused close is shown again.
     assert(!hwm_render_transitions(clock_now) && !hwm_transitions_live);
 }
 static void test_open_pop_and_close_shrink(void)
@@ -1541,7 +1613,7 @@ int main(void)
     @autoreleasepool {
     test_resize_mismatch_only_learns_an_actual_width_minimum();
     test_drag_feedback_cost_and_snap_axes();
-    test_native_ride_at_full_size();
+    test_native_ride_at_full_size(); test_half_point_world_rests_where_it_rode();
     test_owned_edge_resize();
     test_overview_pointer();
     test_low_zoom_click_ownership();

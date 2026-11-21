@@ -17,8 +17,8 @@ extern volatile bool __pending_window_focus;
  * answers stay in order and a slow application holds up only its own. Its
  * notification is posted once the answer comes. The handlers of these three
  * read the window's current state, not the notification's, so they do not
- * depend on arriving in step with other events. Focus changes keep their
- * synchronous lookup: their order against other events matters.
+ * depend on arriving in step with other events. Focus changes always go
+ * through the queue (ax_window_focus_changed), so that they stay in order.
  */
 enum { AX_WINDOW_ID_CACHE = 128, AX_WINDOW_ID_QUEUES = 8 };
 static struct { AXUIElementRef element; CFHashCode hash; uint32_t wid; uint64_t expires; } ax_window_id_cache[AX_WINDOW_ID_CACHE];
@@ -74,22 +74,99 @@ static void ax_window_event_post(enum event_type type, uint32_t wid)
     event_loop_post(&g_event_loop, type, (void *)(intptr_t) wid, 0);
 }
 
+/* The serial queue that asks the element's application. Any thread. */
+static dispatch_queue_t ax_window_id_queue(AXUIElementRef element)
+{
+    static dispatch_queue_t queues[AX_WINDOW_ID_QUEUES];
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        dispatch_queue_attr_t attributes = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0);
+        for (int i = 0; i < AX_WINDOW_ID_QUEUES; ++i) queues[i] = dispatch_queue_create("dev.tana2d.window-ids", attributes);
+    });
+    pid_t pid = 0;
+    AXUIElementGetPid(element, &pid);
+    return queues[(unsigned) pid % AX_WINDOW_ID_QUEUES];
+}
+
+/*
+ * Applications finish setting up a window after Accessibility announces it.
+ * A grey help tag was announced at the normal level and raised to its own
+ * 5 ms later, and an attached child window gets its parent late too: decided
+ * at the announcement, either became a tile that the camera then centred.
+ * So a new window becomes a tile only once it has settled (WINDOW_ADMIT),
+ * when admission is decided again.
+ *
+ * Settled means the application has answered a question promptly at least
+ * WINDOW_ADMISSION_SETTLE_MS after the announcement. A fixed wait alone is
+ * not enough: an application whose main thread is still busy with the new
+ * window (drawing it for the first time, say) runs the rest of its setup
+ * only afterwards. A probe that raised its window "5 ms" after showing it
+ * was still at the normal level 64 ms after the announcement. An idle main
+ * thread has run what it had queued, so a prompt answer means the setup
+ * that was due has been done. A slow answer waits another while, up to
+ * WINDOW_ADMISSION_ATTEMPTS times. The question is whether the window is
+ * modal, which admission needs anyway, asked on the application's own queue
+ * so that a busy application never holds the frames up.
+ */
+#define WINDOW_ADMISSION_SETTLE_MS 20
+#define WINDOW_ADMISSION_PROMPT_MS 4
+#define WINDOW_ADMISSION_ATTEMPTS 10
+
+void ax_window_admit_after(AXUIElementRef element, uint32_t wid, int attempt)
+{
+    CFRetain(element);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, WINDOW_ADMISSION_SETTLE_MS * NSEC_PER_MSEC), ax_window_id_queue(element), ^{
+        uint64_t began = read_os_timer();
+        bool modal = ax_element_is_modal(element);
+        double ms = (double) (read_os_timer() - began) * 1000.0 / (double) read_os_freq();
+        bool busy = ms > WINDOW_ADMISSION_PROMPT_MS && attempt + 1 < WINDOW_ADMISSION_ATTEMPTS;
+        event_loop_post(&g_event_loop, WINDOW_ADMIT, (void *)(intptr_t) wid, WINDOW_ADMIT_PARAM(modal, busy, attempt));
+        CFRelease(element);
+    });
+}
+
+/* A new element: its window is asked about on the application's queue, and
+ * WINDOW_CREATED carries the answer. An application still busy setting the
+ * window up answered on the event loop, and every frame waited (measured:
+ * 427 ms for one that worked 400 ms after showing its window). On the same
+ * queue as its moves, so a move cannot overtake the window being created.
+ * Main thread only. */
+static void ax_window_created(AXUIElementRef element)
+{
+    CFRetain(element);
+    dispatch_async(ax_window_id_queue(element), ^{
+        uint32_t id = ax_window_id(element);
+        /* A hover tooltip is a window of its own (AXHelpTag) and is never a
+         * tile, satellite or focus target. Tracked, each one cost the frame
+         * thread about seven Accessibility round trips to open and up to
+         * three to close, every time the pointer rested on a control. */
+        bool tooltip = false;
+        if (id) {
+            CFTypeRef role = NULL;
+            if (AXUIElementCopyAttributeValue(element, kAXRoleAttribute, &role) == kAXErrorSuccess && role) {
+                tooltip = CFGetTypeID(role) == CFStringGetTypeID() && CFEqual(role, kAXHelpTagRole);
+            }
+            if (role) CFRelease(role);
+        }
+        // Without an id there is nothing to track: the adoption sweep asks
+        // again for a real window that its busy application missed. The
+        // event owns a reference of its own: the handler may release it first.
+        if (id && !tooltip) {
+            event_loop_post(&g_event_loop, WINDOW_CREATED, (void *) CFRetain(element), (int) id);
+            ax_window_id_remember(element, CFHash(element), id);
+        }
+        CFRelease(element);
+    });
+}
+
 /* Main thread only. */
 static void ax_window_event(enum event_type type, AXUIElementRef element)
 {
-    static dispatch_queue_t queues[AX_WINDOW_ID_QUEUES];
     CFHashCode hash = CFHash(element);
     uint32_t wid = 0;
     if (ax_window_id_known(element, hash, &wid)) { ax_window_event_post(type, wid); return; }
-    pid_t pid = 0;
-    AXUIElementGetPid(element, &pid);
-    unsigned index = (unsigned) pid % AX_WINDOW_ID_QUEUES;
-    if (!queues[index]) {
-        dispatch_queue_attr_t attributes = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0);
-        queues[index] = dispatch_queue_create("dev.tana2d.window-ids", attributes);
-    }
     CFRetain(element);
-    dispatch_async(queues[index], ^{
+    dispatch_async(ax_window_id_queue(element), ^{
         uint32_t id = 0;
         // An earlier notification for this element may have asked already.
         bool known = ax_window_id_known(element, hash, &id);
@@ -102,15 +179,36 @@ static void ax_window_event(enum event_type type, AXUIElementRef element)
     });
 }
 
+/* Focus changes are asked on the application's queue too, always, even when
+ * the id is remembered: answered from memory here, a later focus could
+ * overtake an earlier one still being asked, and the wrong window would end
+ * up focused. Asked on this thread, a busy application held up the event tap
+ * and every input event for as long as it took to answer (up to a second).
+ * One serial queue per application keeps its focus changes in order; across
+ * applications WINDOW_FOCUSED ignores all but the frontmost. Main thread only. */
+static void ax_window_focus_changed(AXUIElementRef element)
+{
+    CFHashCode hash = CFHash(element);
+    CFRetain(element);
+    dispatch_async(ax_window_id_queue(element), ^{
+        uint32_t id = 0;
+        bool known = ax_window_id_known(element, hash, &id);
+        if (!known) id = ax_window_id(element);
+        event_loop_post(&g_event_loop, WINDOW_FOCUSED, (void *)(intptr_t) id, 0);
+        if (!known) ax_window_id_remember(element, hash, id);
+        CFRelease(element);
+    });
+}
+
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunused-parameter"
 static OBSERVER_CALLBACK(application_notification_handler)
 {
     if (CFEqual(notification, kAXCreatedNotification)) {
-        event_loop_post(&g_event_loop, WINDOW_CREATED, (void *) CFRetain(element), 0);
+        ax_window_created(element);
     } else if (CFEqual(notification, kAXFocusedWindowChangedNotification)) {
         __atomic_store_n(&__pending_window_focus, true, __ATOMIC_RELEASE);
-        event_loop_post(&g_event_loop, WINDOW_FOCUSED, (void *)(intptr_t) ax_window_id(element), 0);
+        ax_window_focus_changed(element);
     } else if (CFEqual(notification, kAXWindowMovedNotification)) {
         ax_window_event(WINDOW_MOVED, element);
     } else if (CFEqual(notification, kAXWindowResizedNotification)) {
@@ -188,6 +286,25 @@ uint32_t application_main_window(struct application *application)
     CFRelease(window_ref);
 
     return window_id;
+}
+
+/* Asks on the application's own queue which window it has focused, and posts
+ * WINDOW_FOCUSED with the answer; nothing is posted when it has none, or
+ * when `only` is set and the answer is another window. Two Accessibility
+ * round trips to an application that has just come forward or opened a
+ * window, perhaps busy: asked on the event loop, every frame waited. */
+void application_focused_window_async(struct application *application, uint32_t only)
+{
+    AXUIElementRef element = application->ref;
+    CFRetain(element);
+    dispatch_async(ax_window_id_queue(element), ^{
+        CFTypeRef window_ref = NULL;
+        AXUIElementCopyAttributeValue(element, kAXFocusedWindowAttribute, &window_ref);
+        uint32_t window_id = window_ref ? ax_window_id(window_ref) : 0;
+        if (window_ref) CFRelease(window_ref);
+        if (window_id && (!only || window_id == only)) event_loop_post(&g_event_loop, WINDOW_FOCUSED, (void *)(intptr_t) window_id, 0);
+        CFRelease(element);
+    });
 }
 
 uint32_t application_focused_window(struct application *application)

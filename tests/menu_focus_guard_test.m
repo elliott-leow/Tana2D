@@ -9,17 +9,13 @@
 struct menu_probe {
     AXUIElementRef element;
     pid_t pid;
-    AXError pid_error, role_error;
-    uint32_t wid;
-    CGError ordered_error;
-    uint8_t ordered;
-    bool owner_alive;
+    AXError pid_error;
+    bool menu_shown, owner_alive;
 };
 
 static struct menu_probe menu_probes[4];
 static int menu_probe_count;
 static uint64_t menu_test_time;
-static int g_connection;
 static uint32_t queued_focus_window;
 static bool queued_focus_pending, queued_focus_automatic;
 
@@ -43,28 +39,28 @@ static AXError menu_test_get_pid(AXUIElementRef element, pid_t *pid)
     *pid = probe->pid;
     return probe->pid_error;
 }
-static AXError menu_test_copy_attribute(AXUIElementRef element, CFStringRef attribute, CFTypeRef *value)
+/* WindowServer's on-screen list: each open menu shows a menu-level window
+ * owned by its application. Counted, so a test can see it was not asked
+ * more than once a check. */
+static int menu_window_list_calls;
+static CFArrayRef menu_test_window_list(CGWindowListOption option, CGWindowID relative)
 {
-    (void) attribute;
-    struct menu_probe *probe = menu_probe_for(element);
-    if (!probe) return kAXErrorInvalidUIElement;
-    if (probe->role_error == kAXErrorSuccess) *value = CFRetain(CFSTR("AXMenu"));
-    return probe->role_error;
-}
-static uint32_t menu_test_window_id(AXUIElementRef element)
-{
-    struct menu_probe *probe = menu_probe_for(element);
-    return probe ? probe->wid : 0;
-}
-static CGError menu_test_ordered_in(int connection, uint32_t wid, uint8_t *ordered)
-{
-    (void) connection;
-    for (int i = 0; i < menu_probe_count; ++i) if (menu_probes[i].wid == wid) {
-        *ordered = menu_probes[i].ordered;
-        return menu_probes[i].ordered_error;
+    (void) option; (void) relative;
+    ++menu_window_list_calls;
+    CFMutableArrayRef list = CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
+    for (int i = 0; i < menu_probe_count; ++i) if (menu_probes[i].menu_shown) {
+        int layer = (int) CGWindowLevelForKey(kCGPopUpMenuWindowLevelKey);
+        CFNumberRef pid = CFNumberCreate(NULL, kCFNumberIntType, &menu_probes[i].pid);
+        CFNumberRef level = CFNumberCreate(NULL, kCFNumberIntType, &layer);
+        const void *keys[] = { kCGWindowOwnerPID, kCGWindowLayer }, *values[] = { pid, level };
+        CFDictionaryRef info = CFDictionaryCreate(NULL, keys, values, 2, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+        CFArrayAppendValue(list, info);
+        CFRelease(info); CFRelease(pid); CFRelease(level);
     }
-    return kCGErrorFailure;
+    return list;
 }
+static inline uint64_t event_section_begin(void) { return 0; }
+static inline void event_section_end(const char *name, uint64_t began) { (void) name; (void) began; }
 static int menu_test_kill(pid_t pid, int signal)
 {
     (void) signal;
@@ -79,17 +75,13 @@ static int menu_test_kill(pid_t pid, int signal)
 #define read_os_timer menu_test_timer
 #define read_os_freq menu_test_freq
 #define AXUIElementGetPid menu_test_get_pid
-#define AXUIElementCopyAttributeValue menu_test_copy_attribute
-#define ax_window_id menu_test_window_id
-#define SLSWindowIsOrderedIn menu_test_ordered_in
+#define CGWindowListCopyWindowInfo menu_test_window_list
 #define kill menu_test_kill
 #define debug(...) ((void) 0)
 #include "../vendor/yabai/src/menu_focus_recovery.c"
 #undef debug
 #undef kill
-#undef SLSWindowIsOrderedIn
-#undef ax_window_id
-#undef AXUIElementCopyAttributeValue
+#undef CGWindowListCopyWindowInfo
 #undef AXUIElementGetPid
 #undef read_os_freq
 #undef read_os_timer
@@ -202,8 +194,7 @@ static AXUIElementRef menu_probe_add(pid_t pid)
     AXUIElementRef element = (AXUIElementRef) CFStringCreateWithFormat(NULL, NULL, CFSTR("menu-%d"), index);
     menu_probes[index] = (struct menu_probe){
         .element = element, .pid = pid, .pid_error = kAXErrorSuccess,
-        .role_error = kAXErrorSuccess, .wid = (uint32_t) (101 + index),
-        .ordered_error = kCGErrorSuccess, .ordered = 1, .owner_alive = true
+        .menu_shown = true, .owner_alive = true
     };
     return element;
 }
@@ -253,12 +244,24 @@ static void test_nested_unmatched_and_stale_menus(void)
 
     menu_focus_open(parent);
     menu_test_time += 300;
-    menu_probes[0].role_error = kAXErrorCannotComplete;
-    assert(menu_focus_suppressed()); /* a transient AX failure is not closure */
+    menu_window_list_calls = 0;
+    assert(menu_focus_suppressed()); /* still shown: still open */
+    assert(menu_window_list_calls == 1); /* one WindowServer list, no Accessibility */
+    menu_test_time += 100;
+    assert(menu_focus_suppressed() && menu_window_list_calls == 1); /* rechecked 4x a second at most */
     menu_test_time += 300;
-    menu_probes[0].role_error = kAXErrorSuccess;
     menu_probes[0].owner_alive = false;
     assert(!menu_focus_suppressed()); /* dead owner clears a missed close */
+
+    /* A close that never arrived: its application no longer shows a menu. */
+    menu_reset();
+    AXUIElementRef missed = menu_probe_add(103);
+    menu_focus_open(missed);
+    menu_test_time += 300;
+    assert(menu_focus_suppressed());
+    menu_probes[0].menu_shown = false;
+    menu_test_time += 300;
+    assert(!menu_focus_suppressed());
 }
 
 static void popup_reset(void)

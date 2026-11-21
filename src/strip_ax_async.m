@@ -29,7 +29,8 @@
 
 static os_unfair_lock hwm_ax_lock=OS_UNFAIR_LOCK_INIT;
 static NSMutableDictionary *hwm_ax_jobs;   /* window id -> TanaAXJob */
-static NSMutableDictionary *hwm_ax_titles; /* window id -> @[title, @(time), @(fetching)] */
+static NSMutableDictionary *hwm_ax_titles; /* window id -> @[title, @(time), @(fetching)]; time -INFINITY: expired */
+static NSMutableDictionary *hwm_ax_title_waiters; /* window id -> callers to tell when the fetch in flight lands */
 static _Atomic uint64_t hwm_ax_resizes_sent, hwm_ax_resizes_coalesced;
 static _Atomic double hwm_ax_resize_max_ms;
 
@@ -158,15 +159,25 @@ static NSString *hwm_ax_title(uint32_t wid,AXUIElementRef window,NSString *fallb
     if(!hwm_ax_titles) hwm_ax_titles=[NSMutableDictionary new];
     NSArray *entry=hwm_ax_titles[@(wid)];
     if(entry && [entry[0] length]) result=[[entry[0] retain] autorelease];
-    bool fetch=!entry || (![entry[2] boolValue] && now-[entry[1] doubleValue]>2);
+    bool fetching=entry && [entry[2] boolValue];
+    bool fetch=!entry || (!fetching && now-[entry[1] doubleValue]>2);
+    if(!hwm_ax_title_waiters) hwm_ax_title_waiters=[NSMutableDictionary new];
     if(fetch) {
-        if(hwm_ax_titles.count>256) [hwm_ax_titles removeAllObjects];
+        if(hwm_ax_titles.count>256) { [hwm_ax_titles removeAllObjects]; [hwm_ax_title_waiters removeAllObjects]; }
         hwm_ax_titles[@(wid)]=@[entry ? entry[0] : @"",@(now),@YES];
+    }
+    /* Every caller that asked while the fetch is in flight is told when it
+     * lands, not only the one that started it. */
+    if((fetch || fetching) && ready) {
+        NSMutableArray *waiters=hwm_ax_title_waiters[@(wid)];
+        if(!waiters) { waiters=[NSMutableArray array]; hwm_ax_title_waiters[@(wid)]=waiters; }
+        void (^copied)(uint32_t,NSString *)=[ready copy];
+        [waiters addObject:copied];
+        [copied release];
     }
     os_unfair_lock_unlock(&hwm_ax_lock);
     if(fetch) {
         CFRetain(window);
-        void (^done)(uint32_t,NSString *)=[ready copy];
         dispatch_async(hwm_ax_queue(),^{
             CFTypeRef value=NULL;
             AXUIElementCopyAttributeValue(window,kAXTitleAttribute,&value);
@@ -176,11 +187,36 @@ static NSString *hwm_ax_title(uint32_t wid,AXUIElementRef window,NSString *fallb
             os_unfair_lock_lock(&hwm_ax_lock);
             NSArray *previous=hwm_ax_titles[@(wid)];
             bool changed=!previous || ![previous[0] isEqual:title];
-            hwm_ax_titles[@(wid)]=@[title,@(now),@NO];
+            /* A title change reported while this was in flight may be newer
+             * than what was read: it stays expired, so it is fetched again. */
+            bool expired=previous && [previous[1] doubleValue]==-INFINITY;
+            hwm_ax_titles[@(wid)]=@[title,expired ? @(-INFINITY) : @(now),@NO];
+            NSArray *waiters=[[hwm_ax_title_waiters[@(wid)] retain] autorelease];
+            [hwm_ax_title_waiters removeObjectForKey:@(wid)];
             os_unfair_lock_unlock(&hwm_ax_lock);
-            if(changed && done) done(wid,title);
-            [done release];
+            if(changed || expired) for(void (^done)(uint32_t,NSString *) in waiters) done(wid,title);
         });
     }
     return result;
+}
+/* The title last fetched for a window, without asking its app: nil when none
+ * was ever requested. *stale is set once the window has reported a new title
+ * that has not been fetched yet. */
+static NSString *hwm_ax_title_peek(uint32_t wid,bool *stale)
+{
+    os_unfair_lock_lock(&hwm_ax_lock);
+    NSArray *entry=hwm_ax_titles[@(wid)];
+    NSString *title=entry ? [[entry[0] retain] autorelease] : nil;
+    if(stale) *stale=entry && ![entry[2] boolValue] && [entry[1] doubleValue]==-INFINITY;
+    os_unfair_lock_unlock(&hwm_ax_lock);
+    return title;
+}
+/* The window says its title changed: the next request fetches it afresh. */
+static void hwm_ax_title_expire(uint32_t wid)
+{
+    os_unfair_lock_lock(&hwm_ax_lock);
+    NSArray *entry=hwm_ax_titles[@(wid)];
+    // Also while a fetch is in flight: it may have read the old title.
+    if(entry) hwm_ax_titles[@(wid)]=@[entry[0],@(-INFINITY),entry[2]];
+    os_unfair_lock_unlock(&hwm_ax_lock);
 }

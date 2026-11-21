@@ -1,109 +1,184 @@
 #include "plane_tile_intent.h"
-/* A substantial overlap offers a landing after a short deliberate pause.
- * Passing across another window never rearranges either application. */
+/* Dropping a held window onto another tiles them side by side across one
+ * screen (plane_tile_geometry.h). The pointer chooses: the window under it is
+ * the target, and the half of that window it is over is the side the held
+ * window takes. Over a split group the pointer picks the column boundary
+ * nearest it: a third window joins as a third column, and a member dragged
+ * over its partner trades places with it. The offer appears once the pointer
+ * pauses over the target (plane_tile_intent.h) and shows every resulting
+ * column; release accepts exactly what is shown. */
 static struct {
-    uint32_t moving,peer;
-    int side;
-    HWMPlaneTileEvidence evidence;
-    bool armed;
+    uint32_t moving;
+    HWMPlanePoint grab;     // Pointer less the held window's origin, in world points.
+    bool grab_known,armed;
+    HWMPlaneTileIntent intent;
+    uint64_t target;
+    long index;
     HWMPlaneTilePlan plan;
-} hwm_tile_offer;
+} hwm_tile_offer={.index=-1};
 static const char *hwm_tile_reason="idle";
-static void hwm_tile_reset(void) { memset(&hwm_tile_offer,0,sizeof(hwm_tile_offer)); }
-static bool hwm_tile_candidate(struct view *view,struct window *moving,CGPoint raw,
-                               uint32_t *peer_id,int *side,HWMPlaneTilePlan *plan)
+static void hwm_tile_reset(void) { memset(&hwm_tile_offer,0,sizeof(hwm_tile_offer)); hwm_tile_offer.index=-1; }
+/* While an offer is shown the held window follows the pointer exactly:
+ * docking magnets would only drag it away from what the pointer aims at. */
+static bool hwm_tile_holding(uint32_t wid) { return wid && hwm_tile_offer.armed && hwm_tile_offer.moving==wid; }
+static void hwm_tile_withdraw(const char *reason)
 {
-    if(!view || !moving || hwm_snap_free) { hwm_tile_reason="bypassed"; return false; }
-    HWMPlaneRect a={raw.x,raw.y,moving->strip_width,moving->strip_height};
-    double best=0; bool ambiguous=false;
-    struct window *peer=NULL;
-    CGRect screen=hwm_screen(view),bounds=hwm_bounds(view);
-    double now=hwm_now(),cx=hwm_offset(view,now),cy=hwm_plane_camera_y(now);
-    for(struct window_node *n=window_node_find_first_leaf(view->root);n;n=window_node_find_next_leaf(n)) for(int i=0;i<n->window_count;i++) {
-        struct window *w=window_manager_find_window(&g_window_manager,n->window_list[i]);
-        if(!w || w==moving || !w->strip_initialized || w->strip_close_ghost || w->strip_close_pending ||
-           w->application->is_hidden || window_check_flag(w,WINDOW_MINIMIZE) || hwm_workflow_tab_hidden(w)) continue;
-        CGRect shown=CGRectMake(bounds.origin.x+(w->strip_world_x-cx)*hwm_plane_scale,
-            bounds.origin.y+(w->strip_world_y-cy)*hwm_plane_scale,w->strip_width*hwm_plane_scale,w->strip_height*hwm_plane_scale);
-        if(!CGRectIntersectsRect(screen,shown)) continue;
-        double overlap=hwm_plane_tile_overlap(a,(HWMPlaneRect){w->strip_world_x,w->strip_world_y,w->strip_width,w->strip_height},hwm_plane_scale);
-        if(overlap<.25) continue; // Candidate selection only; the trajectory decides intent.
-        if(overlap>best+.03) { best=overlap; peer=w; ambiguous=false; }
-        else if(fabs(overlap-best)<=.03) ambiguous=true;
+    hwm_tile_reason=reason; hwm_tile_offer.armed=false;
+}
+
+typedef struct {
+    uint64_t key;
+    HWMPlaneRect area,block;    // What the pointer is over; where the columns go.
+    size_t count;               // Windows other than the held one, left to right.
+    long own;                   // The held window's column, when this is its own group; else -1.
+    struct window *others[HWM_PLANE_SPLIT_MAX];
+    HWMPlaneRect rects[HWM_PLANE_SPLIT_MAX];
+} HWMTileTarget;
+#define HWM_TILE_GROUP_KEY (1ULL<<63)
+
+/* The target under world point p: a split group (including the held window's
+ * own, counted at the column it left) or a lone window. The target already
+ * offered keeps a little extra reach so a pointer resting on its edge does not
+ * flicker; otherwise the smallest target under the pointer wins. */
+static bool hwm_tile_target(struct view *view,struct window *moving,HWMPlanePoint p,HWMTileTarget *out)
+{
+    HWMPlaneRect origin={hwm_drag_world_start.x,hwm_drag_world_start.y,moving->strip_width,moving->strip_height};
+    size_t count=hwm_plane_split_collect(view,moving,origin);
+    CGRect bounds=hwm_bounds(view);
+    double reach_x=bounds.size.width,reach_y=bounds.size.height,margin=12/hwm_plane_scale;
+    double best=INFINITY; bool found=false,held=false;
+    for(size_t i=0;i<count;i++) {
+        struct window *w=hwm_plane_split_windows[i];
+        HWMPlaneRect r=hwm_plane_split_rects[i];
+        // No block reaches further than a screen from its members.
+        if(p.x<r.x-reach_x || p.x>r.x+r.width+reach_x || p.y<r.y-reach_y || p.y>r.y+r.height+reach_y) continue;
+        HWMTileTarget candidate={0};
+        HWMPlaneSplit split;
+        if(hwm_plane_split_find_collected(view,count,i,&split)) {
+            if(split.members[0]!=i) continue; // Each group once, from its first column.
+            candidate.key=HWM_TILE_GROUP_KEY|hwm_plane_split_windows[split.members[0]]->id;
+            candidate.area=candidate.block=split.block; candidate.own=-1;
+            for(size_t m=0;m<split.count;m++) {
+                struct window *member=hwm_plane_split_windows[split.members[m]];
+                if(member==moving) { candidate.own=(long)m; continue; }
+                candidate.others[candidate.count]=member;
+                candidate.rects[candidate.count++]=hwm_plane_split_rects[split.members[m]];
+            }
+        } else {
+            if(w==moving) continue;
+            candidate.key=w->id; candidate.area=r; candidate.count=1; candidate.own=-1;
+            candidate.others[0]=w; candidate.rects[0]=r;
+        }
+        bool current=candidate.key==hwm_tile_offer.intent.target;
+        double grow=current ? margin : 0;
+        HWMPlaneRect a=candidate.area;
+        if(p.x<a.x-grow || p.x>a.x+a.width+grow || p.y<a.y-grow || p.y>a.y+a.height+grow) continue;
+        double size=a.width*a.height;
+        if(held || (!current && size>=best)) continue;
+        best=size; held=current; *out=candidate; found=true;
     }
-    if(!peer || ambiguous) { hwm_tile_reason=ambiguous?"ambiguous-target":"no-overlap"; return false; }
-    HWMPlaneRect b={peer->strip_world_x,peer->strip_world_y,peer->strip_width,peer->strip_height};
-    int held=hwm_tile_offer.moving==moving->id && hwm_tile_offer.peer==peer->id ? hwm_tile_offer.side : -1;
-    int edge=hwm_plane_tile_horizontal_side(a,b,(HWMPlanePoint){hwm_drag_world_origin.x,hwm_drag_world_origin.y},held);
-    HWMPlaneRect viewport={cx,cy,bounds.size.width/hwm_plane_scale,bounds.size.height/hwm_plane_scale};
-    if(!hwm_plane_tile_plan(a,b,viewport,hwm_plane_scale,edge,view->window_gap,
-        window_check_flag(moving,WINDOW_RESIZABLE),window_check_flag(peer,WINDOW_RESIZABLE),plan)) { hwm_tile_reason="cannot-resize-pair"; return false; }
-    /* strip_min_width is a heuristic from past resize reconciliation, not
-     * an app-declared limit. It must not veto an explicit split; accepted
-     * native sizes are checked by the split transaction after release. */
-    HWMPlanePoint p={plan->moving.x,plan->moving.y};
-    CGRect shown=CGRectMake(bounds.origin.x+(p.x-cx)*hwm_plane_scale,bounds.origin.y+(p.y-cy)*hwm_plane_scale,
-        plan->moving.width*hwm_plane_scale,plan->moving.height*hwm_plane_scale);
-    CGRect visible=CGRectIntersection(shown,screen);
-    if(CGRectIsNull(visible) || visible.size.width*visible.size.height<shown.size.width*shown.size.height*.6) { hwm_tile_reason="landing-offscreen"; return false; }
-    /* Other apps keep their geometry. Like ordinary foreground windows,
-     * the accepted pair may cover background windows; they do not block a
-     * clearly previewed split. */
-    *peer_id=peer->id; *side=edge; return true;
+    if(found && !(out->key&HWM_TILE_GROUP_KEY)) {
+        HWMPlaneRect viewport={hwm_offset(view,hwm_now()),hwm_plane_camera_y(hwm_now()),
+                               bounds.size.width/hwm_plane_scale,bounds.size.height/hwm_plane_scale};
+        if(!hwm_plane_split_block(out->rects[0],viewport,hwm_plane_scale,&out->block)) return false;
+    }
+    return found;
+}
+/* The arrangement the pointer at p asks for over `target`. */
+static bool hwm_tile_plan_for(struct view *view,struct window *moving,const HWMTileTarget *target,HWMPlanePoint p,HWMPlaneTilePlan *plan,long *index)
+{
+    long held=target->key==hwm_tile_offer.target ? hwm_tile_offer.index : -1;
+    *index=(long)hwm_plane_split_index(target->rects,target->count,p.x,held);
+    if(target->count+1>HWM_PLANE_SPLIT_MAX) { hwm_tile_reason="too-many-columns"; return false; }
+    if(!window_check_flag(moving,WINDOW_RESIZABLE)) { hwm_tile_reason="fixed-size"; return false; }
+    for(size_t i=0;i<target->count;i++) if(!window_check_flag(target->others[i],WINDOW_RESIZABLE)) { hwm_tile_reason="fixed-size"; return false; }
+    if(!hwm_plane_split_plan(target->block,target->count+1,(size_t)*index,fmax(0,view->window_gap),plan)) { hwm_tile_reason="columns-too-narrow"; return false; }
+    for(size_t i=0,j=0;i<plan->count;i++) plan->ids[i]=i==plan->moving ? moving->id : target->others[j++]->id;
+    return true;
+}
+static void hwm_tile_show(struct view *view,const HWMPlaneTilePlan *plan)
+{
+    CGRect bounds=hwm_bounds(view);
+    double now=hwm_now(),x=hwm_offset(view,now),y=hwm_plane_camera_y(now),s=hwm_plane_scale;
+    CGRect slots[HWM_PLANE_SPLIT_MAX];
+    char labels[HWM_PLANE_SPLIT_MAX][HWM_PREVIEW_LABEL];
+    for(size_t i=0;i<plan->count;i++) {
+        HWMPlaneRect r=plan->slots[i];
+        slots[i]=CGRectMake(round(bounds.origin.x+(r.x-x)*s),round(bounds.origin.y+(r.y-y)*s),round(r.width*s),round(r.height*s));
+        struct window *w=window_manager_find_window(&g_window_manager,plan->ids[i]);
+        const char *name=w && w->application && w->application->name ? w->application->name : "";
+        // Cut on a whole character: half of one made the name unreadable, and the slot showed none.
+        NSString *text=@(name) ?: @"";
+        labels[i][0]=0;
+        while(text.length && ![text getCString:labels[i] maxLength:sizeof(labels[i]) encoding:NSUTF8StringEncoding])
+            text=[text substringToIndex:[text rangeOfComposedCharacterSequenceAtIndex:text.length-1].location];
+    }
+    hwm_preview_split_show(slots,plan->count,plan->moving,labels);
+}
+static bool hwm_tile_same_plan(const HWMPlaneTilePlan *a,const HWMPlaneTilePlan *b)
+{
+    if(a->count!=b->count || a->moving!=b->moving) return false;
+    /* The same columns for the same windows. Where the block sits does not
+     * count: at 100% it follows the camera, and an edge pan moved it every
+     * frame, with a haptic tick each time. */
+    for(size_t i=0;i<a->count;i++)
+        if(a->ids[i]!=b->ids[i] ||
+           fabs((a->slots[i].x-a->slots[0].x)-(b->slots[i].x-b->slots[0].x))>.5 ||
+           fabs((a->slots[i].y-a->slots[0].y)-(b->slots[i].y-b->slots[0].y))>.5 ||
+           fabs(a->slots[i].width-b->slots[i].width)>.5 || fabs(a->slots[i].height-b->slots[i].height)>.5) return false;
+    return true;
 }
 static bool hwm_tile_preview(struct view *view,struct window *window,CGPoint raw)
 {
-    uint32_t peer; int side; HWMPlaneTilePlan plan;
-    if(hwm_drag_window!=window->id || !hwm_tile_candidate(view,window,raw,&peer,&side,&plan)) {
-        hwm_tile_reset(); return false;
+    if(!view || !window || hwm_drag_window!=window->id) { hwm_tile_withdraw("idle"); return false; }
+    if(hwm_tile_offer.moving!=window->id) { hwm_tile_reset(); hwm_tile_offer.moving=window->id; }
+    if(hwm_snap_free) {
+        // Command or Escape: place freely. Letting go of Command offers again after a fresh pause.
+        hwm_tile_offer.intent.armed=false; hwm_tile_offer.intent.target=0;
+        hwm_tile_withdraw("declined"); return false;
     }
-    if(hwm_tile_offer.moving!=window->id || hwm_tile_offer.peer!=peer) {
-        hwm_tile_reset(); hwm_tile_offer.moving=window->id; hwm_tile_offer.peer=peer;
-    }
-    // Changing halves must not erase a detected pass-through retreat.
-    hwm_tile_offer.side=side;
     double now=hwm_now();
-    HWMPlaneRect moving={raw.x,raw.y,window->strip_width,window->strip_height};
-    HWMPlaneRect origin={hwm_drag_world_origin.x,hwm_drag_world_origin.y,window->strip_width,window->strip_height};
-    struct window *other_window=window_manager_find_window(&g_window_manager,peer);
-    HWMPlaneRect other_rect={other_window->strip_world_x,other_window->strip_world_y,other_window->strip_width,other_window->strip_height};
     bool down=!hwm_drag_native_finishing && (hwm_drag_pointer_generation ?
         hwm_pointer_sample_generation_is_active(hwm_drag_pointer_generation) : !atomic_load(&hwm_drag_release_pending));
-    bool was_armed=hwm_tile_offer.armed;
-    hwm_tile_offer.armed=hwm_plane_tile_evidence_update(&hwm_tile_offer.evidence,now,moving,origin,other_rect,hwm_plane_scale,down);
-    if(!hwm_tile_offer.armed) { hwm_tile_reason="waiting-for-drag-intent"; return false; }
-    hwm_tile_offer.plan=plan;
-    hwm_tile_reason="offering-halves";
-    if(!was_armed) hwm_haptic(0);
-    hwm_drag_snap_reset();
-    CGRect bounds=hwm_bounds(view);
-    CGRect target=CGRectMake(bounds.origin.x+(plan.moving.x-hwm_offset(view,now))*hwm_plane_scale,
-        bounds.origin.y+(plan.moving.y-hwm_plane_camera_y(now))*hwm_plane_scale,
-        plan.moving.width*hwm_plane_scale,plan.moving.height*hwm_plane_scale);
-    CGRect other=CGRectMake(bounds.origin.x+(plan.peer.x-hwm_offset(view,now))*hwm_plane_scale,
-        bounds.origin.y+(plan.peer.y-hwm_plane_camera_y(now))*hwm_plane_scale,
-        plan.peer.width*hwm_plane_scale,plan.peer.height*hwm_plane_scale);
-    hwm_preview_split_show(target,other);
-    return true;
-}
-static bool hwm_tile_commit_target(struct view *view,struct window *window,CGPoint *target)
-{
-    if(!hwm_tile_offer.armed || hwm_tile_offer.moving!=window->id) return false;
-    uint32_t peer; int side; HWMPlaneTilePlan plan;
-    if(!hwm_tile_candidate(view,window,CGPointMake(window->strip_world_x,window->strip_world_y),&peer,&side,&plan) ||
-       peer!=hwm_tile_offer.peer || side!=hwm_tile_offer.side) return false;
-    struct window *peer_window=window_manager_find_window(&g_window_manager,peer);
-    HWMPlaneRect raw={window->strip_world_x,window->strip_world_y,window->strip_width,window->strip_height};
-    HWMPlaneRect origin={hwm_drag_world_origin.x,hwm_drag_world_origin.y,window->strip_width,window->strip_height};
-    HWMPlaneRect peer_rect={peer_window->strip_world_x,peer_window->strip_world_y,peer_window->strip_width,peer_window->strip_height};
-    if(!hwm_plane_tile_evidence_update(&hwm_tile_offer.evidence,hwm_now(),raw,origin,peer_rect,hwm_plane_scale,false)) {
-        hwm_tile_reason="intent-withdrawn"; return false;
+    if(!down || hwm_tile_offer.intent.released) {
+        // What is offered at release is what lands; late native frames change nothing.
+        hwm_plane_tile_intent_update(&hwm_tile_offer.intent,now,0,0,0,false);
+        return hwm_tile_offer.armed;
     }
-    HWMPlaneRect shown=hwm_tile_offer.plan.moving,other=hwm_tile_offer.plan.peer;
-    if(plan.split!=hwm_tile_offer.plan.split ||
-       fabs(plan.moving.x-shown.x)>1 || fabs(plan.moving.y-shown.y)>1 ||
-       fabs(plan.moving.width-shown.width)>1 || fabs(plan.moving.height-shown.height)>1 ||
-       fabs(plan.peer.x-other.x)>1 || fabs(plan.peer.y-other.y)>1 ||
-       fabs(plan.peer.width-other.width)>1 || fabs(plan.peer.height-other.height)>1) return false;
-    *target=CGPointMake(plan.moving.x,plan.moving.y); return true;
+    if(!hwm_tile_offer.grab_known) {
+        CGRect bounds=hwm_bounds(view);
+        double scale=hwm_drag_scale>0 ? hwm_drag_scale : hwm_plane_scale;
+        hwm_tile_offer.grab=(HWMPlanePoint){hwm_drag_camera_x+(hwm_drag_pointer_origin.x-bounds.origin.x)/scale-hwm_drag_world_origin.x,
+                                            hwm_drag_camera_y+(hwm_drag_pointer_origin.y-bounds.origin.y)/scale-hwm_drag_world_origin.y};
+        hwm_tile_offer.grab_known=isfinite(hwm_tile_offer.grab.x) && isfinite(hwm_tile_offer.grab.y);
+        if(!hwm_tile_offer.grab_known) { hwm_tile_withdraw("no-pointer"); return false; }
+    }
+    HWMPlanePoint p={raw.x+hwm_tile_offer.grab.x,raw.y+hwm_tile_offer.grab.y};
+    HWMTileTarget target; HWMPlaneTilePlan plan; long index=-1;
+    bool found=hwm_tile_target(view,window,p,&target);
+    if(!found) hwm_tile_reason="no-target";
+    else if(!hwm_tile_plan_for(view,window,&target,p,&plan,&index)) found=false;
+    /* A member over its own column returns to it only when it is brought
+     * back close to its place. Its group fills the screen at 100%, so taken
+     * as "return" everywhere over its column, a member could never be put
+     * down anywhere else on screen. Elsewhere it is placed freely. */
+    if(found && target.own>=0 && index==target.own) {
+        HWMPlaneRect slot=plan.slots[plan.moving];
+        if(hypot(raw.x-slot.x,raw.y-slot.y)>fmax(48/hwm_plane_scale,.25*slot.width)) { found=false; hwm_tile_reason="free"; }
+    }
+    /* Windows sliding under a still pointer while the camera edge-pans are a
+     * sweep, not a pause over a target. */
+    if(now-hwm_drag_edge_panned_at<.05 && !hwm_tile_offer.intent.armed) hwm_tile_offer.intent.quiet_since=now;
+    bool armed=hwm_plane_tile_intent_update(&hwm_tile_offer.intent,now,p.x*hwm_plane_scale,p.y*hwm_plane_scale,found?target.key:0,true);
+    hwm_tile_offer.target=found ? target.key : 0;
+    hwm_tile_offer.index=found ? index : -1;
+    if(!found) { hwm_tile_withdraw(hwm_tile_reason); return false; }
+    if(!armed) { hwm_tile_withdraw("waiting-for-pause"); return false; }
+    bool changed=!hwm_tile_offer.armed || !hwm_tile_same_plan(&plan,&hwm_tile_offer.plan);
+    hwm_tile_offer.plan=plan; hwm_tile_offer.armed=true;
+    hwm_tile_reason="offering";
+    if(changed) hwm_haptic(0);
+    hwm_drag_snap_reset();
+    hwm_tile_show(view,&plan);
+    return true;
 }

@@ -8,11 +8,12 @@ enum { WINDOW_FLOAT=1, WINDOW_MINIMIZE=2, WINDOW_RULE_MANAGED=4 };
 struct application { bool is_hidden; };
 /* role: the AX role is AXWindow. standard/dialog: the subrole is
  * AXStandardWindow / a dialog subrole; neither is a panel (AXFloatingWindow)
- * or a custom subrole. */
+ * or a custom subrole. transient: the role is AXHelpTag, AXMenu, AXPopover
+ * (window_has_transient_role). */
 struct window {
     uint32_t id;
     struct application *application;
-    bool is_root, is_child, is_modal, role, standard, dialog, normal_level, movable, resizable;
+    bool is_root, is_child, is_modal, role, standard, dialog, transient, normal_level, movable, resizable;
     unsigned flags;
     double width, height;
 };
@@ -22,6 +23,7 @@ static bool window_can_move(struct window *w) { return w->movable; }
 static bool window_has_window_role(struct window *w) { return w->role; }
 static bool window_is_standard(struct window *w) { return w->role && w->standard; }
 static bool window_is_dialog(struct window *w) { return w->dialog; }
+static bool window_has_transient_role(struct window *w) { return w->transient; }
 /* window.c: AXWindow with a standard, floating or dialog subrole, which is
  * every AXWindow these cases describe. */
 static bool window_is_real(struct window *w) { return w->role; }
@@ -120,6 +122,50 @@ int main(void)
     assert(window_manager_should_manage_window(&w));
     w.flags|=WINDOW_FLOAT;
     assert(!window_manager_should_manage_window(&w));
+
+    /* A grey hover tag (AppKit tooltip) is a root AXHelpTag window. Measured
+     * live: announced at the normal level, raised to level 103 within 5 ms.
+     * Even read in that gap it is not a tile, not tracked as a window to
+     * focus, and does not join the plane when its float flag is cleared. */
+    struct window *transients[3];
+    struct window help_tag=custom; help_tag.transient=true; help_tag.width=123; help_tag.height=20;
+    struct window menu=custom; menu.transient=true;                                    /* AXMenu as a window */
+    struct window popover=custom; popover.transient=true; popover.resizable=true;      /* AXPopover */
+    transients[0]=&help_tag; transients[1]=&menu; transients[2]=&popover;
+    for(size_t i=0;i<sizeof transients/sizeof *transients;i++) {
+        w=*transients[i];
+        assert(w.normal_level && w.movable && w.is_root);
+        assert(window_manager_is_transient_window(&w));
+        assert(!window_manager_is_plane_window(&w));
+        assert(!window_manager_is_window_eligible(&w));
+        assert(window_manager_should_float_by_default(&w));
+        created(&w);
+        assert(!window_manager_should_manage_window(&w));
+        w.flags&=~WINDOW_FLOAT;
+        assert(!window_manager_should_manage_window(&w));
+        assert(window_manager_settled_admission(&w)==WINDOW_ADMISSION_FLOAT);
+    }
+    /* Audition's custom-role main window is not transient. */
+    assert(!window_manager_is_transient_window(&custom) && window_manager_is_plane_window(&custom));
+
+    /* Admission is decided again once a new window has settled. Announced
+     * as a normal-level standard window, it is a tile only if it still is. */
+    w=startup; created(&w);
+    assert(window_manager_settled_admission(&w)==WINDOW_ADMISSION_TILE);
+    w.normal_level=false;                       /* raised after it was announced */
+    assert(window_manager_settled_admission(&w)==WINDOW_ADMISSION_FLOAT);
+    w=startup; created(&w); w.is_child=true;    /* attached to a parent after it was announced */
+    assert(window_manager_settled_admission(&w)==WINDOW_ADMISSION_FLOAT);
+    w=startup; created(&w); w.is_modal=true;    /* became app-modal after it was announced */
+    assert(window_manager_settled_admission(&w)==WINDOW_ADMISSION_FLOAT);
+    /* Floated already, or minimized or hidden meanwhile: nothing to decide. */
+    w=dialog; created(&w);
+    assert(window_manager_settled_admission(&w)==WINDOW_ADMISSION_UNCHANGED);
+    w=startup; created(&w); w.flags|=WINDOW_MINIMIZE;
+    assert(window_manager_settled_admission(&w)==WINDOW_ADMISSION_UNCHANGED);
+    w=startup; created(&w); app.is_hidden=true;
+    assert(window_manager_settled_admission(&w)==WINDOW_ADMISSION_UNCHANGED);
+    app.is_hidden=false;
     puts("window admission tests passed");
     return 0;
 }

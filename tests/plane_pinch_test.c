@@ -47,28 +47,30 @@ static double catch_up(HWMPlanePinch *p,double t,double ax,double ay,double bx,d
 }
 
 /* Fingers moving straight against each other: the classic pinch. It reads
- * as a pinch at 1.4% of the sensor width, and zooms 30 ms later, catching
- * up on the whole change. */
+ * as a pinch at 2.5% of the sensor width (4 mm), and zooms 30 ms later,
+ * catching up on the whole change. */
 static void test_opposing(void)
 {
     HWMPlanePinch p={0}; double d; double total=0;
     assert(feed(&p,1,.40,.5,.60,.5,&d)==HWM_PINCH_NONE);
     assert(feed(&p,1.01,.397,.5,.603,.5,&d)==HWM_PINCH_NONE); // 0.6% wider: not yet a pinch
-    assert(feed(&p,1.02,.393,.5,.607,.5,&d)==HWM_PINCH_NONE); // 1.4% wider, no shared travel: a pinch, unconfirmed
-    assert(p.pinch_since==1.02 && p.pinch_opposed);
-    assert(feed(&p,1.03,.39,.5,.61,.5,&d)==HWM_PINCH_NONE);
-    assert(feed(&p,1.04,.388,.5,.612,.5,&d)==HWM_PINCH_NONE);
-    assert(feed(&p,1.055,.386,.5,.614,.5,&d)==HWM_PINCH_BEGIN);
+    assert(feed(&p,1.02,.393,.5,.607,.5,&d)==HWM_PINCH_NONE); // 1.4% wider: a landing shift is as large
+    assert(p.pinch_since<0);
+    assert(feed(&p,1.03,.387,.5,.613,.5,&d)==HWM_PINCH_NONE); // 2.6% wider, no shared travel: a pinch, unconfirmed
+    assert(p.pinch_since==1.03 && p.pinch_opposed);
+    assert(feed(&p,1.04,.386,.5,.614,.5,&d)==HWM_PINCH_NONE);
+    assert(feed(&p,1.05,.386,.5,.614,.5,&d)==HWM_PINCH_NONE);
+    assert(feed(&p,1.065,.386,.5,.614,.5,&d)==HWM_PINCH_BEGIN);
     // The BEGIN pays out this frame's quarter of the 60 ms catch-up (15 ms since the last frame).
     assert(d>0 && fabs(d-log(.228/.2)*.25)<1e-9);
-    total=catch_up(&p,1.055,.386,.5,.614,.5,d);
+    total=catch_up(&p,1.065,.386,.5,.614,.5,d);
     assert(fabs(total-log(.228/.2))<1e-9);
-    assert(feed(&p,1.165,.38,.5,.62,.5,&d)==HWM_PINCH_CHANGE); assert(d>0); total+=d;
+    assert(feed(&p,1.175,.38,.5,.62,.5,&d)==HWM_PINCH_CHANGE); assert(d>0); total+=d;
     assert(fabs(total-log(.24/.2))<1e-9);
-    assert(feed(&p,1.175,.38,.5,.62,.5,&d)==HWM_PINCH_HOLD && d==0);
-    assert(feed(&p,1.185,.39,.5,.61,.5,&d)==HWM_PINCH_CHANGE && d<0);
-    assert(lift(&p,1.195,1)==HWM_PINCH_HOLD);  // one finger left first
-    assert(lift(&p,1.205,0)==HWM_PINCH_END);
+    assert(feed(&p,1.185,.38,.5,.62,.5,&d)==HWM_PINCH_HOLD && d==0);
+    assert(feed(&p,1.195,.39,.5,.61,.5,&d)==HWM_PINCH_CHANGE && d<0);
+    assert(lift(&p,1.205,1)==HWM_PINCH_HOLD);  // one finger left first
+    assert(lift(&p,1.215,0)==HWM_PINCH_END);
     assert(!p.tracking && !p.engaged);
 }
 
@@ -77,20 +79,20 @@ static void test_closing(void)
 {
     HWMPlanePinch p={0}; double d;
     int at=begins(&p,1,.40,.5,.60,.5,.004,0,-.004,0,10,&d);
-    assert(at>=0 && at<=6 && d<0);
+    assert(at>=0 && at<=8 && d<0);
     double total=catch_up(&p,1+at*.01,.40+at*.004,.5,.60-at*.004,.5,d);
     assert(fabs(total-log((.2-at*.008)/.2))<1e-9);
 }
 
 /* The thumb rests while the index finger moves away: the fingers' shared
  * travel is half the spread, which the system's recogniser read as a scroll.
- * A scroll's leading finger looks the same, so this takes about 3 mm and
+ * A scroll's leading finger looks the same, so this takes 5.6 mm and
  * 60 ms more; the zoom then catches up on the whole spread. */
 static void test_thumb_anchored(void)
 {
     HWMPlanePinch p={0}; double d;
     int at=begins(&p,1,.40,.5,.50,.5,0,0,.005,0,20,&d);
-    assert(at>=4 && at<=10 && d>0);
+    assert(at>=7 && at<=14 && d>0);
     double total=catch_up(&p,1+at*.01,.40,.5,.50+at*.005,.5,d);
     assert(fabs(total-log((.1+at*.005)/.1))<1e-9);
     assert(feed(&p,1+(at+11)*.01,.40,.5,.20,.5,&d)==HWM_PINCH_CHANGE && d>0);
@@ -112,7 +114,7 @@ static void test_drifting_thumb(void)
 {
     HWMPlanePinch p={0}; double d;
     int at=begins(&p,1,.40,.5,.50,.5,.0015,0,.006,0,30,&d);
-    assert(at>=0 && at<=14 && d>0 && !p.scroll);
+    assert(at>=0 && at<=16 && d>0 && !p.scroll);
 }
 
 /* The system's recogniser has called an undecided pair a pinch: it zooms
@@ -184,7 +186,6 @@ static void test_leading_finger(void)
     HWMPlanePinch p={0};
     assert(feed(&p,1,.40,.5,.50,.5,&d)==HWM_PINCH_NONE);
     for(int i=1;i<=3;i++) assert(feed(&p,1+i*.01,.40,.5,.50+i*.00625,.5,&d)==HWM_PINCH_NONE);
-    assert(p.pinch_since>=0 && !p.pinch_opposed); // reads as a pinch so far, unconfirmed
     for(int i=4;i<=30;i++) assert(feed(&p,1+i*.01,.40+(i-3)*.00625,.5,.50+i*.00625,.5,&d)==HWM_PINCH_NONE);
     assert(p.scroll && !p.engaged);
     // A slow one: 0.5 mm a frame, the lead over six frames (60 ms).
@@ -241,9 +242,9 @@ static void test_rest(void)
     assert(!p.scroll);
     // After another rest the separation at rest is the zoom's baseline.
     for(int i=1;i<=15;i++) assert(feed(&p,1.21+i*.01,.40,.53,.50,.53,&d)==HWM_PINCH_NONE);
-    int at=begins(&p,1.37,.40,.53,.53,.53,0,0,0,0,10,&d);
+    int at=begins(&p,1.37,.40,.53,.54,.53,0,0,0,0,10,&d);
     assert(at>=1 && at<=8);
-    assert(fabs(catch_up(&p,1.37+at*.01,.40,.53,.53,.53,d)-log(.13/.1))<1e-9);
+    assert(fabs(catch_up(&p,1.37+at*.01,.40,.53,.54,.53,d)-log(.14/.1))<1e-9);
     // A rest after a decision changes nothing: a scroll stays a scroll.
     HWMPlanePinch s={0};
     assert(feed(&s,1,.40,.5,.50,.5,&d)==HWM_PINCH_NONE);
@@ -253,16 +254,87 @@ static void test_rest(void)
     assert(feed(&s,1.21,.30,.55,.60,.55,&d)==HWM_PINCH_NONE && s.scroll && !s.engaged);
 }
 
-/* A pinch that stops, 2 mm in, before its confirmation is up still zooms:
- * the fingers did part. */
+/* A pinch that stops, 4.5 mm in, before its confirmation is up still zooms:
+ * the fingers did part. One that stops at 2 mm is a landing shift. */
 static void test_short_pinch(void)
 {
     HWMPlanePinch p={0}; double d;
     assert(feed(&p,1,.40,.5,.60,.5,&d)==HWM_PINCH_NONE);
-    assert(feed(&p,1.01,.394,.5,.606,.5,&d)==HWM_PINCH_NONE);
-    int at=begins(&p,1.02,.394,.5,.606,.5,0,0,0,0,10,&d);
+    assert(feed(&p,1.01,.386,.5,.614,.5,&d)==HWM_PINCH_NONE);
+    int at=begins(&p,1.02,.386,.5,.614,.5,0,0,0,0,10,&d);
     assert(at>=0 && at<=4);
-    assert(fabs(catch_up(&p,1.02+at*.01,.394,.5,.606,.5,d)-log(.212/.2))<1e-9);
+    assert(fabs(catch_up(&p,1.02+at*.01,.386,.5,.614,.5,d)-log(.228/.2))<1e-9);
+    HWMPlanePinch q={0};
+    assert(feed(&q,1,.40,.5,.60,.5,&d)==HWM_PINCH_NONE);
+    assert(feed(&q,1.01,.394,.5,.606,.5,&d)==HWM_PINCH_NONE);
+    assert(begins(&q,1.02,.394,.5,.606,.5,0,0,0,0,30,&d)<0 && !q.engaged);
+}
+
+/* Fingers side by side, 16 mm apart, curl 4.5 mm toward each other as they
+ * land for the next stroke of a scroll (measured live: 4.3 mm in 47 ms with
+ * no travel). They have nowhere to close to: never a zoom, however long
+ * they hold. The same movement between a thumb and finger 64 mm apart is a
+ * pinch. */
+static void test_adjacent_fingers_closing(void)
+{
+    HWMPlanePinch p={0}; double d;
+    assert(begins(&p,1,.45,.5,.55,.5,.0035,0,-.0035,0,4,&d)<0);
+    assert(begins(&p,1.05,.464,.5,.536,.5,0,0,0,0,8,&d)<0);
+    assert(!p.engaged && p.reading.held && p.reading.signed_spread<0);
+    // The system calling it a pinch is believed.
+    p.system_pinch=1.14;
+    assert(feed(&p,1.14,.464,.5,.536,.5,&d)==HWM_PINCH_BEGIN && d<0);
+    HWMPlanePinch wide={0};
+    assert(begins(&wide,1,.30,.5,.70,.5,.0035,0,-.0035,0,12,&d)>=0 && d<0);
+    // Reach is physical: 26 mm apart on a 130 mm sensor is still side by side.
+    HWMPlanePinch small={.sensor_mm=130};
+    assert(begins(&small,1,.40,.5,.60,.5,.004,0,-.004,0,12,&d)<0 && small.reading.held);
+    HWMPlanePinch large={.sensor_mm=160};
+    assert(begins(&large,1,.40,.5,.60,.5,.004,0,-.004,0,12,&d)>=0);
+}
+
+/* At 100% there is nothing to zoom in to: parting fingers never engage,
+ * whatever the contacts or the system say, so the scroll they may be is
+ * never taken from the application. Closing fingers still zoom out. */
+static void test_nothing_to_zoom_in_to(void)
+{
+    HWMPlanePinch p={.at_full=true}; double d;
+    assert(begins(&p,1,.40,.5,.60,.5,-.005,0,.005,0,20,&d)<0);
+    assert(!p.engaged && !p.scroll && p.reading.held);
+    p.system_pinch=1.2;
+    assert(feed(&p,1.21,.29,.5,.71,.5,&d)==HWM_PINCH_NONE && !p.engaged);
+    // Without lifting, the fingers come back and close past where they began.
+    int closed=-1;
+    for(int i=1;i<=60 && closed<0;i++) if(feed(&p,1.21+i*.01,.29+i*.005,.5,.71-i*.005,.5,&d)==HWM_PINCH_BEGIN) closed=i;
+    assert(closed>22 && d<0);
+    HWMPlanePinch q={.at_full=true};
+    assert(begins(&q,2,.30,.5,.70,.5,.005,0,-.005,0,12,&d)>=0 && d<0);
+}
+
+/* A pair landing within a second of scrolling is most likely its next
+ * stroke: fingers moving against each other by 4.5 mm, a pinch otherwise,
+ * do not zoom. A real pinch only has to go on to 8 mm. */
+static void test_scroll_context(void)
+{
+    HWMPlanePinch p={.scroll_seen=.6}; double d;
+    assert(begins(&p,1,.40,.5,.60,.5,-.007,0,.007,0,2,&d)<0);
+    assert(p.scroll_context && p.reading.context);
+    assert(begins(&p,1.03,.386,.5,.614,.5,0,0,0,0,10,&d)<0 && !p.engaged);
+    assert(begins(&p,1.14,.386,.5,.614,.5,-.006,0,.006,0,10,&d)>=0 && d>0);
+    // One finger doing the moving needs 11 mm and a share of 1.5.
+    HWMPlanePinch q={.scroll_seen=.6};
+    assert(begins(&q,1,.40,.5,.50,.5,0,0,.005,0,12,&d)<0);
+    assert(begins(&q,1.13,.40,.5,.56,.5,0,0,.005,0,12,&d)>=0 && q.reading.spread>=.07);
+    // The system's report still zooms, from 4 mm.
+    HWMPlanePinch s={.scroll_seen=.6};
+    assert(feed(&s,1,.40,.5,.60,.5,&d)==HWM_PINCH_NONE);
+    s.system_pinch=1.005;
+    assert(feed(&s,1.01,.395,.5,.605,.5,&d)==HWM_PINCH_NONE);
+    s.system_pinch=1.015;
+    assert(feed(&s,1.02,.386,.5,.614,.5,&d)==HWM_PINCH_BEGIN);
+    // Scrolling more than a second ago is no context.
+    HWMPlanePinch old={.scroll_seen=.6};
+    assert(feed(&old,2,.40,.5,.60,.5,&d)==HWM_PINCH_NONE && !old.scroll_context);
 }
 
 /* A third finger ends a zoom; a replaced finger measures afresh; a stale
@@ -302,10 +374,13 @@ static void test_aspect(void)
     assert(feed(&p,1,.5,.40,.5,.60,&d)==HWM_PINCH_NONE);
     // .2 of the height is .125 widths; a .03-of-height change is .019 widths.
     assert(feed(&p,1.01,.5,.385,.5,.615,&d)==HWM_PINCH_NONE);
-    assert(p.pinch_since==1.01 && p.pinch_opposed);
-    int at=begins(&p,1.02,.5,.385,.5,.615,0,0,0,0,10,&d);
+    assert(p.pinch_since<0);
+    // A .05-of-height change is .031 widths: 5 mm.
+    assert(feed(&p,1.02,.5,.375,.5,.625,&d)==HWM_PINCH_NONE);
+    assert(p.pinch_since==1.02 && p.pinch_opposed);
+    int at=begins(&p,1.03,.5,.375,.5,.625,0,0,0,0,10,&d);
     assert(at>=0 && at<=3);
-    assert(fabs(catch_up(&p,1.02+at*.01,.5,.385,.5,.615,d)-log(.23/.2))<1e-9);
+    assert(fabs(catch_up(&p,1.03+at*.01,.5,.375,.5,.625,d)-log(.25/.2))<1e-9);
 }
 
 /* A screenshot selection, text selection, or native drag can separate the
@@ -385,6 +460,9 @@ int main(void)
     test_landing_settle();
     test_rest();
     test_short_pinch();
+    test_adjacent_fingers_closing();
+    test_nothing_to_zoom_in_to();
+    test_scroll_context();
     test_interruptions();
     test_aspect();
     test_native_drag_owns_contacts();

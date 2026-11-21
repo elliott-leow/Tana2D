@@ -30,7 +30,9 @@ static bool horizontal_drag(CGEventRef event)
         else return true;
     }
     hwm_drag_point=point; ++hwm_prof_drag_events;
-    hwm_snap_free=hwm_snap_declined || (CGEventGetFlags(event)&kCGEventFlagMaskCommand)!=0;
+    /* Over another display the window is being carried to that display's
+     * plane: it neither docks nor tiles against this one's windows. */
+    hwm_snap_free=hwm_snap_declined || (CGEventGetFlags(event)&kCGEventFlagMaskCommand)!=0 || hwm_planes_drag_elsewhere(point);
     if(hwm_edge_window==window->id) {
         if(g_mouse_state.current_action==MOUSE_MODE_RESIZE) {
             double dx=(point.x-g_mouse_state.down_location.x)/hwm_plane_scale,dy=(point.y-g_mouse_state.down_location.y)/hwm_plane_scale;
@@ -61,6 +63,7 @@ static bool horizontal_drag(CGEventRef event)
     if(hwm_drag_window==window->id) {
         hwm_drag_move=hwm_drag_world_at(view,point); hwm_drag_move_pending=false;
         hwm_drag_submit_plane(view,window,hwm_drag_move); hwm_wake();
+        hwm_planes_drag_hop(window,point);
     }
     return true;
 }
@@ -80,7 +83,8 @@ static void hwm_drag_autoscroll(struct view *view,double now)
     }
     if(hwm_drag_native_finishing) { hwm_drag_native_finish_tick(view,w,now); return; }
     /* Pressing or releasing Command without moving still updates the magnet. */
-    bool free=hwm_snap_declined || (CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState)&kCGEventFlagMaskCommand)!=0;
+    bool free=hwm_snap_declined || (CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState)&kCGEventFlagMaskCommand)!=0 ||
+              hwm_planes_drag_elsewhere(hwm_drag_point);
     if(free!=hwm_snap_free) { hwm_snap_free=free; hwm_drag_move_pending=true; }
     /* A nonzero owner has a button-specific sampler record. Validate it before
      * every tick: this stops either button at its own up and lets an active
@@ -94,15 +98,37 @@ static void hwm_drag_autoscroll(struct view *view,double now)
         if(atomic_load(&hwm_drag_release_pending)) return;
         sampled=hwm_pointer_sample(&cursor);
     }
-    /* AppKit owns the native surface. Edge-pan would move the camera while
-     * that surface stays under AppKit's pointer, producing a camera-attached
-     * window and a stale transform. */
+    /* AppKit owns the native surface, and keeps it under the pointer whatever
+     * the camera does. A window that is really being moved (never a
+     * selection in its body) pans the camera at the screen's edge like any
+     * other drag: from then on it is presented from the pointer through the
+     * plane (hwm_drag_native_projected), where its place in the world takes
+     * the camera's travel into account, so it stays in hand while the plane
+     * moves under it and is committed where it is seen. */
     /* A pointer event that sampled the surface moments ago leaves nothing for
      * the frame to learn; with the pointer still, the frame keeps sampling
      * for AppKit's own late moves. */
     if(hwm_drag_native) {
-        if(hwm_now()-hwm_drag_native_sampled_at>.006) hwm_drag_native_sync(view,w);
-        if(hwm_drag_native_moved) hwm_drag_preview_update(view,w);
+        bool panned=false;
+        if(hwm_drag_native_moved && sampled && hwm_drag_pointer_generation) {
+            CGRect bounds=hwm_bounds(view);
+            HWMPlanePoint velocity=hwm_plane_edge_pan_on(&hwm_drag_edge_pan,
+                (HWMPlaneRect){bounds.origin.x,bounds.origin.y,bounds.size.width,bounds.size.height},hwm_planes_live_display(),
+                (HWMPlanePoint){cursor.x,cursor.y},now,hwm_plane_scale);
+            if(velocity.x || velocity.y) {
+                hwm_drag_edge_panned_at=now;
+                hwm_drag_native_projected=true;
+                hwm_drag_camera_owned=true;
+                hwm_plane_set_camera(view,view->strip_offset+velocity.x*dt,hwm_plane_y+velocity.y*dt,false);
+                hwm_drag_camera_owned=false;
+                panned=true;
+            }
+        }
+        if(panned || hwm_now()-hwm_drag_native_sampled_at>.006) hwm_drag_native_sync(view,w);
+        /* Projected, the sync already scored the raw pointer position;
+         * scoring again from the magnet-shifted origin alternated the two
+         * each frame, which read as a fast pointer and kept tiling off. */
+        if(hwm_drag_native_moved && !hwm_drag_native_projected) hwm_drag_preview_update(view,w);
         return;
     }
     // The tap publishes every drag before coalescing. Never poll the cursor
@@ -115,10 +141,11 @@ static void hwm_drag_autoscroll(struct view *view,double now)
         }
     }
     CGRect bounds=hwm_bounds(view);
-    HWMPlanePoint velocity=hwm_plane_edge_pan(&hwm_drag_edge_pan,
-        (HWMPlaneRect){bounds.origin.x,bounds.origin.y,bounds.size.width,bounds.size.height},
+    HWMPlanePoint velocity=hwm_plane_edge_pan_on(&hwm_drag_edge_pan,
+        (HWMPlaneRect){bounds.origin.x,bounds.origin.y,bounds.size.width,bounds.size.height},hwm_planes_live_display(),
         (HWMPlanePoint){hwm_drag_point.x,hwm_drag_point.y},now,hwm_plane_scale);
     if(velocity.x || velocity.y) {
+        hwm_drag_edge_panned_at=now;
         hwm_drag_camera_owned=true;
         hwm_plane_set_camera(view,view->strip_offset+velocity.x*dt,hwm_plane_y+velocity.y*dt,false);
         hwm_drag_camera_owned=false;

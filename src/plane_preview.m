@@ -6,6 +6,8 @@
  * neighbour. Until it lands, the surface on screen is stretched to the new
  * proposal, as it already is while the proposal springs into place. */
 #include <stdatomic.h>
+#include "plane_tile_geometry.h"
+#define HWM_PREVIEW_LABEL 48
 #ifndef HWM_PREVIEW_SCHEDULE
 #define HWM_PREVIEW_SCHEDULE(work) dispatch_async_f(hwm_preview_queue(),NULL,work)
 static dispatch_queue_t hwm_preview_queue(void)
@@ -21,7 +23,9 @@ static dispatch_queue_t hwm_preview_queue(void)
  * application's content. */
 typedef struct {
     bool snap,tile,split;
-    CGRect moving,peer;
+    CGRect slots[HWM_PLANE_SPLIT_MAX];  // Split columns, relative to the surface's top-left.
+    size_t slot_count,moving_slot;
+    char labels[HWM_PLANE_SPLIT_MAX][HWM_PREVIEW_LABEL];
     HWMPlaneSnapSeam seams[HWM_PLANE_SNAP_SEAMS];
     size_t seam_count;
     double gutter,color[4];
@@ -45,7 +49,9 @@ static HWMPreviewSurface *hwm_preview_surface(void) { return &hwm_preview_surfac
 #define hwm_preview_id (hwm_preview_surface()->id)
 static bool hwm_preview_ordered;
 static bool hwm_preview_snap_mode,hwm_preview_tile_mode,hwm_preview_split_mode;
-static CGRect hwm_preview_tile_moving,hwm_preview_tile_peer;
+static CGRect hwm_preview_split_slots[HWM_PLANE_SPLIT_MAX];
+static size_t hwm_preview_split_count,hwm_preview_split_moving;
+static char hwm_preview_split_labels[HWM_PLANE_SPLIT_MAX][HWM_PREVIEW_LABEL];
 static HWMPlaneSnapSeam hwm_preview_seams[HWM_PLANE_SNAP_SEAMS];
 static size_t hwm_preview_seam_count;
 static double hwm_preview_gutter;
@@ -146,21 +152,66 @@ static void hwm_preview_draw_tile(CGContextRef context,CGSize size)
 {
     hwm_preview_draw_tile_label(context,size,@"Release to tile beside");
 }
-static void hwm_preview_draw_split(CGContextRef context,CGSize size,CGRect moving,CGRect peer)
+/* One column of a split proposal. The held window's column is the strong
+ * one, named after its application with what releasing does; the others are
+ * quieter dashed outlines named after the application that will be there. */
+static void hwm_preview_draw_slot(CGContextRef context,CGSize size,bool moving,const char *label)
 {
-    CGRect frames[]={moving,peer};
-    for(int i=0;i<2;i++) {
-        CGRect r=frames[i];
+    CGRect local=CGRectMake(0,0,size.width,size.height);
+    CGFloat line=moving?3:1.5,radius=fmin(12,fmin(size.width,size.height)*.12);
+    CGPathRef path=CGPathCreateWithRoundedRect(CGRectInset(local,line*.5+1,line*.5+1),radius,radius,NULL);
+    CGContextSaveGState(context);
+    if(moving) { CGContextSetRGBFillColor(context,.16,.48,1,.30); CGContextSetRGBStrokeColor(context,.36,.64,1,1); }
+    else {
+        CGContextSetRGBFillColor(context,.16,.48,1,.12); CGContextSetRGBStrokeColor(context,.36,.64,1,.7);
+        CGFloat dash[]={7,5}; CGContextSetLineDash(context,0,dash,2);
+    }
+    CGContextSetLineWidth(context,line);
+    CGContextAddPath(context,path); CGContextDrawPath(context,kCGPathFillStroke);
+    CGContextRestoreGState(context);
+    CGPathRelease(path);
+    NSString *name=label && *label ? [NSString stringWithUTF8String:label] : nil;
+    if(!name.length) return;
+    [NSGraphicsContext saveGraphicsState];
+    [NSGraphicsContext setCurrentContext:[NSGraphicsContext graphicsContextWithCGContext:context flipped:NO]];
+    NSDictionary *title=@{NSFontAttributeName:[NSFont systemFontOfSize:moving?14:12 weight:moving?NSFontWeightSemibold:NSFontWeightMedium],
+                          NSForegroundColorAttributeName:[NSColor colorWithWhite:1 alpha:moving?1:.9]};
+    NSDictionary *note=@{NSFontAttributeName:[NSFont systemFontOfSize:11 weight:NSFontWeightRegular],
+                         NSForegroundColorAttributeName:[NSColor colorWithWhite:1 alpha:.78]};
+    NSString *hint=moving?@"Release to tile":nil;
+    NSSize a=[name sizeWithAttributes:title],b=hint?[hint sizeWithAttributes:note]:NSZeroSize;
+    CGFloat width=ceil(fmax(a.width,b.width))+24,height=ceil(a.height+(hint?b.height+1:0))+12;
+    if(width>size.width-12 || height>size.height-12) {
+        hint=nil; width=ceil(a.width)+24; height=ceil(a.height)+12; // Too small for the hint: the name alone.
+    }
+    if(width<=size.width-12 && height<=size.height-12) {
+        NSRect pill=NSMakeRect(round((size.width-width)*.5),round((size.height-height)*.5),width,height);
+        [[NSColor colorWithWhite:.08 alpha:moving?.92:.62] setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:pill xRadius:9 yRadius:9] fill];
+        CGFloat y=NSMaxY(pill)-6-a.height;
+        [name drawAtPoint:NSMakePoint(round(NSMidX(pill)-a.width*.5),y) withAttributes:title];
+        if(hint) [hint drawAtPoint:NSMakePoint(round(NSMidX(pill)-b.width*.5),y-1-b.height) withAttributes:note];
+    }
+    [NSGraphicsContext restoreGraphicsState];
+}
+static void hwm_preview_draw_split(CGContextRef context,CGSize size,const CGRect *slots,size_t count,size_t moving,
+                                   const char (*labels)[HWM_PREVIEW_LABEL])
+{
+    for(size_t i=0;i<count;i++) {
+        CGRect r=slots[i];
         CGContextSaveGState(context);
         CGContextTranslateCTM(context,r.origin.x,size.height-CGRectGetMaxY(r));
-        hwm_preview_draw_tile_label(context,r.size,i==0?@"Release to share screen":nil);
+        hwm_preview_draw_slot(context,r.size,i==moving,labels?labels[i]:NULL);
         CGContextRestoreGState(context);
     }
 }
 static HWMPreviewContent hwm_preview_wanted(void)
 {
-    HWMPreviewContent c={.snap=hwm_preview_snap_mode,.tile=hwm_preview_tile_mode,.split=hwm_preview_split_mode,
-        .moving=hwm_preview_tile_moving,.peer=hwm_preview_tile_peer};
+    HWMPreviewContent c={.snap=hwm_preview_snap_mode,.tile=hwm_preview_tile_mode,.split=hwm_preview_split_mode};
+    if(c.split) {
+        c.slot_count=hwm_preview_split_count; c.moving_slot=hwm_preview_split_moving;
+        memcpy(c.slots,hwm_preview_split_slots,sizeof(c.slots)); memcpy(c.labels,hwm_preview_split_labels,sizeof(c.labels));
+    }
     if(c.snap) {
         c.seam_count=hwm_preview_seam_count; c.gutter=hwm_preview_gutter;
         memcpy(c.seams,hwm_preview_seams,sizeof(c.seams)); memcpy(c.color,hwm_border_active,sizeof(c.color));
@@ -170,7 +221,12 @@ static HWMPreviewContent hwm_preview_wanted(void)
 static bool hwm_preview_same(const HWMPreviewContent *a,const HWMPreviewContent *b)
 {
     if(a->snap!=b->snap || a->tile!=b->tile || a->split!=b->split) return false;
-    if(a->split) return CGRectEqualToRect(a->moving,b->moving) && CGRectEqualToRect(a->peer,b->peer);
+    if(a->split) {
+        if(a->slot_count!=b->slot_count || a->moving_slot!=b->moving_slot) return false;
+        for(size_t i=0;i<a->slot_count;i++)
+            if(!CGRectEqualToRect(a->slots[i],b->slots[i]) || strcmp(a->labels[i],b->labels[i])) return false;
+        return true;
+    }
     if(!a->snap) return true;
     if(a->gutter!=b->gutter || a->seam_count!=b->seam_count || memcmp(a->color,b->color,sizeof(a->color))) return false;
     for(size_t i=0;i<a->seam_count;i++)
@@ -225,7 +281,7 @@ static bool hwm_preview_paint(const HWMPreviewPaint *job)
     CGContextClearRect(context,CGRectMake(0,0,room.width,room.height));
     CGContextTranslateCTM(context,0,room.height-canvas.height);
     if(job->content.snap) hwm_preview_stroke_seams(context,canvas,job->content.seams,job->content.seam_count,job->content.gutter,job->content.color);
-    else if(job->content.split) hwm_preview_draw_split(context,canvas,job->content.moving,job->content.peer);
+    else if(job->content.split) hwm_preview_draw_split(context,canvas,job->content.slots,job->content.slot_count,job->content.moving_slot,job->content.labels);
     else if(job->content.tile) hwm_preview_draw_tile(context,canvas);
     else hwm_preview_draw(context,canvas);
     CGContextRestoreGState(context);
@@ -368,13 +424,25 @@ static void hwm_preview_tile_show(CGRect target)
     hwm_preview_tile_mode=true;
 }
 
-/* One click-through surface shows both final slots. Its content is relative
- * to the shared viewport, so translating a proposal does not repaint it. */
-static void hwm_preview_split_show(CGRect moving,CGRect peer)
+/* One click-through surface shows every final column. Its content is
+ * relative to the block, so translating a proposal does not repaint it. */
+static void hwm_preview_split_show(const CGRect *slots,size_t count,size_t moving,const char (*labels)[HWM_PREVIEW_LABEL])
 {
-    CGRect whole=CGRectUnion(moving,peer);
-    hwm_preview_show(whole,CGRectInset(whole,4,4),true);
+    if(!slots || !count) return;
+    if(count>HWM_PLANE_SPLIT_MAX) count=HWM_PLANE_SPLIT_MAX;
+    CGRect whole=slots[0];
+    for(size_t i=1;i<count;i++) whole=CGRectUnion(whole,slots[i]);
+    /* A block that only moved (the camera edge-panning, say) follows at
+     * once: animating restarted every frame and the preview trailed. */
+    bool moved_only=hwm_preview_visible && !hwm_preview_hiding && hwm_preview_split_mode &&
+        CGSizeEqualToSize(whole.size,hwm_preview_target.size);
+    hwm_preview_show(whole,CGRectInset(whole,4,4),!moved_only);
     hwm_preview_tile_mode=hwm_preview_split_mode=true;
-    hwm_preview_tile_moving=CGRectOffset(moving,-whole.origin.x,-whole.origin.y);
-    hwm_preview_tile_peer=CGRectOffset(peer,-whole.origin.x,-whole.origin.y);
+    hwm_preview_split_count=count; hwm_preview_split_moving=moving<count ? moving : 0;
+    memset(hwm_preview_split_slots,0,sizeof(hwm_preview_split_slots));
+    memset(hwm_preview_split_labels,0,sizeof(hwm_preview_split_labels));
+    for(size_t i=0;i<count;i++) {
+        hwm_preview_split_slots[i]=CGRectOffset(slots[i],-whole.origin.x,-whole.origin.y);
+        if(labels) snprintf(hwm_preview_split_labels[i],HWM_PREVIEW_LABEL,"%s",labels[i]);
+    }
 }

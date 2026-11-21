@@ -19,6 +19,11 @@ static void horizontal_command(FILE *rsp, char *message);
 static double horizontal_ease(double t);
 static void horizontal_begin(void);
 static void horizontal_window_added(struct window *window);
+/* The plane puts a window back after native fullscreen without waiting for
+ * the display's animation (see WINDOW_RESIZED). */
+static bool horizontal_fullscreen_exit_owned(void);
+/* WINDOW_ADMIT decided a new window floats (a dialog or child that settled late). */
+static void horizontal_window_settled_float(struct window *window);
 static bool horizontal_window_changed(struct window *window, struct view *view, bool resized);
 static bool horizontal_window_moved(struct window *window);
 /* Used by the compact plane controls; it only queues a normal manager action. */
@@ -78,6 +83,8 @@ static bool hwm_frame_covers_display(CGRect frame);
 static bool hwm_fullscreen_frame_adoptable(struct window *w, CGRect native);
 static bool hwm_fullscreen_began(struct window *w, struct view *view);
 static void horizontal_fullscreen_exited(struct window *w);
+/* WINDOW_RESIZED: the window has left native fullscreen (plane_fullscreen.m). */
+static void horizontal_fullscreen_returning(struct window *w);
 /* Set while a pointer event of that kind is queued; coalesce each mouse
  * button independently so an in-flight right drag never drops a left drag. */
 static _Atomic bool horizontal_moved_queued, horizontal_dragged_queued[2];

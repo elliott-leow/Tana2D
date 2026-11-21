@@ -93,6 +93,115 @@ static inline bool hwm_plane_gesture_sample(HWMPlaneGesture *g,uintptr_t device,
     for(int i=0;i<3;i++) g->contacts[i]=contacts[i];
     return true;
 }
+/* Three fingers zoom the plane as well as pan it, wherever the pointer is.
+ * A pan moves the fingers together; a pinch changes how far apart they are.
+ * The gesture is one or the other, decided once: `spread` is the change in
+ * the mean distance between the fingers since they landed, `travel` how far
+ * their centre has moved.
+ *
+ * It becomes a zoom when the spread reaches HWM_TRI_ZOOM (3.5 mm) and is at
+ * least HWM_TRI_SHARE of the travel, at least two fingers have moved (one
+ * finger setting off ahead of the others is the start of a pan), and that
+ * has held for HWM_TRI_CONFIRM. A thumb that rests while two fingers close
+ * on it has a share of 1; a pan whose fingers splay, well under a half.
+ * It is a pan for good once the travel reaches HWM_TRI_PAN without reading
+ * as a zoom, so a long swipe never turns into one. With the plane at 100%
+ * parting fingers have nothing to zoom and stay a pan.
+ *
+ * The pan runs meanwhile, as it always has; when the gesture turns out to
+ * be a zoom the caller stops it. The zoom accrued before the decision is
+ * paid out over HWM_TRI_CATCH_UP, as for two fingers. Units are sensor
+ * widths, y scaled by the aspect. */
+#define HWM_TRI_ZOOM .022
+#define HWM_TRI_SHARE .8
+#define HWM_TRI_MOVED .008
+#define HWM_TRI_CONFIRM .05
+#define HWM_TRI_PAN .035
+#define HWM_TRI_CATCH_UP .06
+enum { HWM_TRI_UNDECIDED, HWM_TRI_PANNING, HWM_TRI_ZOOMING };
+enum { HWM_TRI_NONE, HWM_TRI_BEGIN, HWM_TRI_CHANGE, HWM_TRI_HOLD, HWM_TRI_END };
+typedef struct {
+    bool tracking; int mode;
+    uintptr_t device;
+    HWMPlaneContact origin[3];
+    double time,origin_size,origin_x,origin_y,size,since,backlog,backlog_rate;
+} HWMPlaneTriPinch;
+static inline double hwm_plane_tri_size(const HWMPlaneContact *c,double aspect)
+{
+    double total=0;
+    for(int i=0;i<3;i++) for(int j=i+1;j<3;j++) total+=hypot(c[i].x-c[j].x,(c[i].y-c[j].y)*aspect);
+    return total/3;
+}
+/* Feed one contact frame. BEGIN and CHANGE carry the zoom in *delta, as the
+ * natural log of the size ratio; HOLD is a zoom in hand that did not move
+ * (or a finger lifting early); END means the fingers lifted, or a fourth
+ * landed, after a zoom. */
+static inline int hwm_plane_tri_pinch_sample(HWMPlaneTriPinch *t,uintptr_t device,const HWMPlaneContact *contacts,int count,
+                                             double time,double aspect,bool at_full,double *delta)
+{
+    if(delta) *delta=0;
+    if(!t || !isfinite(time)) return HWM_TRI_NONE;
+    if(!(aspect>0) || !isfinite(aspect)) aspect=.625;
+    bool zooming=t->tracking && t->mode==HWM_TRI_ZOOMING;
+    if(count!=3 || (t->tracking && device!=t->device)) {
+        if(zooming && count>0 && count<3 && device==t->device && time>=t->time && time-t->time<.2) return HWM_TRI_HOLD;
+        // A partial lift keeps a pan's decision too, so two fingers returning to three cannot zoom.
+        if(t->tracking && count>0 && count<3 && device==t->device && time>=t->time && time-t->time<.2) return HWM_TRI_NONE;
+        *t=(HWMPlaneTriPinch){0};
+        return zooming ? HWM_TRI_END : HWM_TRI_NONE;
+    }
+    for(int i=0;i<3;i++) if(!isfinite(contacts[i].x) || !isfinite(contacts[i].y)) return zooming ? HWM_TRI_HOLD : HWM_TRI_NONE;
+    double size=hwm_plane_tri_size(contacts,aspect);
+    double cx=(contacts[0].x+contacts[1].x+contacts[2].x)/3,cy=(contacts[0].y+contacts[1].y+contacts[2].y)/3;
+    bool continuous=t->tracking && time>=t->time && time-t->time<.2;
+    int moved=0;
+    if(continuous) for(int i=0;i<3;i++) {
+        int found=-1;
+        for(int j=0;j<3;j++) if(contacts[i].id==t->origin[j].id) found=j;
+        if(found<0) { continuous=false; break; }
+        if(hypot(contacts[i].x-t->origin[found].x,(contacts[i].y-t->origin[found].y)*aspect)>=HWM_TRI_MOVED) ++moved;
+    }
+    if(!continuous) {
+        *t=(HWMPlaneTriPinch){.tracking=true,.device=device,.time=time,.origin_size=size,.origin_x=cx,.origin_y=cy,.size=size,.since=-1};
+        for(int i=0;i<3;i++) t->origin[i]=contacts[i];
+        return zooming ? HWM_TRI_END : HWM_TRI_NONE;
+    }
+    double elapsed=time-t->time; t->time=time;
+    if(t->mode==HWM_TRI_PANNING) return HWM_TRI_NONE;
+    if(t->mode==HWM_TRI_ZOOMING) {
+        double d=size>.005 && t->size>.005 ? log(size/t->size) : 0;
+        if(!isfinite(d)) d=0;
+        t->size=size;
+        if(t->backlog!=0) {
+            double give=t->backlog_rate*fmax(0,elapsed);
+            if(fabs(give)>=fabs(t->backlog)) give=t->backlog;
+            t->backlog-=give; d+=give;
+        }
+        if(d==0) return HWM_TRI_HOLD;
+        if(delta) *delta=d;
+        return HWM_TRI_CHANGE;
+    }
+    double signed_spread=size-t->origin_size,spread=fabs(signed_spread);
+    double travel=hypot(cx-t->origin_x,(cy-t->origin_y)*aspect);
+    bool zoom=spread>=HWM_TRI_ZOOM && spread>=HWM_TRI_SHARE*travel && moved>=2 &&
+              !(at_full && signed_spread>0) && size>.005 && t->origin_size>.005;
+    if(!zoom) {
+        t->since=-1;
+        if(travel>=HWM_TRI_PAN) t->mode=HWM_TRI_PANNING;
+        return HWM_TRI_NONE;
+    }
+    if(t->since<0) t->since=time;
+    if(time-t->since<HWM_TRI_CONFIRM) return HWM_TRI_NONE;
+    double d=log(size/t->origin_size);
+    if(!isfinite(d)) return HWM_TRI_NONE;
+    t->mode=HWM_TRI_ZOOMING; t->size=size;
+    t->backlog=d; t->backlog_rate=d/HWM_TRI_CATCH_UP;
+    double give=t->backlog_rate*fmax(0,elapsed);
+    if(fabs(give)>=fabs(t->backlog)) give=t->backlog;
+    t->backlog-=give;
+    if(delta) *delta=give;
+    return HWM_TRI_BEGIN;
+}
 /* Camera velocity at release, from the last few pan samples. A pause before
  * lifting, or too short a history, reads as zero: only a moving release
  * carries on. Units are plane points per second. */

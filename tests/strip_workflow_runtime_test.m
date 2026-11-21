@@ -33,7 +33,8 @@ static struct window_node nodes[4];
 static struct view view;
 static int g_connection, layout_calls;
 static double hwm_plane_y_target,hwm_plane_scale=1; static bool hwm_plane_fit_active;
-static void hwm_plane_set_camera(struct view *v,double x,double y,bool animate) { (void)animate; v->strip_target_offset=x; hwm_plane_y_target=y; }
+// The real transition animates; where it ends is what undo is asked for.
+static void hwm_plane_transition_to(struct view *v,double x,double y,double scale,bool animate) { (void)animate; v->strip_target_offset=x; hwm_plane_y_target=y; hwm_plane_scale=scale; }
 
 #define table_for(declaration, table, body) for (int slot = 0; slot < 4; ++slot) { declaration = &windows[slot]; body; }
 static struct view *hwm_view(void) { return &view; }

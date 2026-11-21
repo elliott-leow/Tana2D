@@ -115,16 +115,19 @@ static void hwm_fullscreen_probe_drain(void)
     hwm_wake();
 }
 
-/* The window is back on the plane's Space as an ordinary window: its tile
- * returns to the world rect it left, at the size AppKit restored, and comes
- * into view if it has focus. Called once the engine has tiled it again. */
+/* The window is back on its plane's Space as an ordinary window: its tile
+ * returns to the world rect it left, at the size AppKit restored, and, if it
+ * has focus, the camera shows it at 100% (its plane becoming live first), so
+ * leaving fullscreen always lands on the window that was in it. Called once
+ * it has been tiled on a plane again. */
 static void horizontal_fullscreen_exited(struct window *w)
 {
     if(!w || !w->strip_fullscreen_away) return;
-    w->strip_fullscreen_away=false;
-    if(!hwm_ready) return;
+    if(!hwm_ready) { w->strip_fullscreen_away=false; return; }
     struct view *view=window_manager_find_managed_window(&g_window_manager,w);
+    // Not on a plane yet: kept away, so the sweep can still bring it back.
     if(!view || view->layout!=VIEW_STRIP) return;
+    w->strip_fullscreen_away=false;
     CGRect world=w->strip_fullscreen_world;
     if(isfinite(world.origin.x) && isfinite(world.origin.y)) { w->strip_world_x=world.origin.x; w->strip_world_y=world.origin.y; }
     if(world.size.width>=100 && world.size.height>=100) { w->strip_width=world.size.width; w->strip_height=world.size.height; }
@@ -133,63 +136,120 @@ static void horizontal_fullscreen_exited(struct window *w)
     w->strip_native_resize_pending=true; w->strip_native_resize_until=hwm_now()+.3;
     w->strip_transform_dirty=true;
     hwm_layout(view,true);
-    if(w->id==g_window_manager.focused_window_id) horizontal_focused(w,view);
+    bool focused=w->id==g_window_manager.focused_window_id ||
+                 (w->application && w->application->pid==g_process_manager.front_pid);
+    if(focused) {
+        int plane=hwm_display_planes_for_space(&hwm_planes,view->sid);
+        if(!hwm_view_live(view) && plane>=0 && hwm_planes_switchable(true)) hwm_planes_activate(plane);
+        if(hwm_view_live(view) && !hwm_plane_pointer_owned() && !g_mouse_state.window) {
+            CGRect bounds=hwm_bounds(view);
+            HWMPlaneRect r=hwm_plane_frame_rect(view,w); // A split group fills the screen together.
+            hwm_preserve_focus_window=w->id; hwm_preserve_focus_until=hwm_now()+1;
+            hwm_plane_transition_to(view,r.x+(r.width-bounds.size.width)*.5,r.y-fmax(0,(bounds.size.height-r.height)*.5),1,true);
+        }
+    }
     debug("tana2d: %d left native fullscreen\n",w->id);
     hwm_wake();
 }
 
-/* A window whose leaving was not seen by its resize notification (the
- * attribute can still read fullscreen when the frame changes back). */
-static void hwm_fullscreen_return(struct window *w)
+/* A window back from native fullscreen goes back on its plane once it is on
+ * an ordinary desktop again. During the exit animation it can still be on
+ * the fullscreen Space, and its Accessibility attribute can still read
+ * fullscreen: tiled then, it was given to that Space, which has no plane,
+ * and was lost from the plane for good. Until it lands it is left alone; the
+ * resize that ends the animation, the Space change and the housekeeping
+ * sweep each ask again. It returns to the plane it left, on whatever
+ * desktop macOS put it on. True once it is back. */
+static bool hwm_fullscreen_return(struct window *w)
 {
-    if(!w->strip_fullscreen_away || !window_check_flag(w,WINDOW_FULLSCREEN) || !hwm_space) return;
-    if(window_space(w->id)!=hwm_space || window_is_fullscreen(w)) return;
+    if(!w || !w->strip_fullscreen_away || !hwm_space) return false;
+    struct view *view=window_manager_find_managed_window(&g_window_manager,w);
+    if(view && view->layout==VIEW_STRIP) { horizontal_fullscreen_exited(w); return true; }
+    uint64_t sid=window_space(w->id);
+    if(!sid || !space_is_user(sid) || window_is_fullscreen(w)) return false;
     window_clear_flag(w,WINDOW_FULLSCREEN);
-    if(window_manager_should_manage_window(w) && !window_manager_find_managed_window(&g_window_manager,w)) {
-        struct view *view=space_manager_tile_window_on_space(&g_space_manager,w,hwm_space);
-        window_manager_add_managed_window(&g_window_manager,w,view);
-    }
+    // Minimized, hidden or floated meanwhile: no tile to return.
+    if(!window_manager_should_manage_window(w)) { w->strip_fullscreen_away=false; return false; }
+    int left=hwm_display_planes_for_display(&hwm_planes,w->strip_plane_display);
+    uint64_t home=left>=0 ? hwm_planes.plane[left].space : hwm_planes_destination(w,sid);
+    if(!home || !space_is_user(home)) home=hwm_space;
+    if(sid!=home) scripting_addition_move_window_to_space(home,w->id);
+    view=space_manager_tile_window_on_space(&g_space_manager,w,home);
+    window_manager_add_managed_window(&g_window_manager,w,view);
+    if(!window_manager_find_managed_window(&g_window_manager,w)) return false;
     horizontal_fullscreen_exited(w);
+    return true;
 }
 
-/* Tiles already in fullscreen on the Space now in front, and windows back
- * from it. Space changes are rare; each asks WindowServer per window. */
-static void hwm_fullscreen_scan(bool hidden)
+/* WINDOW_RESIZED saw the fullscreen attribute go false. The engine tiled
+ * the window on the Space it was on at that moment, often still the
+ * fullscreen one; the plane takes over instead. */
+static void horizontal_fullscreen_returning(struct window *w)
 {
-    struct view *view=hwm_view();
+    if(!w || window_manager_find_managed_window(&g_window_manager,w)) { horizontal_fullscreen_exited(w); return; }
+    if(!w->strip_fullscreen_away) {
+        if(!window_manager_should_manage_window(w)) return;
+        w->strip_fullscreen_away=true;
+        if(w->strip_initialized) {
+            // Fullscreen since before Tana2D started, with a place in the saved layout.
+            w->strip_fullscreen_world=CGRectMake(w->strip_world_x,w->strip_world_y,w->strip_width,w->strip_height);
+        } else {
+            /* Never a tile: it has no place to go back to, so it is placed
+             * as a new window is, in view on the live plane. */
+            w->strip_fullscreen_world=CGRectNull;
+            w->strip_placed=false;
+            if(!(w->strip_added>0)) w->strip_added=hwm_now();
+        }
+    }
+    if(!hwm_fullscreen_return(w)) hwm_wake();
+}
+
+/* Tiles already in fullscreen on a Space now in front of their plane, and
+ * windows back from it. Space changes are rare; each asks WindowServer per
+ * window. */
+static void hwm_fullscreen_scan(void)
+{
+    uint64_t covered[HWM_DISPLAY_PLANES+1]; int covered_count=0;
+    for(int i=0;i<hwm_planes.count;i++) if(!space_is_visible(hwm_planes.plane[i].space)) covered[covered_count++]=hwm_planes.plane[i].space;
+    if(!hwm_planes.count && hwm_space && !space_is_visible(hwm_space)) covered[covered_count++]=hwm_space;
     enum { HWM_FULLSCREEN_SCAN_MAX=256 };
     uint32_t ids[HWM_FULLSCREEN_SCAN_MAX]; int count=0;
     table_for(struct window *w,g_window_manager.window, {
-        if(count<HWM_FULLSCREEN_SCAN_MAX && (w->strip_fullscreen_away || (hidden && view && window_manager_find_managed_window(&g_window_manager,w)==view)))
-            ids[count++]=w->id;
+        struct view *home=covered_count && !w->strip_fullscreen_away ? window_manager_find_managed_window(&g_window_manager,w) : NULL;
+        bool candidate=w->strip_fullscreen_away;
+        for(int i=0;home && i<covered_count && !candidate;i++) candidate=home->sid==covered[i];
+        if(count<HWM_FULLSCREEN_SCAN_MAX && candidate) ids[count++]=w->id;
     })
     for(int i=0;i<count;i++) {
         struct window *w=window_manager_find_window(&g_window_manager,ids[i]);
         if(!w) continue;
+        struct view *home=window_manager_find_managed_window(&g_window_manager,w);
         if(w->strip_fullscreen_away) hwm_fullscreen_return(w);
-        else if(view && hwm_window_left_strip(w) && window_is_fullscreen(w)) hwm_fullscreen_leave(w,view);
+        else if(home && home->layout==VIEW_STRIP && hwm_window_left_strip(w) && window_is_fullscreen(w)) hwm_fullscreen_leave(w,home);
     }
 }
 
-/* SPACE_CHANGED, on the event loop. */
+/* SPACE_CHANGED, on the event loop; also when the pointer crosses onto or
+ * off a display showing native fullscreen (plane_displays.m). */
 static void hwm_fullscreen_space_changed(void)
 {
-    bool hidden=hwm_space && !space_is_visible(hwm_space);
+    bool hidden=hwm_planes_hidden_now();
     bool was=atomic_exchange(&hwm_plane_hidden,hidden);
     if(hidden && !was) {
         // Nothing the plane was doing with the pointer outlives this.
         hwm_workspace_cancel();
         hwm_plane_abort_interaction(NULL,HWM_PLANE_INTERRUPT_FULLSCREEN);
+        hwm_hover_reset();
         hwm_menu_status();
     }
-    hwm_fullscreen_scan(hidden);
+    hwm_fullscreen_scan();
 }
 
 /* The housekeeping sweep, twice a second at rest. */
 static void hwm_fullscreen_sweep(void)
 {
     if(hwm_space) {
-        bool hidden=!space_is_visible(hwm_space);
+        bool hidden=hwm_planes_hidden_now();
         if(atomic_load(&hwm_plane_hidden)!=hidden) { hwm_fullscreen_space_changed(); return; }
     }
     uint32_t away[8]; int count=0;

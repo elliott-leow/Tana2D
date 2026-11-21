@@ -61,8 +61,12 @@ static bool hwm_config_reload(bool announce)
 
     hwm_auto_center_radius=[snapshot numberAt:@"autoCenterDistance" fallback:200 minimum:20 maximum:400];
     hwm_zoom_click_threshold=[snapshot numberAt:@"zoomClickThreshold" fallback:.5 minimum:0 maximum:1];
+    hwm_label_zoom=[snapshot numberAt:@"windowLabels" fallback:.6 minimum:0 maximum:1];
     hwm_swipe_gain=[snapshot numberAt:@"swipeGain" fallback:1.15 minimum:.4 maximum:3];
     hwm_pinch_gain=[snapshot numberAt:@"pinchGain" fallback:1.35 minimum:.4 maximum:3];
+    id pinchApps=[snapshot valueAt:@"pinchApps"];
+    if(pinchApps && ![pinchApps isKindOfClass:[NSArray class]]) { [problems addObject:@"settings.pinchApps must be a list of bundle identifiers"]; pinchApps=nil; }
+    hwm_pinch_apps_set(pinchApps ?: hwm_pinch_default_apps());
     NSString *placement=[[snapshot stringAt:@"newWindowPlacement" fallback:@"center-gap"] lowercaseString];
     hwm_new_placement=[placement isEqual:@"end"] ? 2 : [placement isEqual:@"beside-focused"] ? 1 : 0;
     if(![@[@"center-gap",@"beside-focused",@"end"] containsObject:placement]) [problems addObject:@"settings.newWindowPlacement must be center-gap, beside-focused or end"];
@@ -130,6 +134,14 @@ static bool hwm_config_reload(bool announce)
     dispatch_async(dispatch_get_main_queue(),^{ hwm_menu_refresh_bindings(); });
     return true;
 }
+/* Tana2D saved the file itself, and the snapshot already holds what it wrote.
+ * Unless the file had an edit not yet loaded when the save began, there is
+ * nothing to reload: the poll's reload would only replace the HUD that
+ * confirms the change with "Config reloaded". */
+static void hwm_config_saved(double before)
+{
+    if(before==hwm_config_mtime) hwm_config_mtime=hwm_config_file_mtime();
+}
 /* Saving the file is enough: no reload command is needed. */
 static void hwm_config_poll(void)
 {
@@ -196,7 +208,12 @@ static bool hwm_title_is_pip(NSString *title)
 static NSDictionary *hwm_rule_for(struct window *w,TanaConfigSnapshot *snapshot)
 {
     NSString *title=nil;
-    if(snapshot.hasTitleRules || hwm_auto_pip) { char *raw=window_title_ts(w); title=raw ? @(raw) : nil; }
+    if(snapshot.hasTitleRules || hwm_auto_pip) {
+        // A title fetched off this thread when it changed; read here only when none is known.
+        bool stale=false; NSString *fetched=hwm_ax_title_peek(w->id,&stale);
+        if(fetched && !stale) title=fetched;
+        else { char *raw=window_title_ts(w); title=raw ? @(raw) : nil; }
+    }
     NSDictionary *rule=[snapshot propertiesForBundleIdentifier:hwm_bundle(w) title:title];
     if(hwm_auto_pip && !rule[@"titleMatched"] && hwm_title_is_pip(title)) {
         NSMutableDictionary *pip=[NSMutableDictionary dictionaryWithDictionary:rule ?: @{}];
@@ -205,40 +222,7 @@ static NSDictionary *hwm_rule_for(struct window *w,TanaConfigSnapshot *snapshot)
     }
     return rule;
 }
-/* New windows use the nearest free rectangle; existing points never move. */
-static bool hwm_plane_place_free(struct view *view,struct window *window,double x,double y,double width,double height)
-{
-    CGRect candidate=CGRectMake(x,y,width,height);
-    double gap=view->window_gap*.5;
-    for(struct window_node *n=window_node_find_first_leaf(view->root);n;n=window_node_find_next_leaf(n)) for(int i=0;i<n->window_count;i++) {
-        struct window *other=hwm_tile(n->window_list[i]);
-        if(!other || other==window || other->strip_close_ghost) continue;
-        CGRect occupied=CGRectInset(CGRectMake(other->strip_world_x,other->strip_world_y,other->strip_width,other->strip_height),-gap,-gap);
-        if(CGRectIntersectsRect(candidate,occupied)) return false;
-    }
-    return true;
-}
-static void hwm_plane_find_free(struct view *view,struct window *window,double *x,double *y,double width,double height)
-{
-    if(hwm_plane_place_free(view,window,*x,*y,width,height)) return;
-    double best=INFINITY,bx=*x,by=*y,gap=view->window_gap;
-    for(struct window_node *n=window_node_find_first_leaf(view->root);n;n=window_node_find_next_leaf(n)) for(int i=0;i<n->window_count;i++) {
-        struct window *other=hwm_tile(n->window_list[i]);
-        if(!other || other==window || other->strip_close_ghost) continue;
-        CGPoint candidates[]={
-            {other->strip_world_x+other->strip_width+gap,other->strip_world_y},
-            {other->strip_world_x,other->strip_world_y+other->strip_height+gap},
-            {other->strip_world_x-width-gap,other->strip_world_y},
-            {other->strip_world_x,other->strip_world_y-height-gap}};
-        for(int j=0;j<4;j++) {
-            double distance=hypot(candidates[j].x-*x,candidates[j].y-*y);
-            if(distance<best && hwm_plane_place_free(view,window,candidates[j].x,candidates[j].y,width,height)) {
-                best=distance; bx=candidates[j].x; by=candidates[j].y;
-            }
-        }
-    }
-    *x=bx; *y=by;
-}
+/* hwm_plane_place_free and hwm_plane_find_free live in plane_split.m. */
 static void hwm_plane_arrange_grid(struct view *view)
 {
     if(!view || hwm_paused || hwm_suspended) return;
@@ -360,7 +344,11 @@ static void hwm_apply_rule(struct window *w,bool full,bool late)
         int shelf=rule[@"strip"] ? hwm_shelf_named(rule[@"strip"]) : -1;
         if(shelf>=0 && !w->strip_placed) w->strip_shelf=shelf;
         changed=true;
-        if(full && rule[@"floating"]) {
+        /* "floating": false only takes back a window that floats. A new
+         * window that does not is still waiting to settle (WINDOW_ADMIT),
+         * and tiling it here would skip that: late-raised, late-attached
+         * and late-modal windows of every app with a saved rule tiled. */
+        if(full && rule[@"floating"] && (wants_float || window_check_flag(w,WINDOW_FLOAT))) {
             window_manager_make_window_floating(&g_space_manager,&g_window_manager,w,wants_float,true);
             if(wants_float) {
                 CGRect current=w->frame; SLSGetWindowBounds(g_connection,w->id,&current);
@@ -399,8 +387,14 @@ static void hwm_place_unplaced(struct view *view)
 static void horizontal_title_changed(struct window *w)
 {
     if(!hwm_ready || !w || !w->is_root) return;
-    // A rule that turns on the title may have had no title to go on when the window opened.
-    if(!w->strip_ruled && w->strip_added>0 && hwm_now()-w->strip_added<4) hwm_apply_rule(w,true,true);
+    hwm_plane_labels_title_changed(w);
+    /* A rule that turns on the title may have had no title to go on when the
+     * window opened. The new title is fetched off this thread: read here, a
+     * busy application held up every frame on each change in a new window's
+     * first seconds, which is when it retitles most. */
+    if(!w->strip_ruled && w->strip_added>0 && hwm_now()-w->strip_added<4)
+        (void)hwm_ax_title(w->id,w->ref,nil,hwm_now(),^(uint32_t id,NSString *title) { (void)title;
+            event_loop_post(&g_event_loop,HORIZONTAL_INPUT,(void *)(uintptr_t)id,HWM_APPLY_RULE_LATE); });
     if(!(hwm_attention_mode&2) || w->id==g_window_manager.focused_window_id || w->strip_attention || hwm_now()-w->strip_added<4) return;
     // Only a window that cannot be seen needs pointing out.
     struct view *view=hwm_view();
@@ -414,6 +408,28 @@ static void hwm_apply_app_rule(struct window *w)
     w->strip_rule_anchor=g_window_manager.focused_window_id;
     event_loop_post(&g_event_loop,HORIZONTAL_INPUT,(void *)(uintptr_t)w->id,HWM_APPLY_RULE);
 }
+/* Give the focused application the two-finger pinch over its content, or
+ * take it back for the plane; saved in settings.pinchApps. */
+static void hwm_pinch_app_toggle(void)
+{
+    struct window *w=hwm_action_window();
+    NSString *bundle=w?hwm_bundle(w):nil;
+    if(!bundle.length) { hwm_hud(@"No application to set the pinch for"); return; }
+    NSMutableArray *apps=[[hwm_pinch_apps_list() mutableCopy] autorelease];
+    BOOL takes=![apps containsObject:bundle];
+    if(takes) [apps addObject:bundle]; else [apps removeObject:bundle];
+    NSError *error=nil;
+    double before=hwm_config_file_mtime();
+    if(![hwm_config setSetting:apps forKey:@"pinchApps" error:&error]) {
+        warn("Tana2D: cannot save pinch preference: %s\n",error.localizedDescription.UTF8String);
+        hwm_hud(@"Could not save the pinch preference"); return;
+    }
+    hwm_config_saved(before);
+    hwm_pinch_apps_set(apps);
+    const char *name=w->application && w->application->name ? w->application->name : "This app";
+    hwm_hud(takes ? [NSString stringWithFormat:@"Two-finger pinch over %s is now its own. Three fingers zoom the workspace",name]
+                  : [NSString stringWithFormat:@"Two-finger pinch over %s now zooms the workspace",name]);
+}
 static void hwm_remember_app(const char *action)
 {
     struct window *w=hwm_action_window();
@@ -426,7 +442,9 @@ static void hwm_remember_app(const char *action)
     if(strcmp(action,"remember-floating")==0) floating=!floating;
     if(strcmp(action,"remember-beside")==0) beside=!beside;
     NSError *error=nil;
+    double before=hwm_config_file_mtime();
     if(![hwm_config rememberRuleForBundleIdentifier:bundle width:width floating:floating openBesideCurrent:beside error:&error]) warn("Tana2D: cannot save app preference: %s\n",error.localizedDescription.UTF8String);
+    else hwm_config_saved(before);
     [snapshot release];
 }
 static NSArray *hwm_palette_commands(void);
@@ -443,8 +461,27 @@ static bool hwm_plane_direction_action(const char *name)
     if(hwm_paused || hwm_suspended || !view || !window || !view_find_window_node(view,window->id)) return true;
     if(moving) {
         hwm_undo_capture();
+        double was_x=window->strip_world_x,was_y=window->strip_world_y;
         window->strip_world_x+=dx*(window->strip_width+view->window_gap);
         window->strip_world_y+=dy*(window->strip_height+view->window_gap);
+        /* A window moved onto its neighbour trades places with it, as in a
+         * row or grid; it used to land exactly on top of it. One it only
+         * grazes moves aside to the nearest free place instead. */
+        struct window *under=NULL; double most=0;
+        for(struct window_node *n=window_node_find_first_leaf(view->root);n;n=window_node_find_next_leaf(n)) for(int i=0;i<n->window_count;i++) {
+            struct window *other=hwm_tile(n->window_list[i]);
+            if(!other || other==window || other->strip_close_ghost || hwm_workflow_tab_hidden(other)) continue;
+            double ow=fmin(window->strip_world_x+window->strip_width,other->strip_world_x+other->strip_width)-fmax(window->strip_world_x,other->strip_world_x);
+            double oh=fmin(window->strip_world_y+window->strip_height,other->strip_world_y+other->strip_height)-fmax(window->strip_world_y,other->strip_world_y);
+            if(ow>0 && oh>0 && ow*oh>most) { most=ow*oh; under=other; }
+        }
+        if(under && most>.5*fmin(window->strip_width*window->strip_height,under->strip_width*under->strip_height)) {
+            under->strip_world_x=was_x; under->strip_world_y=was_y;
+        } else if(under) {
+            double x=window->strip_world_x,y=window->strip_world_y;
+            hwm_plane_find_free(view,window,&x,&y,window->strip_width,window->strip_height);
+            window->strip_world_x=x; window->strip_world_y=y;
+        }
         hwm_layout(view,true);
         CGRect bounds=hwm_bounds(view);
         hwm_plane_set_camera(view,window->strip_world_x+(window->strip_width-bounds.size.width/hwm_plane_scale)*.5,
@@ -463,12 +500,8 @@ static bool hwm_plane_direction_action(const char *name)
         double distance=hypot(forward,side)+side*2;
         if(distance<score) { score=distance; best=candidate; }
     }
-    if(best) {
-        hwm_nav_to(view,best);
-        CGRect bounds=hwm_bounds(view);
-        hwm_plane_set_camera(view,best->strip_world_x+(best->strip_width-bounds.size.width/hwm_plane_scale)*.5,
-                                  best->strip_world_y+(best->strip_height-bounds.size.height/hwm_plane_scale)*.5,true);
-    }
+    // hwm_nav_to frames the window's split group as a whole (hwm_plane_frame_rect).
+    if(best) hwm_nav_to(view,best);
     return true;
 }
 #include "plane_actions.m"
@@ -480,10 +513,10 @@ static bool hwm_plane_direction_action(const char *name)
 static bool hwm_named_action_requires_navigation_flush(const char *name)
 {
     if(!name) return false;
-    if(!strcmp(name,"reload-config") || !strcmp(name,"arrange-grid") || !strcmp(name,"maximize") ||
+    if(!strcmp(name,"reload-config") || !strcmp(name,"arrange-grid") || !strcmp(name,"tile-screen") || !strcmp(name,"maximize") ||
        !strcmp(name,"select-window") || !strcmp(name,"select-window-alt") || !strcmp(name,"fit-all") ||
        !strcmp(name,"fit-focused") || !strcmp(name,"actual-size") || !strcmp(name,"quit") ||
-       !strcmp(name,"commands") || !strcmp(name,"palette") || !strcmp(name,"remember-width") ||
+       !strcmp(name,"commands") || !strcmp(name,"palette") || !strcmp(name,"remember-width") || !strcmp(name,"pinch-app") ||
        !strcmp(name,"remember-floating") || !strcmp(name,"remember-beside") || !strcmp(name,"float") ||
        !strcmp(name,"full") || !strcmp(name,"center") || !strcmp(name,"home") || !strcmp(name,"pause") ||
        !strcmp(name,"reflow") || !strcmp(name,"close") || !strcmp(name,"terminal") || !strcmp(name,"browser") ||
@@ -520,6 +553,8 @@ static bool hwm_named_action(const char *name)
     hwm_nav_flush();
     if(strcmp(name,"reload-config")==0) { hwm_config_reload(true); return true; }
     if(strcmp(name,"arrange-grid")==0) { hwm_plane_arrange_grid(hwm_view()); return true; }
+    if(strcmp(name,"tile-screen")==0) { hwm_plane_tile_screen(hwm_view()); return true; }
+    if(strcmp(name,"pinch-app")==0) { hwm_pinch_app_toggle(); return true; }
     if(strcmp(name,"maximize")==0) { hwm_plane_maximize(hwm_view()); return true; }
     if((strcmp(name,"select-window")==0 || strcmp(name,"select-window-alt")==0)) {
         if(hwm_paused || hwm_suspended) return true;

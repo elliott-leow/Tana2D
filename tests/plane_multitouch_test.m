@@ -7,6 +7,12 @@ static bool hwm_ready=true,hwm_paused,hwm_suspended,hwm_overview_active;
 static HWMPlanePinch hwm_contact_pinch;
 static _Atomic int hwm_contact_pinch_state;
 static _Atomic double hwm_contact_pinch_seen,hwm_contact_pinch_system;
+static _Atomic double hwm_native_scroll_seen=-10;
+static _Atomic bool hwm_pinch_app_pair;
+static _Atomic double hwm_pinch_app_seen=-10;
+static bool pointer_over_app;
+static bool hwm_pinch_pointer_app(void) { return pointer_over_app; }
+static double hwm_plane_scale=.5; // Zoomed out: parting fingers have something to zoom.
 static _Atomic uint64_t hwm_pinch_interrupt_generation;
 typedef struct {
     double time,delta; int phase; uint64_t generation;
@@ -59,6 +65,29 @@ int main(void)
         assert(second>=first && second<=20.0005);
         assert(hwm_mt_report_time(99,100,20.001)==20.001); // Independent device clock.
         assert(hwm_mt_report_time(88,10.003,20.002)>=second);
+        {
+            /* A device clock 0.9% slow: 8.00 ms between reports on it, 8.07
+             * here. Mapped reports stay with the frame clock for minutes,
+             * where they used to fall behind it by up to a second. */
+            double device=500,host=1000,mapped=0,worst=0;
+            for(int i=0;i<15000;i++) { // two minutes of reports
+                device+=.008; host+=.008*1.009;
+                double late=(i%37==0) ? .006 : (i%5==0) ? .001 : 0; // bunched and late deliveries
+                mapped=hwm_mt_report_time(77,device,host+late);
+                if(i>100) worst=fmax(worst,host+late-mapped);
+                assert(mapped<=host+late);
+            }
+            assert(worst<.008);
+            // A late report does not carry the ones after it late.
+            device+=.008; host+=.008*1.009;
+            double before=hwm_mt_report_time(77,device,host+.012);
+            device+=.008; host+=.008*1.009;
+            double after=hwm_mt_report_time(77,device,host);
+            assert(after-before>.004 && host-after<.002);
+            // A gap of minutes (fingers off the pad) and the reports resume on time.
+            device+=180; host+=180*1.009;
+            assert(host-hwm_mt_report_time(77,device,host)<.002);
+        }
         reset(); button_down=true;
         pinch();
         assert(posted==0 && !atomic_load(&hwm_workspace_touch_owned));
@@ -106,6 +135,18 @@ int main(void)
         before=touch_posted; atomic_fetch_add(&hwm_pinch_interrupt_generation,1);
         sample(3,.3); assert(!atomic_load(&hwm_workspace_touch_owned));
         sample(3,.4); assert(touch_posted==before+1); // One cancellation only.
+        /* A pair that lands over an application's content is the
+         * application's: never read for zoom, and the tap is told so. Moving
+         * the pointer off it afterwards changes nothing until the pair lifts. */
+        reset(); pointer_over_app=true; before=posted;
+        pinch();
+        assert(posted==before && atomic_load(&hwm_pinch_app_pair) && atomic_load(&hwm_contact_pinch_state)==0);
+        pointer_over_app=false; pinch(); assert(posted==before && atomic_load(&hwm_pinch_app_pair));
+        sample(0,.2); assert(!atomic_load(&hwm_pinch_app_pair));
+        clock_now+=1; pinch(); assert(posted>before && !atomic_load(&hwm_pinch_app_pair));
+        // And a pair that began on the plane stays the plane's.
+        before=posted; pointer_over_app=true; sample(2,.5); assert(posted>before && !atomic_load(&hwm_pinch_app_pair));
+        pointer_over_app=false;
         reset();
         puts("plane_multitouch_test: ok");
     }
