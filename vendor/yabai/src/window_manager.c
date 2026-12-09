@@ -1545,6 +1545,10 @@ struct window *window_manager_create_and_add_window(struct space_manager *sm, st
             }
 
             if (window_manager_should_float_by_default(window)) {
+                // Decided on what the window is as it appears, which its
+                // application may still change: looked at again (admit_float).
+                // A rule's float is the rule's.
+                if (!window_check_flag(window, WINDOW_FLOAT)) window->admit_float = window_manager_may_settle_as_plane_window(window);
                 window_set_flag(window, WINDOW_FLOAT);
             }
         } else {
@@ -2237,6 +2241,10 @@ void window_manager_make_window_floating(struct space_manager *sm, struct window
     // Cleared, the flag would only drop them below the plane's tiles.
     if (!should_float && !window_manager_may_tile(window)) return;
 
+    // Floated or tiled on purpose (the user, a rule, a saved layout): no
+    // longer the default's to take back.
+    window->admit_float = false;
+
     if (should_float) {
         struct view *view = window_manager_find_managed_window(wm, window);
         if (view) {
@@ -2270,7 +2278,17 @@ void window_manager_admit_settled_window(struct space_manager *sm, struct window
     window_refresh_admission(window, modal);
 
     switch (window_manager_settled_admission(window)) {
+    case WINDOW_ADMISSION_JOIN:
+        // Floated by default as it appeared, a main window now: it takes the
+        // normal level back from the floating one and becomes a tile.
+        debug("%s: %s %d settled as a main window\n", __FUNCTION__, window->application->name, window->id);
+        window_clear_flag(window, WINDOW_FLOAT);
+        window->layer = LAYER_AUTO;
+        window_manager_adjust_layer(window, LAYER_BELOW);
+        horizontal_window_joins(window);
+        // fallthrough
     case WINDOW_ADMISSION_TILE: {
+        window->admit_float = false;
         uint64_t sid;
 
         if (wm->window_origin_mode == WINDOW_ORIGIN_DEFAULT) {
@@ -2286,6 +2304,8 @@ void window_manager_admit_settled_window(struct space_manager *sm, struct window
     } break;
     case WINDOW_ADMISSION_FLOAT: {
         debug("%s: %s %d settled as a floating window\n", __FUNCTION__, window->application->name, window->id);
+        // Raised or attached for a moment is possible here too: looked at again.
+        window->admit_float = window_manager_may_settle_as_plane_window(window);
         window_set_flag(window, WINDOW_FLOAT);
         if (window_manager_is_window_eligible(window)) scripting_addition_set_layer(window->id, LAYER_ABOVE);
         horizontal_window_settled_float(window);

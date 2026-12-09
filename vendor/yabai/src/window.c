@@ -1108,10 +1108,15 @@ bool window_level_is_standard(struct window *window)
  * a child window to its parent after the announcement. Read again what was
  * snapshotted at creation and can be set late; the level is always read
  * live. The parent is a WindowServer read. Modality was asked of the
- * application off this thread (ax_window_admit_after) and is passed in. */
+ * application off this thread (ax_window_admit_after) and is passed in.
+ * A window floated by default as it appeared (admit_float) takes both as
+ * they are now: a parent let go or modality given up can be what kept it
+ * off the plane. */
 void window_refresh_admission(struct window *window, bool modal)
 {
-    if (window_parent(window->id)) window->is_child = true;
+    bool attached = window_parent(window->id) != 0;
+    if (window->admit_float) { window->is_child = attached; window->is_modal = modal; return; }
+    if (attached) window->is_child = true;
     if (modal) window->is_modal = true;
 }
 

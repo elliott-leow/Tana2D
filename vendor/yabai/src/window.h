@@ -101,6 +101,7 @@ struct window
     bool is_modal;   /* AXModal when it was created */
     bool is_eligible;
     uint64_t admit_since; /* read_os_timer() when admission was first armed (WINDOW_ADMIT) */
+    bool admit_float;     /* floated by default as it appeared; decided again for WINDOW_ADMIT_FLOAT_MS */
     uint8_t notification;
     uint8_t rule_flags;
     uint8_t flags;

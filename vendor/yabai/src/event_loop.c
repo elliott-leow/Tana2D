@@ -284,6 +284,13 @@ static EVENT_HANDLER(APPLICATION_LAUNCHED)
             }
         }
 
+        // A launching application is still setting its first windows up:
+        // one floated by default is decided again once it has settled.
+        if (window->admit_float) {
+            window->admit_since = read_os_timer();
+            ax_window_admit_after(window->ref, window->id, 0);
+        }
+
         if (window_manager_is_window_eligible(window)) {
             event_signal_push(SIGNAL_WINDOW_CREATED, window);
         }
@@ -678,8 +685,10 @@ static EVENT_HANDLER(WINDOW_CREATED)
         }
     }
 
-    // Not a tile yet: what it was announced with is confirmed first.
-    if (window_manager_should_manage_window(window) && !window_manager_find_managed_window(&g_window_manager, window)) {
+    // Not a tile yet: what it was announced with is confirmed first. So is a
+    // float that was only the default's (admit_float).
+    if ((window_manager_should_manage_window(window) && !window_manager_find_managed_window(&g_window_manager, window)) ||
+        window->admit_float) {
         window->admit_since = read_os_timer();
         ax_window_admit_after(window->ref, window->id, 0);
     }

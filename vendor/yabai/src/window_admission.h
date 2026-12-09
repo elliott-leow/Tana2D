@@ -72,13 +72,36 @@ bool window_manager_should_manage_window(struct window *window)
     return window_manager_may_tile(window);
 }
 
+/* What window_create reads once and nothing changes later: the roles and
+ * whether the window can be moved. A window these allow on the plane can
+ * still be kept off it for a while by what an application changes after it
+ * shows the window: its level, its Spaces, a parent, modality. */
+static bool window_manager_may_settle_as_plane_window(struct window *window)
+{
+    return window->is_root && window_can_move(window) && !window_manager_is_transient_window(window) &&
+           (window_has_window_role(window) ? window_is_standard(window) : !window_is_dialog(window));
+}
+
+/* Floated by default for what it was when it appeared (window->admit_float),
+ * a main window now: the float was never the user's or a rule's. Seen live:
+ * Claude's main window, put back on its Space after an update relaunch, and
+ * a standard window raised for its first 100 ms, both floated for good. */
+static bool window_manager_float_was_premature(struct window *window)
+{
+    return window->admit_float && window_check_flag(window, WINDOW_FLOAT) &&
+           !window_check_flag(window, WINDOW_MINIMIZE) && !window->application->is_hidden &&
+           !window_manager_should_float_by_default(window);
+}
+
 /* A new window is decided once it has settled (WINDOW_ADMIT): it becomes a
  * tile, or, if it turned out not to be a main window after all, it floats as
- * it would have had it been announced that way. */
-enum window_admission { WINDOW_ADMISSION_UNCHANGED, WINDOW_ADMISSION_TILE, WINDOW_ADMISSION_FLOAT };
+ * it would have had it been announced that way. One floated by default when
+ * it appeared joins the plane if it has turned out to be a main window. */
+enum window_admission { WINDOW_ADMISSION_UNCHANGED, WINDOW_ADMISSION_TILE, WINDOW_ADMISSION_FLOAT, WINDOW_ADMISSION_JOIN };
 static enum window_admission window_manager_settled_admission(struct window *window)
 {
     if (window_manager_should_manage_window(window)) return WINDOW_ADMISSION_TILE;
+    if (window_manager_float_was_premature(window)) return WINDOW_ADMISSION_JOIN;
     if (!window_check_flag(window, WINDOW_FLOAT) && window_manager_should_float_by_default(window)) return WINDOW_ADMISSION_FLOAT;
     return WINDOW_ADMISSION_UNCHANGED;
 }

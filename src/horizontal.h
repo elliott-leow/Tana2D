@@ -24,6 +24,9 @@ static void horizontal_window_added(struct window *window);
 static bool horizontal_fullscreen_exit_owned(void);
 /* WINDOW_ADMIT decided a new window floats (a dialog or child that settled late). */
 static void horizontal_window_settled_float(struct window *window);
+/* WINDOW_ADMIT found a window floated by default as it appeared is a main
+ * window after all; it becomes a tile next. */
+static void horizontal_window_joins(struct window *window);
 static bool horizontal_window_changed(struct window *window, struct view *view, bool resized);
 static bool horizontal_window_moved(struct window *window);
 /* Used by the compact plane controls; it only queues a normal manager action. */

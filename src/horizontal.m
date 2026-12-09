@@ -3532,6 +3532,36 @@ static void hwm_adopt_missed_windows(double now,const uint32_t *list,int count)
 }
 
 extern CGRect SLSWindowIteratorGetBounds(CFTypeRef iterator);
+/* A window floated by default as it appeared is a main window after all
+ * (WINDOW_ADMISSION_JOIN): what it had as a floating window is let go, and
+ * it is placed like any new window. */
+static void horizontal_window_joins(struct window *window)
+{
+    if(!hwm_ready || !window) return;
+    window->strip_float_homed=false; window->strip_float_animating=false;
+    hwm_satellite_release(window);
+}
+/* Windows floated by default as they appeared (admit_float) are looked at
+ * again for their first WINDOW_ADMIT_FLOAT_MS: an application can keep a new
+ * main window raised, on every Space, or attached for longer than admission
+ * waits. Seen: Claude puts its window back on its Space after an update
+ * relaunch. Only WindowServer is asked here; once nothing it knows keeps the
+ * window off the plane, the application is asked (WINDOW_ADMIT), which
+ * decides. A window it has made float on purpose is no longer looked at. */
+static void hwm_admit_floats_again(void)
+{
+    uint64_t now=read_os_timer(); double freq=(double)read_os_freq();
+    table_for(struct window *w,g_window_manager.window, {
+        if(!w->admit_float) continue;
+        if(!w->admit_since || !window_check_flag(w,WINDOW_FLOAT) || (double)(now-w->admit_since)*1000.0/freq>WINDOW_ADMIT_FLOAT_MS) {
+            w->admit_float=false; continue;
+        }
+        uint32_t parent=window_parent(w->id);
+        if(parent) { if(!w->is_child) hwm_satellite_refresh_parent(w,parent); continue; }
+        w->is_child=false;
+        if(window_manager_float_was_premature(w)) ax_window_admit_after(w->ref,w->id,0);
+    })
+}
 static void horizontal_reconcile(void)
 {
     __atomic_store_n(&hwm_reconcile_pending,false,__ATOMIC_RELEASE);
@@ -3554,6 +3584,7 @@ static void horizontal_reconcile(void)
     table_for(struct window *w,g_window_manager.window, {
         if(!w->strip_owner && hwm_satellite_valid(w)) hwm_satellite_adopt(w);
     })
+    hwm_admit_floats_again();
     /* The windows on the planes' desktops (one per display). WindowServer
      * lists a window there only while it is ordered in, so those listed need
      * not be asked again below, one window and two round trips at a time. */

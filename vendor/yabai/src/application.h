@@ -88,6 +88,9 @@ void application_focused_window_async(struct application *application, uint32_t 
  * The event's param1 packs the answers; see WINDOW_ADMIT_PARAM. */
 /* The longest a new window waits for its busy application before it is decided. */
 #define WINDOW_ADMIT_MAX_MS 300
+/* How long after it appeared a window floated by default is looked at again
+ * (window->admit_float): an application settles a new window in this time. */
+#define WINDOW_ADMIT_FLOAT_MS 3000
 #define WINDOW_ADMIT_PARAM(modal, busy, attempt) ((modal ? 1 : 0) | (busy ? 2 : 0) | ((attempt) << 2))
 void ax_window_admit_after(AXUIElementRef element, uint32_t wid, int attempt);
 CFArrayRef application_window_list(struct application *application);

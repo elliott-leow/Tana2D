@@ -14,6 +14,7 @@ struct window {
     uint32_t id;
     struct application *application;
     bool is_root, is_child, is_modal, role, standard, dialog, transient, normal_level, movable, resizable;
+    bool admit_float;
     unsigned flags;
     double width, height;
 };
@@ -32,8 +33,14 @@ static bool window_check_flag(struct window *w,unsigned flag) { return (w->flags
 static bool window_check_rule_flag(struct window *w,unsigned flag) { return window_check_flag(w,flag); }
 #include "../vendor/yabai/src/window_admission.h"
 
-/* What window creation does with a new root window. */
-static void created(struct window *w) { if(window_manager_should_float_by_default(w)) w->flags|=WINDOW_FLOAT; }
+/* What window creation does with a new root window. A rule's float (the
+ * flag already set) is not the default's. */
+static void created(struct window *w)
+{
+    if(!window_manager_should_float_by_default(w)) return;
+    if(!(w->flags&WINDOW_FLOAT)) w->admit_float=window_manager_may_settle_as_plane_window(w);
+    w->flags|=WINDOW_FLOAT;
+}
 
 int main(void)
 {
@@ -166,6 +173,62 @@ int main(void)
     w=startup; created(&w); app.is_hidden=true;
     assert(window_manager_settled_admission(&w)==WINDOW_ADMISSION_UNCHANGED);
     app.is_hidden=false;
+
+    /* A main window can look like something else for a moment as it appears:
+     * raised (a standard window at a floating level for its first 100 ms),
+     * on every Space (Claude putting its window back on its Space after an
+     * update relaunch), attached or modal. Floated by default then, it is
+     * decided again once settled, and joins the plane as a main window. */
+    struct window announced[4];
+    announced[0]=startup; announced[0].normal_level=false;
+    announced[1]=startup;                                   /* sticky, below */
+    announced[2]=startup; announced[2].is_child=true;
+    announced[3]=startup; announced[3].is_modal=true;
+    for(size_t i=0;i<sizeof announced/sizeof *announced;i++) {
+        w=announced[i]; sticky=i==1;
+        created(&w);
+        assert(window_check_flag(&w,WINDOW_FLOAT) && w.admit_float);
+        /* Still raised, on every Space, attached or modal: it stays afloat. */
+        assert(window_manager_settled_admission(&w)==WINDOW_ADMISSION_UNCHANGED);
+        w.normal_level=true; sticky=false; w.is_child=false; w.is_modal=false;
+        assert(window_manager_float_was_premature(&w));
+        assert(window_manager_settled_admission(&w)==WINDOW_ADMISSION_JOIN);
+        /* Minimized or hidden meanwhile: not now. */
+        w.flags|=WINDOW_MINIMIZE;
+        assert(window_manager_settled_admission(&w)==WINDOW_ADMISSION_UNCHANGED);
+        w.flags&=~WINDOW_MINIMIZE; app.is_hidden=true;
+        assert(window_manager_settled_admission(&w)==WINDOW_ADMISSION_UNCHANGED);
+        app.is_hidden=false;
+        /* Floated on purpose since (the toggle, a rule, a saved layout clear
+         * admit_float): the float is kept. */
+        w.admit_float=false;
+        assert(window_manager_settled_admission(&w)==WINDOW_ADMISSION_UNCHANGED);
+    }
+    sticky=false;
+    /* Custom-role main windows (Audition) come back the same way. */
+    w=custom; w.normal_level=false; created(&w);
+    assert(w.admit_float);
+    w.normal_level=true;
+    assert(window_manager_settled_admission(&w)==WINDOW_ADMISSION_JOIN);
+    /* A float a rule set before the default was asked is the rule's. */
+    w=startup; w.normal_level=false; w.flags=WINDOW_FLOAT; created(&w);
+    assert(!w.admit_float);
+    w.normal_level=true;
+    assert(window_manager_settled_admission(&w)==WINDOW_ADMISSION_UNCHANGED);
+    /* What its roles or immobility make a non-main window never joins, even
+     * at the normal level: dialogs, panels, custom-role dialogs, tooltips,
+     * menus, popovers and windows that cannot be moved. */
+    struct window immovable=startup; immovable.movable=false;
+    struct window *never[]={&dialog,&panel,&custom_dialog,&help_tag,&menu,&popover,&immovable};
+    for(size_t i=0;i<sizeof never/sizeof *never;i++) {
+        w=*never[i]; created(&w);
+        assert(window_check_flag(&w,WINDOW_FLOAT) && !w.admit_float);
+        assert(!window_manager_may_settle_as_plane_window(&w));
+        assert(window_manager_settled_admission(&w)==WINDOW_ADMISSION_UNCHANGED);
+    }
+    /* Children and modal windows can be main windows once let go: only
+     * their roles and mobility decide whether they are looked at again. */
+    assert(window_manager_may_settle_as_plane_window(&child) && window_manager_may_settle_as_plane_window(&modal));
     puts("window admission tests passed");
     return 0;
 }
