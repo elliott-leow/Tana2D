@@ -3469,6 +3469,56 @@ static void horizontal_ordered(uint32_t wid)
     horizontal_ordered_as(w,ordered);
 }
 
+/* A window on a plane whose application the engine does not track at all.
+ * Launch handling can lose an application for good: it gives up after 32
+ * passes in a second (a menu-bar app flipping its activation policy at
+ * launch did that, then turned regular and opened a window that was never
+ * tracked), a failed Accessibility subscription that did not time out is
+ * not tried again, and a process whose name could not be read at launch is
+ * never recorded. Seen: Tailscale's main window, on screen and never tiled.
+ * Such an application is launched again (APPLICATION_LAUNCHED) once it is a
+ * regular application that has finished launching: half a second after its
+ * window is first asked about, then at a backed-off pace while the window
+ * stays untracked. Menu-bar apps, agents and system UI are not regular and
+ * keep their windows off the plane by design; they are never asked. */
+enum { HWM_ADOPT_APPS=16 };
+static struct { pid_t pid; double next, delay; } hwm_adopt_apps[HWM_ADOPT_APPS];
+static void hwm_adopt_application(pid_t pid,double now)
+{
+    if(pid<=0 || pid==getpid()) return;
+    int slot=-1,free_slot=-1;
+    for(int i=0;i<HWM_ADOPT_APPS;i++) {
+        if(hwm_adopt_apps[i].pid==pid) { slot=i; break; }
+        // A slot not asked about for two minutes belongs to no window any more.
+        if(free_slot<0 && (!hwm_adopt_apps[i].pid || now>hwm_adopt_apps[i].next+120)) free_slot=i;
+    }
+    if(slot<0) {
+        if(free_slot<0) return;
+        slot=free_slot; hwm_adopt_apps[slot].pid=pid; hwm_adopt_apps[slot].delay=.5; hwm_adopt_apps[slot].next=now+.5;
+        return;
+    }
+    if(now<hwm_adopt_apps[slot].next) return;
+    hwm_adopt_apps[slot].delay=fmin(hwm_adopt_apps[slot].delay*2,30);
+    hwm_adopt_apps[slot].next=now+hwm_adopt_apps[slot].delay;
+    // On the main thread, where the Carbon handler adds and removes processes.
+    dispatch_async(dispatch_get_main_queue(),^{
+        NSRunningApplication *app=[NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        if(!app || app.terminated || !app.finishedLaunching || app.activationPolicy!=NSApplicationActivationPolicyRegular) return;
+        struct process *process=NULL;
+        table_for(struct process *p,g_process_manager.process,{ if(p->pid==pid && !p->terminated) process=p; })
+        if(!process) {
+            ProcessSerialNumber psn;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+            if(GetProcessForPID(pid,&psn)!=noErr) return;
+#pragma clang diagnostic pop
+            if(!(process=process_create(psn,pid))) return;
+            table_add(&g_process_manager.process,&process->psn,process);
+        }
+        debug("tana2d: %s (%d) has a window on the plane but is not tracked; launching it again\n",process->name,pid);
+        event_loop_post(&g_event_loop,APPLICATION_LAUNCHED,process,0);
+    });
+}
 /* An application's window-created notification can be lost, or arrive before
  * the window answers Accessibility (Chrome, opening a window while busy). Such
  * a window is never tracked, so it stays where it opened while the plane moves
@@ -3502,7 +3552,7 @@ static void hwm_adopt_missed_windows(double now,const uint32_t *list,int count)
         missed[slot].delay=fmin(missed[slot].delay*2,60); missed[slot].next=now+missed[slot].delay;
         int connection=0; pid_t pid=0;
         if(SLSGetWindowOwner(g_connection,wid,&connection)!=kCGErrorSuccess || SLSConnectionGetPID(connection,&pid)!=kCGErrorSuccess) continue;
-        if(!window_manager_find_application(&g_window_manager,pid)) continue;
+        if(!window_manager_find_application(&g_window_manager,pid)) { hwm_adopt_application(pid,now); continue; }
         /* The busy application this targets can hold an Accessibility query
          * for the full global timeout. Ask it off the event loop, which also
          * runs the frames, with a short timeout of its own. The slot keeps its
