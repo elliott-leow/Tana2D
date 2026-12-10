@@ -102,6 +102,8 @@ struct window
     bool is_eligible;
     uint64_t admit_since; /* read_os_timer() when admission was first armed (WINDOW_ADMIT) */
     bool admit_float;     /* floated by default as it appeared; decided again for WINDOW_ADMIT_FLOAT_MS */
+    bool admit_unread;    /* its application did not say what it is as it appeared (window_create) */
+    bool admit_rereading; /* asked again (ax_window_reread); WINDOW_REREAD not handled yet */
     uint8_t notification;
     uint8_t rule_flags;
     uint8_t flags;
@@ -245,6 +247,11 @@ void window_refresh_admission(struct window *window, bool modal);
 bool ax_element_is_modal(AXUIElementRef element);
 bool window_level_is_standard(struct window *window);
 bool window_is_unknown(struct window *window);
+/* Seconds window_create and window_observe wait for a new window's
+ * application on the frame thread. Long enough for one drawing its first
+ * frame (64 ms seen), not for one starting up: what that does not answer is
+ * asked again (window->admit_unread, the adoption sweep). */
+#define WINDOW_CREATE_TIMEOUT 0.1f
 bool window_observe(struct window *window);
 void window_unobserve(struct window *window);
 struct window *window_create(struct application *application, AXUIElementRef window_ref, uint32_t window_id);

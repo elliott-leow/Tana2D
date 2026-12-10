@@ -93,6 +93,25 @@ void application_focused_window_async(struct application *application, uint32_t 
 #define WINDOW_ADMIT_FLOAT_MS 3000
 #define WINDOW_ADMIT_PARAM(modal, busy, attempt) ((modal ? 1 : 0) | (busy ? 2 : 0) | ((attempt) << 2))
 void ax_window_admit_after(AXUIElementRef element, uint32_t wid, int attempt);
+/* How long a window whose application did not say what it was as it
+ * appeared (window->admit_unread) is asked again. Claude, starting up after
+ * an update relaunch, can be too busy to answer for seconds. */
+#define WINDOW_ADMIT_UNREAD_MS 30000
+/* What ax_window_reread brings back in WINDOW_REREAD. answered is false if
+ * the application let any question time out; the event owns both strings.
+ * has_frame: both the position and the size were answered. */
+struct window_reread
+{
+    uint32_t wid;
+    bool answered;
+    bool movable;
+    bool resizable;
+    bool has_frame;
+    CGRect frame;
+    CFStringRef role;
+    CFStringRef subrole;
+};
+void ax_window_reread(AXUIElementRef element, uint32_t wid);
 CFArrayRef application_window_list(struct application *application);
 bool application_observe(struct application *application);
 void application_unobserve(struct application *application);

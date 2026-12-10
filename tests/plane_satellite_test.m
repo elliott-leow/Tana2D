@@ -12,7 +12,7 @@ struct window_node { int window_count; uint32_t window_list[4]; struct window_no
 struct view { struct window_node *root; };
 struct window {
     uint32_t id; struct application *application; uint8_t flags,rule_flags;
-    bool is_root,is_child,is_modal,role,standard,dialog,transient,movable,normal_level,admit_float;
+    bool is_root,is_child,is_modal,role,standard,dialog,transient,movable,normal_level,admit_float,admit_unread;
     double strip_world_x,strip_world_y,strip_last_plane_scale,strip_start;
     CGRect strip_last_frame;
     bool strip_initialized,strip_offscreen,strip_close_ghost,strip_sticky,strip_plane_scaled,strip_native_riding,strip_float_animating;

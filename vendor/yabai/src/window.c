@@ -4,18 +4,28 @@ extern int g_layer_below_window_level;
 extern int g_layer_above_window_level;
 extern int g_connection;
 
+/* Bounded like window_create's read: each registration waits for the
+ * application, and a busy one held every frame for the whole global timeout
+ * at each of them (1.4 s for a probe). A registration it did not confirm in
+ * time can still be made when it gets to it, naming this window: it is
+ * marked, so that window_release asks to take it back, and parks the window
+ * until the application answers. The rest are not asked. */
 bool window_observe(struct window *window)
 {
-    for (int i = 0; i < array_count(ax_window_notification); ++i) {
+    bool answered = true;
+    AXUIElementSetMessagingTimeout(window->ref, WINDOW_CREATE_TIMEOUT);
+    for (int i = 0; i < array_count(ax_window_notification) && answered; ++i) {
         AXError result = AXObserverAddNotification(window->application->observer_ref, window->ref, ax_window_notification[i], window);
         if (result == kAXErrorSuccess || result == kAXErrorNotificationAlreadyRegistered) {
             window->notification |= 1 << i;
         } else {
+            if (result == kAXErrorCannotComplete) { window->notification |= 1 << i; answered = false; }
             debug("%s: %s failed with error %s\n", __FUNCTION__, ax_window_notification_str[i], ax_error_str[-result]);
         }
     }
+    AXUIElementSetMessagingTimeout(window->ref, 0);
 
-    return (window->notification & AX_WINDOW_ALL) == AX_WINDOW_ALL;
+    return answered && (window->notification & AX_WINDOW_ALL) == AX_WINDOW_ALL;
 }
 
 void window_unobserve(struct window *window)
@@ -1183,6 +1193,13 @@ struct window *window_create(struct application *application, AXUIElementRef win
     };
     CFArrayRef attributes = CFArrayCreate(NULL, names, WINDOW_READ_COUNT, &kCFTypeArrayCallBacks);
     CFArrayRef values = NULL;
+    /* Bounded: on this thread every frame waits for the answers, and an
+     * application busy starting up held them for the whole Accessibility
+     * timeout (1 s, Claude after an update relaunch; 1.6 s in all for a
+     * probe). What it does not answer in time is asked again off this
+     * thread (admit_unread, ax_window_reread). 0 gives the element the
+     * global timeout back. */
+    AXUIElementSetMessagingTimeout(window_ref, WINDOW_CREATE_TIMEOUT);
     AXError read = attributes ? AXUIElementCopyMultipleAttributeValues(window_ref, attributes, 0, &values) : kAXErrorFailure;
     if (attributes) CFRelease(attributes);
     if (read != kAXErrorSuccess && values) { CFRelease(values); values = NULL; }
@@ -1210,8 +1227,11 @@ struct window *window_create(struct application *application, AXUIElementRef win
     }
 
     // An application that let the read time out would let these time out too.
+    AXError movable = read;
     if (read != kAXErrorCannotComplete) {
-        if (window_ax_can_move(window)) {
+        Boolean settable = false;
+        movable = AXUIElementIsAttributeSettable(window->ref, kAXPositionAttribute, &settable);
+        if (movable == kAXErrorSuccess && settable) {
             window_set_flag(window, WINDOW_MOVABLE);
         }
 
@@ -1219,6 +1239,14 @@ struct window *window_create(struct application *application, AXUIElementRef win
             window_set_flag(window, WINDOW_RESIZABLE);
         }
     }
+    AXUIElementSetMessagingTimeout(window_ref, 0);
+
+    /* Not known, rather than a window without a role that cannot be moved:
+     * its application did not answer. Seen live: Claude, busy starting up
+     * after an update relaunch, let the read time out, and its main window
+     * floated for good as one that could not be moved. Asked again once it
+     * answers (ax_window_reread). */
+    window->admit_unread = read != kAXErrorSuccess || !window->role || movable == kAXErrorCannotComplete;
 
     if ((window_read_bool(values, WINDOW_READ_FULLSCREEN)) ||
         (space_is_fullscreen(window_space(window->id)))) {

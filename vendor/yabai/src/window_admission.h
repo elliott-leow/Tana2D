@@ -75,9 +75,12 @@ bool window_manager_should_manage_window(struct window *window)
 /* What window_create reads once and nothing changes later: the roles and
  * whether the window can be moved. A window these allow on the plane can
  * still be kept off it for a while by what an application changes after it
- * shows the window: its level, its Spaces, a parent, modality. */
+ * shows the window: its level, its Spaces, a parent, modality. Where its
+ * application did not answer (window->admit_unread), they are not known
+ * yet and allow it until it does (ax_window_reread). */
 static bool window_manager_may_settle_as_plane_window(struct window *window)
 {
+    if (window->admit_unread) return window->is_root;
     return window->is_root && window_can_move(window) && !window_manager_is_transient_window(window) &&
            (window_has_window_role(window) ? window_is_standard(window) : !window_is_dialog(window));
 }

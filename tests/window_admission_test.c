@@ -14,7 +14,7 @@ struct window {
     uint32_t id;
     struct application *application;
     bool is_root, is_child, is_modal, role, standard, dialog, transient, normal_level, movable, resizable;
-    bool admit_float;
+    bool admit_float, admit_unread;
     unsigned flags;
     double width, height;
 };
@@ -34,10 +34,11 @@ static bool window_check_rule_flag(struct window *w,unsigned flag) { return wind
 #include "../vendor/yabai/src/window_admission.h"
 
 /* What window creation does with a new root window. A rule's float (the
- * flag already set) is not the default's. */
+ * flag already set) is not the default's. One it cannot tell is a window
+ * (not eligible) floats, and is looked at again on the same terms. */
 static void created(struct window *w)
 {
-    if(!window_manager_should_float_by_default(w)) return;
+    if(window_manager_is_window_eligible(w) && !window_manager_should_float_by_default(w)) return;
     if(!(w->flags&WINDOW_FLOAT)) w->admit_float=window_manager_may_settle_as_plane_window(w);
     w->flags|=WINDOW_FLOAT;
 }
@@ -226,6 +227,25 @@ int main(void)
         assert(!window_manager_may_settle_as_plane_window(&w));
         assert(window_manager_settled_admission(&w)==WINDOW_ADMISSION_UNCHANGED);
     }
+    /* Its application too busy to answer as it appeared (Claude after an
+     * update relaunch): no roles and not movable as far as creation knows.
+     * Not taken for a window that cannot be moved: it stays afloat while
+     * that is all that is known, and joins once the application answers
+     * (WINDOW_REREAD) that it is a main window. */
+    struct window unread=startup; unread.role=false; unread.standard=false; unread.movable=false; unread.admit_unread=true;
+    w=unread; created(&w);
+    assert(window_check_flag(&w,WINDOW_FLOAT) && w.admit_float);
+    assert(window_manager_settled_admission(&w)==WINDOW_ADMISSION_UNCHANGED);
+    w.role=true; w.standard=true; w.movable=true; w.admit_unread=false;
+    assert(window_manager_settled_admission(&w)==WINDOW_ADMISSION_JOIN);
+    /* Answered a dialog, or a window that cannot be moved: it stays afloat. */
+    w=unread; created(&w);
+    w.role=true; w.dialog=true; w.movable=true; w.admit_unread=false;
+    assert(!window_manager_may_settle_as_plane_window(&w));
+    w=unread; created(&w);
+    w.role=true; w.standard=true; w.admit_unread=false;
+    assert(!window_manager_may_settle_as_plane_window(&w));
+    assert(window_manager_settled_admission(&w)==WINDOW_ADMISSION_UNCHANGED);
     /* Children and modal windows can be main windows once let go: only
      * their roles and mobility decide whether they are looked at again. */
     assert(window_manager_may_settle_as_plane_window(&child) && window_manager_may_settle_as_plane_window(&modal));

@@ -3259,6 +3259,12 @@ static void horizontal_window_added(struct window *window)
     hwm_apply_app_rule(window);
     if (window_check_flag(window,WINDOW_FLOAT)) scripting_addition_set_layer(window->id,LAYER_ABOVE);
 }
+/* Added as if new, but seen since it appeared (strip_added). */
+static void horizontal_window_identified(struct window *window,double shown)
+{
+    horizontal_window_added(window);
+    if(window->strip_added>0 && shown>0) window->strip_added-=shown;
+}
 #include "menu_bar_underlap.m"
 static void hwm_shutdown(void)
 {
@@ -3469,6 +3475,14 @@ static void horizontal_ordered(uint32_t wid)
     horizontal_ordered_as(w,ordered);
 }
 
+/* An application that takes longer than this to list its windows is still
+ * busy: adopted now, the frames would wait for it in window_create and
+ * window_observe (up to WINDOW_CREATE_TIMEOUT each, every time the sweep
+ * asked). It is asked again later, for up to HWM_ADOPT_BUSY_PATIENCE.
+ * Measured on idle applications: 0.3-7 ms, and up to 24 ms the first time
+ * a process asks one. */
+#define HWM_ADOPT_BUSY_MS 50.0
+#define HWM_ADOPT_BUSY_PATIENCE 10.0
 /* A window on a plane whose application the engine does not track at all.
  * Launch handling can lose an application for good: it gives up after 32
  * passes in a second (a menu-bar app flipping its activation policy at
@@ -3528,7 +3542,7 @@ static bool hwm_adopt_in_flight;
 static void hwm_adopt_missed_windows(double now,const uint32_t *list,int count)
 {
     enum { MISSED = 64 };
-    static struct { uint32_t wid; double next, delay; } missed[MISSED];
+    static struct { uint32_t wid; double first, next, delay; } missed[MISSED];
     if(!list) return;
     // Forget windows that closed or left this desktop.
     for(int j=0;j<MISSED;++j) {
@@ -3546,7 +3560,7 @@ static void hwm_adopt_missed_windows(double now,const uint32_t *list,int count)
         }
         if(slot<0) {
             if(free_slot<0) continue;
-            slot=free_slot; missed[slot].wid=wid; missed[slot].delay=.5; missed[slot].next=now+.5; continue;
+            slot=free_slot; missed[slot].wid=wid; missed[slot].first=now; missed[slot].delay=.5; missed[slot].next=now+.5; continue;
         }
         if(now<missed[slot].next) continue;
         missed[slot].delay=fmin(missed[slot].delay*2,60); missed[slot].next=now+missed[slot].delay;
@@ -3559,14 +3573,19 @@ static void hwm_adopt_missed_windows(double now,const uint32_t *list,int count)
          * backoff: a window yabai then declines to manage is asked again
          * only at the backed-off pace, and the slot is reused once tracked. */
         if(__atomic_exchange_n(&hwm_adopt_in_flight,true,__ATOMIC_ACQ_REL)) continue;
+        bool patient=now-missed[slot].first<HWM_ADOPT_BUSY_PATIENCE;
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{
             AXUIElementRef app=AXUIElementCreateApplication(pid);
             CFTypeRef windows=NULL;
+            double ms=0;
             if(app) {
                 AXUIElementSetMessagingTimeout(app,.25f);
+                uint64_t began=read_os_timer();
                 AXUIElementCopyAttributeValue(app,kAXWindowsAttribute,&windows);
+                ms=(double)(read_os_timer()-began)*1000.0/(double)read_os_freq();
                 CFRelease(app);
             }
+            if(patient && ms>HWM_ADOPT_BUSY_MS && windows) { CFRelease(windows); windows=NULL; }
             if(windows && CFGetTypeID(windows)==CFArrayGetTypeID()) {
                 for(CFIndex k=0;k<CFArrayGetCount(windows);++k) {
                     AXUIElementRef ref=CFArrayGetValueAtIndex(windows,k);
@@ -3597,14 +3616,23 @@ static void horizontal_window_joins(struct window *window)
  * waits. Seen: Claude puts its window back on its Space after an update
  * relaunch. Only WindowServer is asked here; once nothing it knows keeps the
  * window off the plane, the application is asked (WINDOW_ADMIT), which
- * decides. A window it has made float on purpose is no longer looked at. */
+ * decides. A window it has made float on purpose is no longer looked at.
+ * One whose application did not say what it was as it appeared
+ * (admit_unread) is asked that again, one question at a time, for up to
+ * WINDOW_ADMIT_UNREAD_MS: an application starting up can be busy for
+ * seconds. Its WINDOW_ADMIT_FLOAT_MS start once it has answered. */
 static void hwm_admit_floats_again(void)
 {
     uint64_t now=read_os_timer(); double freq=(double)read_os_freq();
     table_for(struct window *w,g_window_manager.window, {
         if(!w->admit_float) continue;
-        if(!w->admit_since || !window_check_flag(w,WINDOW_FLOAT) || (double)(now-w->admit_since)*1000.0/freq>WINDOW_ADMIT_FLOAT_MS) {
+        double waited=(double)(now-w->admit_since)*1000.0/freq;
+        if(!w->admit_since || !window_check_flag(w,WINDOW_FLOAT) || waited>(w->admit_unread ? WINDOW_ADMIT_UNREAD_MS : WINDOW_ADMIT_FLOAT_MS)) {
             w->admit_float=false; continue;
+        }
+        if(w->admit_unread) {
+            if(!w->admit_rereading) { w->admit_rereading=true; ax_window_reread(w->ref,w->id); }
+            continue;
         }
         uint32_t parent=window_parent(w->id);
         if(parent) { if(!w->is_child) hwm_satellite_refresh_parent(w,parent); continue; }

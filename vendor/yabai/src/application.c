@@ -125,6 +125,61 @@ void ax_window_admit_after(AXUIElementRef element, uint32_t wid, int attempt)
     });
 }
 
+/* What window_create could not read as the window appeared
+ * (window->admit_unread): its roles, its frame, and whether it can be moved
+ * and resized,
+ * asked again on the application's own queue, so a busy application holds
+ * no frames up. WINDOW_REREAD brings the answers. After the first question
+ * the application lets time out, the rest are not asked. */
+void ax_window_reread(AXUIElementRef element, uint32_t wid)
+{
+    CFRetain(element);
+    dispatch_async(ax_window_id_queue(element), ^{
+        struct window_reread *reread = calloc(1, sizeof(struct window_reread));
+        reread->wid = wid;
+
+        enum { ROLE, SUBROLE, POSITION, SIZE, COUNT };
+        const void *names[COUNT] = {
+            [ROLE] = kAXRoleAttribute, [SUBROLE] = kAXSubroleAttribute,
+            [POSITION] = kAXPositionAttribute, [SIZE] = kAXSizeAttribute,
+        };
+        CFArrayRef attributes = CFArrayCreate(NULL, names, COUNT, &kCFTypeArrayCallBacks);
+        CFArrayRef values = NULL;
+        AXError read = attributes ? AXUIElementCopyMultipleAttributeValues(element, attributes, 0, &values) : kAXErrorFailure;
+        if (attributes) CFRelease(attributes);
+        bool timed_out = read == kAXErrorCannotComplete;
+        bool position = false, size = false;
+        for (CFIndex i = 0; read == kAXErrorSuccess && values && i < CFArrayGetCount(values) && i < COUNT; ++i) {
+            CFTypeRef value = CFArrayGetValueAtIndex(values, i);
+            if (!value) continue;
+            if (CFGetTypeID(value) == AXValueGetTypeID() && AXValueGetType(value) == kAXValueTypeAXError) {
+                AXError error = kAXErrorSuccess;
+                AXValueGetValue(value, kAXValueTypeAXError, &error);
+                if (error == kAXErrorCannotComplete) timed_out = true;
+            } else if ((i == ROLE || i == SUBROLE) && CFGetTypeID(value) == CFStringGetTypeID()) {
+                CFStringRef *slot = i == ROLE ? &reread->role : &reread->subrole;
+                *slot = CFRetain(value);
+            } else if (i == POSITION && CFGetTypeID(value) == AXValueGetTypeID()) {
+                position = AXValueGetValue(value, kAXValueTypeCGPoint, &reread->frame.origin);
+            } else if (i == SIZE && CFGetTypeID(value) == AXValueGetTypeID()) {
+                size = AXValueGetValue(value, kAXValueTypeCGSize, &reread->frame.size);
+            }
+        }
+        if (values) CFRelease(values);
+        reread->has_frame = position && size;
+
+        Boolean movable = false, resizable = false;
+        if (!timed_out) timed_out = AXUIElementIsAttributeSettable(element, kAXPositionAttribute, &movable) == kAXErrorCannotComplete;
+        if (!timed_out) timed_out = AXUIElementIsAttributeSettable(element, kAXSizeAttribute, &resizable) == kAXErrorCannotComplete;
+        reread->movable = movable;
+        reread->resizable = resizable;
+        reread->answered = !timed_out;
+
+        event_loop_post(&g_event_loop, WINDOW_REREAD, reread, 0);
+        CFRelease(element);
+    });
+}
+
 /* A new element: its window is asked about on the application's queue, and
  * WINDOW_CREATED carries the answer. An application still busy setting the
  * window up answered on the event loop, and every frame waited (measured:

@@ -19,6 +19,9 @@ static void horizontal_command(FILE *rsp, char *message);
 static double horizontal_ease(double t);
 static void horizontal_begin(void);
 static void horizontal_window_added(struct window *window);
+/* WINDOW_REREAD: a window its application did not say was one as it
+ * appeared is one, and has been on screen for shown seconds. */
+static void horizontal_window_identified(struct window *window, double shown);
 /* The plane puts a window back after native fullscreen without waiting for
  * the display's animation (see WINDOW_RESIZED). */
 static bool horizontal_fullscreen_exit_owned(void);

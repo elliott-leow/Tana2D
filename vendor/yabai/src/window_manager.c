@@ -1499,8 +1499,8 @@ struct window *window_manager_create_and_add_window(struct space_manager *sm, st
     if (!observed) {
         debug("%s: could not observe %s %d\n", __FUNCTION__, window->application->name, window->id);
         window_manager_remove_lost_focused_event(wm, window->id);
-        window_unobserve(window);
-        window_destroy(window);
+        // Parked, not freed, while a registration may still name it.
+        window_release(window);
         return NULL;
     }
 
@@ -1554,6 +1554,9 @@ struct window *window_manager_create_and_add_window(struct space_manager *sm, st
         } else {
             debug("%s ignoring incorrectly marked window %s %d\n", __FUNCTION__, window->application->name, window->id);
             window_set_flag(window, WINDOW_FLOAT);
+            // A custom-role window raised as it appeared, or one whose
+            // application did not say what it is: looked at again.
+            window->admit_float = window_manager_may_settle_as_plane_window(window);
 
             //
             // NOTE(asmvik): Print window information when debug_output is enabled.
@@ -2269,6 +2272,71 @@ void window_manager_make_window_floating(struct space_manager *sm, struct window
     }
 }
 
+/* Not taken for a window as it appeared (its application did not say what
+ * it was, or a custom role was raised), it is one now: Tana sees it as a
+ * new window (its app's rules, the frame it is given back on quit) that
+ * has been on screen since it appeared. */
+static void window_manager_identify_window(struct window *window)
+{
+    if (window->is_eligible || !window->is_root || !window_manager_is_window_eligible(window)) return;
+    window->is_eligible = true;
+    double shown = window->admit_since ? (double) (read_os_timer() - window->admit_since) / (double) read_os_freq() : 0;
+    horizontal_window_identified(window, shown);
+}
+
+/* Admission for a new window, or one floated by default as it appeared
+ * (admit_float): decided once its application has settled it. One whose
+ * application did not say what it is is asked that first (WINDOW_REREAD). */
+void window_manager_arm_admission(struct window *window)
+{
+    window->admit_since = read_os_timer();
+    if (window->admit_unread) {
+        window->admit_rereading = true;
+        ax_window_reread(window->ref, window->id);
+    } else {
+        ax_window_admit_after(window->ref, window->id, 0);
+    }
+}
+
+/* WINDOW_REREAD: what window_create could not read, now answered. The window
+ * takes the answers in place of what it was given for want of them (no
+ * roles, not movable), and is decided again: like any window floated by
+ * default as it appeared, or like any new window if it was not floated. */
+void window_manager_reread_window(struct window_manager *wm, struct window *window, struct window_reread *reread)
+{
+    window->admit_rereading = false;
+    if (!reread->answered) return;
+    window->admit_unread = false;
+
+    if (window->role) CFRelease(window->role);
+    window->role = reread->role;
+    reread->role = NULL;
+    if (window->subrole) CFRelease(window->subrole);
+    window->subrole = reread->subrole;
+    reread->subrole = NULL;
+
+    if (reread->movable) window_set_flag(window, WINDOW_MOVABLE);
+    else window_clear_flag(window, WINDOW_MOVABLE);
+    if (reread->resizable) window_set_flag(window, WINDOW_RESIZABLE);
+    else window_clear_flag(window, WINDOW_RESIZABLE);
+    if (reread->has_frame) window->frame = reread->frame;
+    // The title is WindowServer's (window_title): fetched when next needed.
+    window->title_stale = true;
+
+    window_manager_identify_window(window);
+
+    debug("%s: %s %d is %s\n", __FUNCTION__, window->application->name, window->id,
+          window_manager_may_settle_as_plane_window(window) ? "possibly a main window" : "not a main window");
+    if (window_manager_find_managed_window(wm, window)) return;
+    if (window->admit_float && window_check_flag(window, WINDOW_FLOAT)) {
+        window->admit_float = window_manager_may_settle_as_plane_window(window);
+        if (!window->admit_float) return;
+    } else if (!window_manager_should_manage_window(window)) {
+        return;
+    }
+    window_manager_arm_admission(window);
+}
+
 /* WINDOW_ADMIT: a new window has settled, and is decided again on what it
  * is now (see ax_window_admit_after). */
 void window_manager_admit_settled_window(struct space_manager *sm, struct window_manager *wm, struct window *window, bool modal)
@@ -2282,6 +2350,7 @@ void window_manager_admit_settled_window(struct space_manager *sm, struct window
         // Floated by default as it appeared, a main window now: it takes the
         // normal level back from the floating one and becomes a tile.
         debug("%s: %s %d settled as a main window\n", __FUNCTION__, window->application->name, window->id);
+        window_manager_identify_window(window);
         window_clear_flag(window, WINDOW_FLOAT);
         window->layer = LAYER_AUTO;
         window_manager_adjust_layer(window, LAYER_BELOW);

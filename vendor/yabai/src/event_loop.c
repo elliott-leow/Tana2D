@@ -286,10 +286,7 @@ static EVENT_HANDLER(APPLICATION_LAUNCHED)
 
         // A launching application is still setting its first windows up:
         // one floated by default is decided again once it has settled.
-        if (window->admit_float) {
-            window->admit_since = read_os_timer();
-            ax_window_admit_after(window->ref, window->id, 0);
-        }
+        if (window->admit_float) window_manager_arm_admission(window);
 
         if (window_manager_is_window_eligible(window)) {
             event_signal_push(SIGNAL_WINDOW_CREATED, window);
@@ -651,6 +648,19 @@ static EVENT_HANDLER(WINDOW_ADMIT)
     window_manager_admit_settled_window(&g_space_manager, &g_window_manager, window, modal);
 }
 
+/* What a window's application did not say as the window appeared (ax_window_reread). */
+static EVENT_HANDLER(WINDOW_REREAD)
+{
+    struct window_reread *reread = context;
+    struct window *window = window_manager_find_window(&g_window_manager, reread->wid);
+    if (window && __sync_bool_compare_and_swap(&window->id_ptr, &window->id, &window->id)) {
+        window_manager_reread_window(&g_window_manager, window, reread);
+    }
+    if (reread->role) CFRelease(reread->role);
+    if (reread->subrole) CFRelease(reread->subrole);
+    free(reread);
+}
+
 static EVENT_HANDLER(WINDOW_CREATED)
 {
     // Asked off this thread by every poster (ax_window_created, the Firefox
@@ -689,8 +699,7 @@ static EVENT_HANDLER(WINDOW_CREATED)
     // float that was only the default's (admit_float).
     if ((window_manager_should_manage_window(window) && !window_manager_find_managed_window(&g_window_manager, window)) ||
         window->admit_float) {
-        window->admit_since = read_os_timer();
-        ax_window_admit_after(window->ref, window->id, 0);
+        window_manager_arm_admission(window);
     }
 
     // Asked off this thread; WINDOW_FOCUSED brings the answer if it is this window.
