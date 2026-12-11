@@ -81,6 +81,12 @@ static bool hwm_drag_snap_proposal_at(struct view *view,struct window *moving,CG
         hwm_drag_snap_neighbors=next; hwm_drag_snap_capacity=needed;
         hwm_drag_snap_ids=(uint32_t *)(next+needed);
     }
+    double gap=fmax(0,view->window_gap),range=HWMSnapEngage/hwm_plane_scale,release=HWMSnapRelease/hwm_plane_scale;
+    // A peer outside the entire release envelope plus the gutter can
+    // neither anchor a magnet nor collide with any proposed landing.
+    double reach=gap+release+1; // One world point of slack for rounding.
+    double left=raw.x-reach,right=raw.x+moving->strip_width+reach;
+    double top=raw.y-reach,bottom=raw.y+moving->strip_height+reach;
     size_t count=0; HWMPlaneSnapTarget preferred={0}; bool has_preferred=false;
     CGRect bounds=hwm_bounds(view),screen=hwm_screen(view);
     double now=hwm_now(),camera_x=hwm_offset(view,now),camera_y=hwm_plane_camera_y(now);
@@ -88,6 +94,8 @@ static bool hwm_drag_snap_proposal_at(struct view *view,struct window *moving,CG
         struct window *w=window_manager_find_window(&g_window_manager,n->window_list[i]);
         if(!w || w==moving || !w->strip_initialized || w->strip_close_ghost || w->strip_close_pending ||
            w->application->is_hidden || window_check_flag(w,WINDOW_MINIMIZE) || hwm_workflow_tab_hidden(w)) continue;
+        if(w->strip_world_x>right || w->strip_world_x+w->strip_width<left ||
+           w->strip_world_y>bottom || w->strip_world_y+w->strip_height<top) continue;
         CGRect visible=CGRectMake(bounds.origin.x+(w->strip_world_x-camera_x)*hwm_plane_scale,
                                   bounds.origin.y+(w->strip_world_y-camera_y)*hwm_plane_scale,
                                   w->strip_width*hwm_plane_scale,w->strip_height*hwm_plane_scale);
@@ -99,7 +107,6 @@ static bool hwm_drag_snap_proposal_at(struct view *view,struct window *moving,CG
         hwm_drag_snap_neighbors[count++]=(HWMPlaneRect){w->strip_world_x,w->strip_world_y,w->strip_width,w->strip_height};
     }
     HWMPlaneRect rect={raw.x,raw.y,moving->strip_width,moving->strip_height};
-    double gap=fmax(0,view->window_gap),range=HWMSnapEngage/hwm_plane_scale,release=HWMSnapRelease/hwm_plane_scale;
     HWMPlaneSnapTarget choice; bool kept=false;
     if(!hwm_plane_snap_choose_held(rect,hwm_drag_snap_neighbors,count,gap,range,release,
         has_preferred?&preferred:NULL,hwm_snap_lock_x,hwm_snap_lock_y,&choice,&kept)) return false;

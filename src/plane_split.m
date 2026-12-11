@@ -6,11 +6,15 @@
 
 /* Windows that hold a column: on the plane and shown. A culled (offscreen)
  * window still holds its place. */
-static bool hwm_plane_split_member(struct view *view,struct window *w)
+static bool hwm_plane_split_shown(struct window *w)
 {
-    return view && w && w->application && w->strip_initialized && view_find_window_node(view,w->id) &&
+    return w && w->application && w->strip_initialized &&
            !w->strip_close_ghost && !w->strip_close_pending && !hwm_workflow_tab_hidden(w) &&
            !window_check_flag(w,WINDOW_MINIMIZE) && !w->application->is_hidden;
+}
+static bool hwm_plane_split_member(struct view *view,struct window *w)
+{
+    return view && hwm_plane_split_shown(w) && view_find_window_node(view,w->id);
 }
 static struct window **hwm_plane_split_windows;
 static HWMPlaneRect *hwm_plane_split_rects;
@@ -33,7 +37,8 @@ static size_t hwm_plane_split_collect(struct view *view,struct window *moving,HW
     size_t count=0;
     for(struct window_node *n=view?window_node_find_first_leaf(view->root):NULL;n;n=window_node_find_next_leaf(n)) for(int i=0;i<n->window_count && count<needed;i++) {
         struct window *w=window_manager_find_window(&g_window_manager,n->window_list[i]);
-        if(!hwm_plane_split_member(view,w)) continue;
+        // Walking the view's own leaves: no need to look each one up in it again.
+        if(!hwm_plane_split_shown(w)) continue;
         hwm_plane_split_windows[count]=w;
         hwm_plane_split_rects[count++]=w==moving ? moving_rect : (HWMPlaneRect){w->strip_world_x,w->strip_world_y,w->strip_width,w->strip_height};
     }

@@ -31,8 +31,9 @@ static inline bool hwm_plane_split_slot(HWMPlaneRect block,size_t count,size_t i
  * for (terminals keep whole character cells), never more. */
 static inline bool hwm_plane_split_fills(HWMPlaneRect window,HWMPlaneRect slot)
 {
-    return hwm_plane_rect_valid(window) && hwm_plane_rect_valid(slot) &&
-           fabs(window.x-slot.x)<=2 && fabs(window.y-slot.y)<=2 &&
+    // Most peers fail the origin test. Validate dimensions only for nearby ones.
+    return fabs(window.x-slot.x)<=2 && fabs(window.y-slot.y)<=2 &&
+           hwm_plane_rect_valid(window) && hwm_plane_rect_valid(slot) &&
            window.width<=slot.width+2 && window.width>=slot.width*.5 &&
            window.height<=slot.height+2 && window.height>=slot.height*.5;
 }
@@ -44,6 +45,8 @@ static inline bool hwm_plane_split_find(const HWMPlaneRect *rects,size_t count,s
     if(!rects || self>=count || !hwm_plane_rect_valid(rects[self]) || !isfinite(width) || !isfinite(height) ||
        width<=0 || height<=0 || !isfinite(gap) || gap<0) return false;
     HWMPlaneRect own=rects[self];
+    // Every possible column has the same height.
+    if(own.height<height*.5 || own.height>height+2) return false;
     for(size_t n=HWM_PLANE_SPLIT_MAX;n>=2;n--) {
         double base=floor((width-gap*(double)(n-1))/(double)n);
         if(base<HWM_PLANE_SPLIT_MIN_WIDTH*.5) continue;

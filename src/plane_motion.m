@@ -124,7 +124,7 @@ static void hwm_drag_autoscroll(struct view *view,double now)
                 panned=true;
             }
         }
-        if(panned || hwm_now()-hwm_drag_native_sampled_at>.006) hwm_drag_native_sync(view,w);
+        if((panned || hwm_now()-hwm_drag_native_sampled_at>.006) && hwm_drag_native_sync(view,w)) return;
         /* Projected, the sync already scored the raw pointer position;
          * scoring again from the magnet-shifted origin alternated the two
          * each frame, which read as a fast pointer and kept tiling off. */
@@ -151,7 +151,10 @@ static void hwm_drag_autoscroll(struct view *view,double now)
         hwm_drag_camera_owned=false;
         hwm_drag_move=hwm_drag_world_at(view,hwm_drag_point); hwm_drag_move_pending=true;
     }
-    hwm_drag_preview_update_at(view,w,hwm_drag_world_at(view,hwm_drag_point));
-    // The magnet's ease carries on between pointer samples.
-    if(hwm_drag_move_pending || hwm_snap_easing) { hwm_drag_move_pending=false; hwm_drag_submit_plane(view,w,hwm_drag_move); }
+    // Submission already scores the raw point and updates the preview.
+    // Only a still frame needs a separate sample to advance the tile dwell.
+    if(hwm_drag_move_pending || hwm_snap_easing) {
+        hwm_drag_move_pending=false;
+        hwm_drag_submit_plane(view,w,hwm_drag_move);
+    } else hwm_drag_preview_update_at(view,w,hwm_drag_world_at(view,hwm_drag_point));
 }

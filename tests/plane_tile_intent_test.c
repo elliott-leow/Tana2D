@@ -39,6 +39,22 @@ static void test_intent(void)
     for(int i=0;i<60 && !armed;i++) { t+=FRAME; armed=hwm_plane_tile_intent_update(&e,t,i*2.0,0,7,true); } // 240 pt/s
     assert(armed);
 
+    /* Even when samples arrive faster than frames, speed needs enough
+     * elapsed time to distinguish a sweep from careful placement. */
+    for(int hz=1000;hz<=8000;hz*=2) {
+        hwm_plane_tile_intent_reset(&e);
+        for(int i=0;i<hz/4;i++) {
+            t=(double)i/hz;
+            assert(!hwm_plane_tile_intent_update(&e,t,t*800,0,7,true));
+        }
+        for(int i=0;i<hz/4;i++) {
+            t=.25+(double)i/hz;
+            armed=hwm_plane_tile_intent_update(&e,t,200+(t-.25)*100,0,7,true);
+        }
+        assert(armed);
+        near(hwm_plane_tile_intent_speed(&e,t),100);
+    }
+
     /* The window under the pointer when the drag began needs travel or a leave. */
     hwm_plane_tile_intent_reset(&e); t=0;
     t+=FRAME; assert(!hwm_plane_tile_intent_update(&e,t,100,100,7,true));

@@ -46,7 +46,7 @@ static bool hwm_tile_target(struct view *view,struct window *moving,HWMPlanePoin
     size_t count=hwm_plane_split_collect(view,moving,origin);
     CGRect bounds=hwm_bounds(view);
     double reach_x=bounds.size.width,reach_y=bounds.size.height,margin=12/hwm_plane_scale;
-    double best=INFINITY; bool found=false,held=false;
+    double best=INFINITY; bool found=false;
     for(size_t i=0;i<count;i++) {
         struct window *w=hwm_plane_split_windows[i];
         HWMPlaneRect r=hwm_plane_split_rects[i];
@@ -54,7 +54,7 @@ static bool hwm_tile_target(struct view *view,struct window *moving,HWMPlanePoin
         if(p.x<r.x-reach_x || p.x>r.x+r.width+reach_x || p.y<r.y-reach_y || p.y>r.y+r.height+reach_y) continue;
         HWMTileTarget candidate={0};
         HWMPlaneSplit split;
-        if(hwm_plane_split_find_collected(view,count,i,&split)) {
+        if(hwm_plane_split_find(hwm_plane_split_rects,count,i,reach_x,reach_y,fmax(0,view->window_gap),&split)) {
             if(split.members[0]!=i) continue; // Each group once, from its first column.
             candidate.key=HWM_TILE_GROUP_KEY|hwm_plane_split_windows[split.members[0]]->id;
             candidate.area=candidate.block=split.block; candidate.own=-1;
@@ -74,11 +74,13 @@ static bool hwm_tile_target(struct view *view,struct window *moving,HWMPlanePoin
         HWMPlaneRect a=candidate.area;
         if(p.x<a.x-grow || p.x>a.x+a.width+grow || p.y<a.y-grow || p.y>a.y+a.height+grow) continue;
         double size=a.width*a.height;
-        if(held || (!current && size>=best)) continue;
-        best=size; held=current; *out=candidate; found=true;
+        if(!current && size>=best) continue;
+        best=size; *out=candidate; found=true;
+        if(current) break; // Nothing outranks a target still under the pointer.
     }
     if(found && !(out->key&HWM_TILE_GROUP_KEY)) {
-        HWMPlaneRect viewport={hwm_offset(view,hwm_now()),hwm_plane_camera_y(hwm_now()),
+        double now=hwm_now();
+        HWMPlaneRect viewport={hwm_offset(view,now),hwm_plane_camera_y(now),
                                bounds.size.width/hwm_plane_scale,bounds.size.height/hwm_plane_scale};
         if(!hwm_plane_split_block(out->rects[0],viewport,hwm_plane_scale,&out->block)) return false;
     }
@@ -96,24 +98,51 @@ static bool hwm_tile_plan_for(struct view *view,struct window *moving,const HWMT
     for(size_t i=0,j=0;i<plan->count;i++) plan->ids[i]=i==plan->moving ? moving->id : target->others[j++]->id;
     return true;
 }
-static void hwm_tile_show(struct view *view,const HWMPlaneTilePlan *plan)
+/* A plan's columns on screen. Only the block's corner follows the camera:
+ * the columns are rounded from the block alone, so a camera resting between
+ * points (an edge pan zoomed out) moves the proposal without changing what
+ * is drawn. Rounded from the camera, columns and gaps took turns gaining a
+ * point, and every such frame repainted a screen-sized surface. */
+static void hwm_tile_screen_slots(struct view *view,const HWMPlaneTilePlan *plan,CGRect *slots,char (*labels)[HWM_PREVIEW_LABEL])
 {
     CGRect bounds=hwm_bounds(view);
     double now=hwm_now(),x=hwm_offset(view,now),y=hwm_plane_camera_y(now),s=hwm_plane_scale;
-    CGRect slots[HWM_PLANE_SPLIT_MAX];
-    char labels[HWM_PLANE_SPLIT_MAX][HWM_PREVIEW_LABEL];
+    HWMPlaneRect b=plan->block;
+    double ox=round(bounds.origin.x+(b.x-x)*s),oy=round(bounds.origin.y+(b.y-y)*s);
     for(size_t i=0;i<plan->count;i++) {
         HWMPlaneRect r=plan->slots[i];
-        slots[i]=CGRectMake(round(bounds.origin.x+(r.x-x)*s),round(bounds.origin.y+(r.y-y)*s),round(r.width*s),round(r.height*s));
+        slots[i]=CGRectMake(ox+round((r.x-b.x)*s),oy+round((r.y-b.y)*s),round(r.width*s),round(r.height*s));
         struct window *w=window_manager_find_window(&g_window_manager,plan->ids[i]);
         const char *name=w && w->application && w->application->name ? w->application->name : "";
+        // Ordinary ASCII app names need no Foundation objects.
+        size_t len=0;
+        while(len<sizeof(labels[i]) && name[len] && (unsigned char)name[len]<128) ++len;
+        if(len<sizeof(labels[i]) && !name[len]) { memcpy(labels[i],name,len+1); continue; }
         // Cut on a whole character: half of one made the name unreadable, and the slot showed none.
         NSString *text=@(name) ?: @"";
         labels[i][0]=0;
         while(text.length && ![text getCString:labels[i] maxLength:sizeof(labels[i]) encoding:NSUTF8StringEncoding])
             text=[text substringToIndex:[text rangeOfComposedCharacterSequenceAtIndex:text.length-1].location];
     }
+}
+/* Paint the neighbouring choice ahead. Changing the insertion index by
+ * one swaps two labels. The columns and the camera sample are identical. */
+static void hwm_tile_show(struct view *view,const HWMPlaneTilePlan *plan,HWMPlanePoint p)
+{
+    CGRect slots[HWM_PLANE_SPLIT_MAX];
+    char labels[HWM_PLANE_SPLIT_MAX][HWM_PREVIEW_LABEL]={0};
+    hwm_tile_screen_slots(view,plan,slots,labels);
     hwm_preview_split_show(slots,plan->count,plan->moving,labels);
+    if(plan->count<2) return;
+    size_t at=plan->moving;
+    HWMPlaneRect slot=plan->slots[at];
+    bool right=at==0 || (at+1<plan->count && p.x>=slot.x+slot.width*.5);
+    size_t next=right ? at+1 : at-1;
+    char tmp[HWM_PREVIEW_LABEL];
+    memcpy(tmp,labels[at],sizeof(tmp));
+    memcpy(labels[at],labels[next],sizeof(tmp));
+    memcpy(labels[next],tmp,sizeof(tmp));
+    hwm_preview_split_ahead(slots,plan->count,next,labels);
 }
 static bool hwm_tile_same_plan(const HWMPlaneTilePlan *a,const HWMPlaneTilePlan *b)
 {
@@ -179,6 +208,6 @@ static bool hwm_tile_preview(struct view *view,struct window *window,CGPoint raw
     hwm_tile_reason="offering";
     if(changed) hwm_haptic(0);
     hwm_drag_snap_reset();
-    hwm_tile_show(view,&plan);
+    hwm_tile_show(view,&plan,p);
     return true;
 }

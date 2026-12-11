@@ -49,6 +49,10 @@ static HWMPreviewSurface *hwm_preview_surface(void) { return &hwm_preview_surfac
 #define hwm_preview_id (hwm_preview_surface()->id)
 static bool hwm_preview_ordered;
 static bool hwm_preview_snap_mode,hwm_preview_tile_mode,hwm_preview_split_mode;
+/* A split arrangement the pointer may choose next (hwm_preview_split_ahead). */
+static HWMPreviewContent hwm_preview_ahead;
+static CGSize hwm_preview_ahead_canvas;
+static bool hwm_preview_ahead_set;
 static CGRect hwm_preview_split_slots[HWM_PLANE_SPLIT_MAX];
 static size_t hwm_preview_split_count,hwm_preview_split_moving;
 static char hwm_preview_split_labels[HWM_PLANE_SPLIT_MAX][HWM_PREVIEW_LABEL];
@@ -71,7 +75,7 @@ static void hwm_preview_hide(void)
 }
 static void hwm_preview_hide_immediately(void)
 {
-    hwm_preview_visible=false; hwm_preview_hiding=false; hwm_preview_alpha=0;
+    hwm_preview_visible=false; hwm_preview_hiding=false; hwm_preview_alpha=0; hwm_preview_ahead_set=false;
     // The surface being painted was never shown and is left to its painter.
     for(int i=0;i<2;i++) if(!hwm_preview_busy(i)) hwm_preview_order_out(&hwm_preview_surfaces[i]);
     hwm_preview_ordered=false;
@@ -328,6 +332,15 @@ static bool hwm_preview_set_alpha(HWMPreviewSurface *s,double alpha)
     if(ok) s->alpha_sent=alpha;
     return ok;
 }
+static void hwm_preview_paint_ahead(void)
+{
+    if(!hwm_preview_ahead_set || !hwm_preview_split_mode || hwm_preview_hiding || hwm_preview_front<0) return;
+    int spare=1-hwm_preview_front;
+    if(hwm_preview_busy(spare) || hwm_preview_fits(&hwm_preview_surfaces[spare],hwm_preview_ahead_canvas,&hwm_preview_ahead) ||
+       hwm_preview_fits(&hwm_preview_surfaces[hwm_preview_front],hwm_preview_ahead_canvas,&hwm_preview_ahead)) return;
+    if(hwm_preview_request(spare,hwm_preview_ahead_canvas,&hwm_preview_ahead,hwm_preview_current.origin))
+        hwm_preview_collect(); // Painted already, where painting runs in place.
+}
 static bool hwm_preview_render(double now)
 {
     hwm_preview_collect();
@@ -369,6 +382,7 @@ static bool hwm_preview_render(double now)
     if(target==hwm_preview_front && hwm_preview_ordered && CGRectEqualToRect(frame,hwm_preview_current)) {
         hwm_batch_begin_plane(); bool ok=hwm_preview_set_alpha(s,hwm_preview_alpha); hwm_batch_end();
         if(!ok || !hwm_backend_ok) { hwm_preview_hide_immediately(); hwm_preview_current=CGRectNull; return false; }
+        if(!owed) hwm_preview_paint_ahead();
         return active || owed;
     }
     hwm_batch_begin_plane();
@@ -386,11 +400,12 @@ static bool hwm_preview_render(double now)
     hwm_preview_front=target;
     if(!ok || !hwm_backend_ok) { hwm_preview_hide_immediately(); hwm_preview_current=CGRectNull; return false; }
     hwm_preview_current=frame; hwm_preview_ordered=true;
+    if(!owed) hwm_preview_paint_ahead();
     return active || owed;
 }
 static void hwm_preview_show(CGRect target,CGRect start,bool animate)
 {
-    hwm_preview_snap_mode=false; hwm_preview_tile_mode=false; hwm_preview_split_mode=false;
+    hwm_preview_snap_mode=false; hwm_preview_tile_mode=false; hwm_preview_split_mode=false; hwm_preview_ahead_set=false;
     if(hwm_preview_visible && !hwm_preview_hiding && CGRectEqualToRect(target,hwm_preview_target)) return;
     double now=hwm_now();
     if(hwm_preview_visible && !hwm_preview_hiding && !animate) {
@@ -426,23 +441,40 @@ static void hwm_preview_tile_show(CGRect target)
 
 /* One click-through surface shows every final column. Its content is
  * relative to the block, so translating a proposal does not repaint it. */
-static void hwm_preview_split_show(const CGRect *slots,size_t count,size_t moving,const char (*labels)[HWM_PREVIEW_LABEL])
+static CGRect hwm_preview_split_content(const CGRect *slots,size_t count,size_t moving,const char (*labels)[HWM_PREVIEW_LABEL],HWMPreviewContent *out)
 {
-    if(!slots || !count) return;
     if(count>HWM_PLANE_SPLIT_MAX) count=HWM_PLANE_SPLIT_MAX;
     CGRect whole=slots[0];
     for(size_t i=1;i<count;i++) whole=CGRectUnion(whole,slots[i]);
+    *out=(HWMPreviewContent){.tile=true,.split=true,.slot_count=count,.moving_slot=moving<count ? moving : 0};
+    for(size_t i=0;i<count;i++) {
+        out->slots[i]=CGRectOffset(slots[i],-whole.origin.x,-whole.origin.y);
+        if(labels) snprintf(out->labels[i],HWM_PREVIEW_LABEL,"%s",labels[i]);
+    }
+    return whole;
+}
+static void hwm_preview_split_show(const CGRect *slots,size_t count,size_t moving,const char (*labels)[HWM_PREVIEW_LABEL])
+{
+    if(!slots || !count) return;
+    HWMPreviewContent content;
+    CGRect whole=hwm_preview_split_content(slots,count,moving,labels,&content);
     /* A block that only moved (the camera edge-panning, say) follows at
      * once: animating restarted every frame and the preview trailed. */
     bool moved_only=hwm_preview_visible && !hwm_preview_hiding && hwm_preview_split_mode &&
         CGSizeEqualToSize(whole.size,hwm_preview_target.size);
     hwm_preview_show(whole,CGRectInset(whole,4,4),!moved_only);
     hwm_preview_tile_mode=hwm_preview_split_mode=true;
-    hwm_preview_split_count=count; hwm_preview_split_moving=moving<count ? moving : 0;
-    memset(hwm_preview_split_slots,0,sizeof(hwm_preview_split_slots));
-    memset(hwm_preview_split_labels,0,sizeof(hwm_preview_split_labels));
-    for(size_t i=0;i<count;i++) {
-        hwm_preview_split_slots[i]=CGRectOffset(slots[i],-whole.origin.x,-whole.origin.y);
-        if(labels) snprintf(hwm_preview_split_labels[i],HWM_PREVIEW_LABEL,"%s",labels[i]);
-    }
+    hwm_preview_split_count=content.slot_count; hwm_preview_split_moving=content.moving_slot;
+    memcpy(hwm_preview_split_slots,content.slots,sizeof(hwm_preview_split_slots));
+    memcpy(hwm_preview_split_labels,content.labels,sizeof(hwm_preview_split_labels));
+}
+/* After hwm_preview_split_show: the arrangement likely to be chosen next, in
+ * the same block. It is painted once the shown one is on screen. */
+static void hwm_preview_split_ahead(const CGRect *slots,size_t count,size_t moving,const char (*labels)[HWM_PREVIEW_LABEL])
+{
+    hwm_preview_ahead_set=false;
+    if(!slots || !count || !hwm_preview_split_mode) return;
+    CGRect whole=hwm_preview_split_content(slots,count,moving,labels,&hwm_preview_ahead);
+    if(!CGSizeEqualToSize(whole.size,hwm_preview_target.size)) return;
+    hwm_preview_ahead_canvas=whole.size; hwm_preview_ahead_set=true;
 }

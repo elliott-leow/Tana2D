@@ -289,7 +289,7 @@ static void hwm_preview_snap_show(CGRect frame,const HWMPlaneSnapSeam *seams,siz
 }
 #define HWM_PREVIEW_LABEL 48
 static CGRect test_preview_slots[4];
-static size_t test_preview_slot_count,test_preview_moving;
+static size_t test_preview_slot_count,test_preview_moving,test_preview_ahead_count;
 static char test_preview_labels[4][HWM_PREVIEW_LABEL];
 static void hwm_preview_split_show(const CGRect *slots,size_t count,size_t moving,const char (*labels)[HWM_PREVIEW_LABEL]) {
     test_preview_frame=slots[0];
@@ -298,6 +298,18 @@ static void hwm_preview_split_show(const CGRect *slots,size_t count,size_t movin
         snprintf(test_preview_labels[i],HWM_PREVIEW_LABEL,"%s",labels[i]);
     }
     test_preview_slot_count=count; test_preview_moving=moving; test_preview_visible=true;
+    test_preview_ahead_count=0;
+}
+/* The arrangement painted ahead: what choosing the other side would show. */
+static CGRect test_preview_ahead_slots[4];
+static size_t test_preview_ahead_moving;
+static char test_preview_ahead_labels[4][HWM_PREVIEW_LABEL];
+static void hwm_preview_split_ahead(const CGRect *slots,size_t count,size_t moving,const char (*labels)[HWM_PREVIEW_LABEL]) {
+    for(size_t i=0;i<count && i<4;i++) {
+        test_preview_ahead_slots[i]=slots[i];
+        snprintf(test_preview_ahead_labels[i],HWM_PREVIEW_LABEL,"%s",labels[i]);
+    }
+    test_preview_ahead_count=count; test_preview_ahead_moving=moving;
 }
 static void hwm_preview_tile_show(CGRect target) { test_preview_frame=target; test_preview_visible=true; }
 static void hwm_preview_hide(void) { test_preview_visible=false; }

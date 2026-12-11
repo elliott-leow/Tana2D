@@ -245,14 +245,18 @@ static inline bool hwm_plane_snap_anchor_matches(HWMPlaneRect moving,const HWMPl
     return hwm_plane_snap_coordinate_equal(axis==0 ? point.x : point.y,target,extent,range);
 }
 
+static inline bool hwm_plane_snap_span_overlaps(HWMPlaneRect moving,HWMPlaneRect other,HWMPlanePoint point,int axis)
+{
+    return axis==0 ? point.y<other.y+other.height && point.y+moving.height>other.y
+                   : point.x<other.x+other.width && point.x+moving.width>other.x;
+}
+
 static inline bool hwm_plane_snap_contact_matches(HWMPlaneRect moving,const HWMPlaneRect *neighbors,
                                                   size_t count,size_t index,double gap,double range,
                                                   HWMPlanePoint point,int axis,int side)
 {
     if(!hwm_plane_snap_anchor_matches(moving,neighbors,count,index,gap,range,point,axis,side)) return false;
-    HWMPlaneRect other=neighbors[index];
-    return axis==0 ? point.y<other.y+other.height && point.y+moving.height>other.y
-                   : point.x<other.x+other.width && point.x+moving.width>other.x;
+    return hwm_plane_snap_span_overlaps(moving,neighbors[index],point,axis);
 }
 
 static inline size_t hwm_plane_snap_contact_count(HWMPlaneRect moving,const HWMPlaneRect *neighbors,
@@ -319,11 +323,12 @@ static inline void hwm_plane_snap_consider(HWMPlaneRect moving,const HWMPlaneRec
        fmax(fabs(candidate.x-moving.x),fabs(candidate.y-moving.y))>range ||
        !hwm_plane_snap_candidate_cache_add(cache,candidate) ||
        !hwm_plane_snap_candidate_clear_contacts(moving,candidate,neighbors,count,gap,range)) return;
-    size_t contacts=hwm_plane_snap_contact_count(moving,neighbors,count,gap,range,candidate);
+    size_t contacts=0;
     bool has_preferred=false,have_primary=false;
     size_t primary=0; int primary_axis=0,primary_side=0;
     for(size_t i=0;i<count;i++) for(int axis=0;axis<2;axis++) for(int side=0;side<2;side++) {
         if(!hwm_plane_snap_anchor_matches(moving,neighbors,count,i,gap,range,candidate,axis,side)) continue;
+        contacts+=hwm_plane_snap_span_overlaps(moving,neighbors[i],candidate,axis);
         bool match=preferred && preferred->neighbor==i && preferred->axis==axis && preferred->side==side;
         if(match || (!has_preferred && (!have_primary || axis<primary_axis ||
            (axis==primary_axis && (side<primary_side || (side==primary_side && i<primary)))))) {
@@ -342,7 +347,16 @@ static inline void hwm_plane_snap_consider(HWMPlaneRect moving,const HWMPlaneRec
     }
 }
 
-/* World-space geometry with a radial movement bound. Prefer the engaged edge
+/* Identical stacked rectangles generate identical single-axis and paired
+ * landings. Only skip generation: all peers still count in collision checks,
+ * scoring, primary selection and seams. The first copy can pair with a
+ * second copy, so the distinct-neighbour rule still holds. */
+static inline bool hwm_plane_snap_repeat(HWMPlaneRect r,const HWMPlaneRect *last)
+{
+    return last && r.x==last->x && r.y==last->y && r.width==last->width && r.height==last->height;
+}
+
+/* World-space geometry with a per-axis movement bound. Prefer the engaged edge
  * while it remains valid, so crossing a near-tie cannot flicker the preview. */
 static inline bool hwm_plane_snap_choose(HWMPlaneRect moving,const HWMPlaneRect *neighbors,
                                         size_t count,double gap,double range,
@@ -357,9 +371,12 @@ static inline bool hwm_plane_snap_choose(HWMPlaneRect moving,const HWMPlaneRect 
     /* Candidates are edge coordinates, never triples: one X and one Y edge
      * express a corner, a two-sided fit, or a natural four-contact landing.
      * Edges outside the small radial range never enter the paired scan. */
+    const HWMPlaneRect *last_x=NULL,*last_y=NULL;
     for(size_t xi=0;xi<count;xi++) for(int xs=0;xs<2;xs++) {
+        if(!xs && hwm_plane_snap_repeat(neighbors[xi],last_x)) break;
         double x=0;
         if(!hwm_plane_snap_edge_target(moving,neighbors[xi],0,xs,gap,range,&x)) continue;
+        last_x=&neighbors[xi];
         double a=neighbors[xi].y-moving.y;
         double b=neighbors[xi].y+neighbors[xi].height-moving.height-moving.y;
         double align=fabs(a)<=fabs(b) ? a : b;
@@ -381,8 +398,10 @@ static inline bool hwm_plane_snap_choose(HWMPlaneRect moving,const HWMPlaneRect 
     }
     /* A y-only proposal is still needed when no horizontal edge is near. */
     for(size_t yi=0;yi<count;yi++) for(int ys=0;ys<2;ys++) {
+        if(!ys && hwm_plane_snap_repeat(neighbors[yi],last_y)) break;
         double y=0;
         if(!hwm_plane_snap_edge_target(moving,neighbors[yi],1,ys,gap,range,&y)) continue;
+        last_y=&neighbors[yi];
         double a=neighbors[yi].x-moving.x;
         double b=neighbors[yi].x+neighbors[yi].width-moving.width-moving.x;
         double align=fabs(a)<=fabs(b) ? a : b;

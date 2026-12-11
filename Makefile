@@ -141,6 +141,8 @@ bench:
 	./build/performance_bench
 	$(CC) -std=c11 -Wall -Wextra -Werror -O2 tests/plane_snap_bench.c -o build/plane_snap_bench
 	./build/plane_snap_bench
+	$(CC) -std=c11 -Wall -Wextra -Werror -Wno-unused-function -O2 tests/plane_tile_runtime_test.m -framework Cocoa -o build/plane_tile_bench
+	./build/plane_tile_bench --bench
 clean:
 	rm -f build/tana2d build/strip_geometry_test
 

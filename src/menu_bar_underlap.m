@@ -337,9 +337,11 @@ static void hwm_underlap_sync(struct view *view,double now,bool frame)
 {
     if(!view || !hwm_backend_ok) return;
     if(!scripting_addition_plane_document_supported()) return;
-    CGRect bar=hwm_underlap_bar(view,now,!frame);
+    CGRect bar;
+    EVENT_SECTION("underlap_bar", bar=hwm_underlap_bar(view,now,!frame));
     if(g_window_manager.menubar_opacity<=0 || CGRectIsNull(bar)) {
-        if(hwm_underlap_count>0) hwm_underlap_release_all(); else hwm_underlap_blur(false,CGRectNull);
+        if(hwm_underlap_count>0) EVENT_SECTION("underlap_release", hwm_underlap_release_all());
+        else hwm_underlap_blur(false,CGRectNull);
         return;
     }
     if(now-hwm_underlap_checked<(frame ? .1 : .25)) return;
@@ -348,6 +350,7 @@ static void hwm_underlap_sync(struct view *view,double now,bool frame)
     bool watch=!frame && hwm_drawn_time<hwm_underlap_checked && hwm_underlap_recovered;
     if(watch && hwm_underlap_count==0) return;
     hwm_underlap_checked=now;
+    uint64_t phase=event_section_begin();
     uint32_t ids[HWM_UNDERLAP_MAX]; int count=0;
     table_for(struct window *w,g_window_manager.window, {
         if(count<HWM_UNDERLAP_MAX && (w->strip_undocumented || (!watch && hwm_underlap_candidate(w)))) ids[count++]=w->id;
@@ -358,8 +361,12 @@ static void hwm_underlap_sync(struct view *view,double now,bool frame)
         for(int i=0;i<count;i++) numbers[i]=CFNumberCreate(NULL,kCFNumberSInt32Type,&ids[i]);
         CFArrayRef list=CFArrayCreate(NULL,(const void **)numbers,count,&kCFTypeArrayCallBacks);
         for(int i=0;i<count;i++) CFRelease(numbers[i]);
+        event_section_end("underlap_collect",phase);
+        phase=event_section_begin();
         CFTypeRef query=list ? SLSWindowQueryWindows(g_connection,list,count) : NULL;
         CFTypeRef iterator=query ? SLSWindowQueryResultCopyWindows(query) : NULL;
+        event_section_end("underlap_query",phase);
+        phase=event_section_begin();
         while(iterator && SLSWindowIteratorAdvance(iterator)) {
             uint32_t wid=SLSWindowIteratorGetWindowID(iterator);
             struct window *w=window_manager_find_window(&g_window_manager,wid);
@@ -390,6 +397,7 @@ static void hwm_underlap_sync(struct view *view,double now,bool frame)
     }
     if(batched) hwm_batch_end();
     if(!watch) hwm_underlap_blur(under_any,bar);
+    event_section_end("underlap_apply",phase);
 }
 
 /* The housekeeping sweep's part: pausing gives every tag back, and at rest

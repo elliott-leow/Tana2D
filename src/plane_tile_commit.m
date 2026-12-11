@@ -88,7 +88,7 @@ static bool hwm_drag_snap_commit(struct view *view,struct window *window)
     if((hwm_snap_window==window->id && hwm_snap_contact_count && (target=hwm_snap_point,true)) ||
        hwm_drag_snap_target(view,window,&target)) {
         bool accepted=(target.x==window->strip_world_x && target.y==window->strip_world_y) ||
-                      hwm_drag_present_plane(view,window,target,false);
+                      hwm_drag_present_plane(view,window,target,false,NULL);
         if(accepted) { ++hwm_snap_commits; hwm_haptic(1); }
     }
     return false;

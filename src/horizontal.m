@@ -1289,7 +1289,7 @@ static void horizontal_tick(void)
     EVENT_SECTION("labels", active |= hwm_plane_labels_tick(view,frame));
     segment=hwm_prof_mark(HWM_PROF_BORDER,segment);
     EVENT_SECTION("resize_publish", hwm_plane_resize_publish(view));
-    EVENT_SECTION("underlap", hwm_underlap_sync(view,start,true));
+    hwm_underlap_sync(view,start,true); // Times the WindowServer query separately from tag changes.
     EVENT_SECTION("batch_release", hwm_batch_release());
     EVENT_SECTION("reveals", hwm_visibility_flush_reveals());
     if(hwm_fullscreen_probe_count) { EVENT_SECTION("fullscreen_probe", hwm_fullscreen_probe_drain()); active=true; }
@@ -3467,12 +3467,14 @@ static void horizontal_ordered_as(struct window *w,bool ordered)
 static void horizontal_ordered(uint32_t wid)
 {
     if(!hwm_ready || hwm_suspended) return;
-    hwm_plane_labels_ordered(wid);
+    EVENT_SECTION("order_labels", hwm_plane_labels_ordered(wid));
     struct window *w=window_manager_find_window(&g_window_manager,wid);
     if(!w || window_check_flag(w,WINDOW_FULLSCREEN)) return;
     uint8_t ordered=0;
-    if(SLSWindowIsOrderedIn(g_connection,wid,&ordered)!=kCGErrorSuccess) return;
-    horizontal_ordered_as(w,ordered);
+    CGError result;
+    EVENT_SECTION("order_query", result=SLSWindowIsOrderedIn(g_connection,wid,&ordered));
+    if(result!=kCGErrorSuccess) return;
+    EVENT_SECTION("order_apply", horizontal_ordered_as(w,ordered));
 }
 
 /* An application that takes longer than this to list its windows is still

@@ -1,6 +1,8 @@
 #define main strip_runtime_harness_main
 #include "strip_runtime_test.m"
 #undef main
+#include "../src/plane_tile_screen.m"
+#include <time.h>
 
 /* The fixture's usable screen is 1200 x 900 at (12, 51) with a 12-point gap:
  * halves are 594 wide at x and x+606, thirds 392 wide at x, x+404, x+808. */
@@ -241,10 +243,19 @@ static void test_a_third_window_joins_as_a_column(void)
 {
     pair_scene();
     place(&windows[2],2000,200,300,250);
+    struct application middle=application,right=application;
+    middle.name="Notes"; right.name="Café";
+    windows[2].application=&middle; windows[1].application=&right;
     struct window *w=begin_drag(&windows[2]);
     arrive(w,2150,210,706,400); hold(w,.25); // The left half of windows[1].
     assert(hwm_tile_offer.armed && hwm_tile_offer.plan.count==3 && hwm_tile_offer.plan.moving==1);
     assert(hwm_tile_offer.plan.ids[0]==1 && hwm_tile_offer.plan.ids[2]==2);
+    assert(!strcmp(test_preview_labels[1],"Notes") && !strcmp(test_preview_labels[2],"Café"));
+    assert(test_preview_ahead_moving==2 && !strcmp(test_preview_ahead_labels[2],"Notes") &&
+           !strcmp(test_preview_ahead_labels[1],"Café"));
+    point_at(w,500,400);
+    assert(test_preview_ahead_moving==0 && !strcmp(test_preview_ahead_labels[0],"Notes") &&
+           !strcmp(test_preview_ahead_labels[1],"App") && !strcmp(test_preview_ahead_labels[2],"Café"));
     point_at(w,200,400); // Over windows[0]'s left half: first column, at once.
     assert(hwm_tile_offer.armed && hwm_tile_offer.plan.moving==0);
     point_at(w,706,400); assert(hwm_tile_offer.plan.moving==1);
@@ -294,8 +305,118 @@ static void test_fixed_size_windows_are_not_offered(void)
     assert(!hwm_plane_split_plan((HWMPlaneRect){0,0,700,900},2,0,12,&plan));
     assert(hwm_plane_split_plan((HWMPlaneRect){0,0,1200,900},2,1,12,&plan) && plan.slots[1].x==606);
 }
-int main(void)
+/* The other side is handed to the preview ahead of time, so choosing it
+ * swaps surfaces instead of painting a screen-sized one. */
+static void test_the_other_side_is_painted_ahead(void)
 {
+    struct window *w=tile_scene(1);
+    arrive(w,150,210,625,300); hold(w,.25);
+    assert(hwm_tile_offer.armed && hwm_tile_offer.plan.moving==1);
+    assert(test_preview_ahead_count==2 && test_preview_ahead_moving==0);
+    for(int k=0;k<2;k++) assert(CGRectEqualToRect(test_preview_ahead_slots[k],test_preview_slots[k]));
+    point_at(w,520,300);
+    assert(hwm_tile_offer.plan.moving==0 && test_preview_ahead_count==2 && test_preview_ahead_moving==1);
+    hwm_drag_force_finalize(&view,false);
+}
+/* Zoomed out, a camera resting between points (an edge pan) moves the
+ * proposal but never changes what is drawn: columns and gaps keep their
+ * sizes, so the screen-sized preview is not painted again. */
+static void test_preview_columns_hold_still_while_the_camera_drifts(void)
+{
+    struct window *w=tile_scene(.25);
+    arrive(w,150,210,625,300); hold(w,.25); assert(hwm_tile_offer.armed);
+    CGRect first[2]={test_preview_slots[0],test_preview_slots[1]};
+    for(int i=1;i<=24;i++) {
+        view.strip_offset+=.37; test_camera_y+=.23;
+        hold(w,1.0/120); assert(hwm_tile_offer.armed);
+        for(int k=0;k<2;k++) {
+            assert(CGSizeEqualToSize(test_preview_slots[k].size,first[k].size));
+            assert(test_preview_slots[k].origin.x-test_preview_slots[0].origin.x==first[k].origin.x-first[0].origin.x);
+            assert(test_preview_slots[k].origin.y-test_preview_slots[0].origin.y==first[k].origin.y-first[0].origin.y);
+        }
+    }
+    hwm_drag_force_finalize(&view,false);
+}
+static void test_drag_frame_samples_intent_once(void)
+{
+    struct window *w=tile_scene(1);
+    hwm_drag_pointer_generation=0;
+    hwm_drag_point=CGPointMake(12+625,51+300);
+    hwm_drag_move=hwm_drag_world_at(&view,hwm_drag_point);
+    hwm_drag_move_pending=true;
+    clock_now+=1.0/120;
+    hwm_drag_autoscroll(&view,clock_now);
+    assert(hwm_tile_offer.intent.count==1 && hwm_tile_offer.intent.target==2);
+    assert(w->strip_world_x==475 && w->strip_world_y==290);
+}
+
+static void test_projected_native_pause_offers_without_more_motion(void)
+{
+    struct window *w=tile_scene(1);
+    hwm_drag_native=hwm_drag_native_moved=hwm_drag_native_projected=true;
+    hwm_drag_pointer_generation=0;
+    w->frame=actual[0];
+    w->strip_last_frame.size=actual[0].size=CGSizeMake(300,250);
+    projected[0]=CGRectMake(12,251,300,250);
+    arrive(w,150,210,625,300);
+    int calls=plane_transform_calls[0];
+    for(int i=0;i<30;i++) {
+        clock_now+=1.0/120;
+        hwm_drag_autoscroll(&view,clock_now);
+    }
+    assert(hwm_tile_offer.armed && hwm_tile_offer.plan.moving==1);
+    assert(plane_transform_calls[0]==calls);
+    hwm_drag_native=hwm_drag_native_moved=hwm_drag_native_projected=false;
+}
+static void test_tile_screen_collects_visible_members_once(void)
+{
+    reset();
+    place(&windows[0],700,0,300,250);
+    place(&windows[1],-260,0,300,250); // Focused, only a sliver visible.
+    place(&windows[2],100,0,300,250);
+    place(&windows[3],300,0,300,250);
+    hidden_tab=windows[3].id;
+    g_window_manager.focused_window_id=windows[1].id;
+    hwm_plane_tile_screen(&view);
+    assert(hwm_tile_split.active && hwm_tile_split.plan.count==3);
+    assert(hwm_tile_split.plan.moving==0 && tile_raise_count==3);
+    assert(near_rect(&windows[1],0,0,392,900) && near_rect(&windows[2],404,0,392,900));
+    assert(near_rect(&windows[0],808,0,392,900) && near_rect(&windows[3],300,0,300,250));
+    g_window_manager.focused_window_id=0;
+}
+/* CPU only, using the same deterministic window and input boundaries as
+ * the regressions. The drag point oscillates within the magnet's reach. */
+static void benchmark_interactions(void)
+{
+    const int frames=50000;
+    struct window *w=tile_scene(1);
+    arrive(w,150,210,625,300); hold(w,.25);
+    clock_t start=clock();
+    for(int i=0;i<frames;i++) @autoreleasepool {
+        clock_now+=1.0/120;
+        hwm_drag_preview_update_at(&view,w,CGPointMake(475+i%10,290));
+        assert(hwm_tile_offer.armed && test_preview_moving==1 && test_preview_ahead_moving==0);
+    }
+    printf("tile preview: %d frames in %.3f ms\n",frames,1000.*(clock()-start)/CLOCKS_PER_SEC);
+    w=tile_scene(1);
+    hwm_drag_pointer_generation=0;
+    start=clock();
+    for(int i=0;i<frames;i++) {
+        clock_now+=1.0/120;
+        hwm_drag_move=CGPointMake(84+i%3,200);
+        hwm_drag_point=CGPointMake(12+grab.x+hwm_drag_move.x,51+grab.y+200);
+        hwm_drag_move_pending=true;
+        hwm_drag_autoscroll(&view,clock_now);
+        assert(hwm_snap_neighbor==2 && hwm_snap_point.x==88);
+    }
+    printf("held snap: %d frames in %.3f ms\n",frames,1000.*(clock()-start)/CLOCKS_PER_SEC);
+}
+int main(int argc,char **argv)
+{
+    if(argc==2 && !strcmp(argv[1],"--bench")) { benchmark_interactions(); return 0; }
+    test_tile_screen_collects_visible_members_once();
+    test_drag_frame_samples_intent_once();
+    test_projected_native_pause_offers_without_more_motion();
     test_pause_over_a_half_offers_and_release_tiles();
     test_left_half_puts_the_held_window_on_the_left();
     test_side_follows_the_pointer_with_hysteresis_and_no_second_pause();
@@ -311,6 +432,8 @@ int main(void)
     test_a_third_window_joins_as_a_column();
     test_dragging_a_member_over_its_partner_swaps_them();
     test_fixed_size_windows_are_not_offered();
-    puts("pointer-aimed tiling, split groups, framing, make-room and rollback tests passed");
+    test_the_other_side_is_painted_ahead();
+    test_preview_columns_hold_still_while_the_camera_drifts();
+    puts("pointer-aimed tiling, split groups, framing and rollback tests passed");
     return 0;
 }

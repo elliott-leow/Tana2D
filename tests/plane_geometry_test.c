@@ -303,6 +303,10 @@ static void test_simultaneous_multi_neighbor_snap(void)
     for(size_t i=40;i<80;i++) dense[i]=(HWMPlaneRect){200,0,100,188};
     assert(hwm_plane_snap_choose(moving,dense,80,12,12,NULL,&target));
     near(target.point.x,200); near(target.point.y,200); assert(target.contact_count==80);
+    for(size_t i=0;i<80;i++) dense[i]=i%2 ? (HWMPlaneRect){0,200,188,100} : (HWMPlaneRect){200,0,100,188};
+    HWMPlaneSnapTarget last={{200,200},78,1,1,80};
+    assert(hwm_plane_snap_choose(moving,dense,80,12,12,&last,&target));
+    assert(target.neighbor==78 && target.contact_count==80 && target.axis==1 && target.side==1);
 }
 
 /* A quick sweep focuses nothing on the way; slowing, stopping or staying does. */

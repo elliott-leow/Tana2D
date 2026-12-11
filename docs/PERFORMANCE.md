@@ -728,3 +728,36 @@ come back in about 4,200 frames of benchmark since: no frame dropped, the
 worst frame 7 to 9 ms (underlap, render or state save), and helper waits at
 most 1 ms. If it returns, `tick_section` and `command_wait_max_ms` will say
 whether it was the helper.
+
+## Drag and tile CPU measurements, 2026-12-11
+
+The table gives median CPU time for the entire workload across nine runs,
+alternating which build ran first. Both builds used the same optimized
+Clang harness. The baseline was the working tree before this pass, including
+its pending changes. Run `make bench` to repeat the workloads on the current
+tree.
+
+| Workload | Before | After |
+| --- | ---: | ---: |
+| 50,000 simulated drag frames holding a snap | 37.927 ms | 14.711 ms |
+| 50,000 simulated tile previews with an adjacent choice | 36.008 ms | 15.392 ms |
+| 10,000 sparse snap decisions with 256 peers | 158.07 ms | 147.62 ms |
+| 10 snap decisions with 256 peers stacked in two positions | 11.46 ms | 0.13 ms |
+
+The first two workloads use four windows with simulated OS calls and no
+painting. The last two exercise the geometry routine directly. The stacked
+case stresses repeated proposals. Each peer still counts toward contacts
+and can remain the preferred edge. These timings exclude physical input
+latency, application resizing and compositor delivery.
+
+A moving frame now scores the drag once. A still frame continues sampling
+for a tile offer, including when AppKit stops moving a projected window.
+Pointer history keeps enough elapsed time to measure speed at 1–8 kHz.
+The adjacent preview reuses the projected columns and swaps two labels.
+The tile-screen command walks the view once to select its members.
+
+The previously running build's cumulative `strip pacing` counters recorded
+a 407.7 ms menu-bar underlap section and a 502.1 ms window-order event.
+Their causes remain unconfirmed. Future captures distinguish
+`underlap_query` from `underlap_apply`, and `order_labels`, `order_query`
+and `order_apply` from each other.

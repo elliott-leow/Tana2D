@@ -10,13 +10,11 @@ static CGPoint hwm_drag_world_at(struct view *view,CGPoint point)
 }
 /* Snap the raw pointer proposal before submitting the surface and outline
  * together. The grab origin stays raw, so moving away releases the magnet. */
-static bool hwm_drag_present_plane(struct view *view,struct window *window,CGPoint world,bool magnet)
+static bool hwm_drag_present_plane(struct view *view,struct window *window,CGPoint world,bool magnet,const HWMDragSnap *snap)
 {
     if(!view || !window || !isfinite(world.x) || !isfinite(world.y)) return false;
-    HWMDragSnap snap; CGPoint raw=world;
-    bool snapped=magnet && hwm_drag_window==window->id &&
-        hwm_drag_snap_proposal_at(view,window,world,&snap);
-    if(magnet) world=hwm_snap_ease(window->id,raw,snapped,snapped ? snap.point : raw,hwm_now());
+    CGPoint raw=world;
+    if(magnet) world=hwm_snap_ease(window->id,raw,snap!=NULL,snap ? snap->point : raw,hwm_now());
     double began=hwm_now();
     CGRect bounds=hwm_bounds(view); double camera_x=hwm_offset(view,hwm_now()), camera_y=hwm_plane_camera_y(hwm_now()), scale=hwm_plane_scale;
     CGRect base=CGRectMake(round(hwm_plane_project_physical(world.x,camera_x,bounds.origin.x,scale)),
@@ -43,13 +41,15 @@ static bool hwm_drag_present_plane(struct view *view,struct window *window,CGPoi
     window->strip_from_x=world.x; window->strip_from_y=world.y;
     window->strip_last_frame=base; window->strip_last_offset=camera_x; window->strip_last_camera_y=camera_y; window->strip_last_shift=0;
     window->strip_start=hwm_now()-hwm_duration;
-    if(magnet) hwm_drag_preview_apply(view,window,raw,snapped?&snap:NULL);
+    if(magnet) hwm_drag_preview_apply(view,window,raw,snap);
     return true;
 }
 
 static bool hwm_drag_submit_plane(struct view *view,struct window *window,CGPoint world)
 {
-    return hwm_drag_present_plane(view,window,world,true);
+    HWMDragSnap snap;
+    bool snapped=window && hwm_drag_window==window->id && hwm_drag_snap_proposal_at(view,window,world,&snap);
+    return hwm_drag_present_plane(view,window,world,true,snapped ? &snap : NULL);
 }
 
 /* AppKit retains the complete native input stream. If its native anchor moves
@@ -118,6 +118,10 @@ static bool hwm_drag_native_sync(struct view *view,struct window *window)
             hwm_drag_move=world;
             return hwm_drag_submit_plane(view,window,world);
         }
+        // AppKit can stop sending moves when the pointer rests over a tile.
+        // Advance the dwell without sending a redundant surface transform.
+        if(!hwm_drag_native_recovering && (pointer || !hwm_snap_window))
+            hwm_drag_preview_update_at(view,window,world);
         return true;
     }
     CGRect bounds=hwm_bounds(view); double camera_x=hwm_offset(view,hwm_now()),camera_y=hwm_plane_camera_y(hwm_now());
@@ -144,15 +148,16 @@ static bool hwm_drag_native_sync(struct view *view,struct window *window)
     window->strip_start=hwm_now()-hwm_duration;
     hwm_drag_move=world; hwm_drag_move_pending=false;
     HWMDragSnap snap;
-    if(!hwm_drag_native_finishing && !hwm_drag_native_recovering &&
-       hwm_drag_snap_proposal_at(view,window,world,&snap)) {
-        hwm_drag_native_projected=true;
-        return hwm_drag_submit_plane(view,window,world);
+    // A projected release keeps the raw pointer's target. Re-scoring
+    // the magnetized origin could chain a second snap.
+    if(!hwm_drag_native_projected || !hwm_drag_native_finishing) {
+        bool snapped=hwm_drag_snap_proposal_at(view,window,world,&snap);
+        if(snapped && !hwm_drag_native_finishing && !hwm_drag_native_recovering) {
+            hwm_drag_native_projected=true;
+            return hwm_drag_present_plane(view,window,world,true,&snap);
+        }
+        hwm_drag_preview_apply(view,window,world,snapped ? &snap : NULL);
     }
-    /* A projected native release must retain the target computed from the
-     * raw pointer. Re-scoring the magnetized origin can chain a second snap. */
-    if(!hwm_drag_native_projected || !hwm_drag_native_finishing)
-        hwm_drag_preview_update(view,window);
     CGRect visible=presented;
     bool own_batch=!hwm_batch_open; if(own_batch) scripting_addition_batch_begin();
     bool ok=hwm_plane_border_drag(window->id,visible);

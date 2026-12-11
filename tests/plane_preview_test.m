@@ -127,6 +127,25 @@ int main(void) { @autoreleasepool {
     hwm_preview_split_show(halves,2,1,labels); preview_clock+=.1; hwm_preview_render(preview_clock);
     for(int i=0;i<4 && hwm_preview_draws==draws;i++) { preview_clock+=1.0/120; hwm_preview_render(preview_clock); }
     assert(hwm_preview_draws>draws);
+    /* The other side painted ahead: once the shown side is on screen, the
+     * spare surface takes the other, and choosing it is only a swap. */
+    hwm_preview_hide_immediately();
+    hwm_preview_split_show(halves,2,0,labels); hwm_preview_split_ahead(halves,2,1,labels);
+    for(int i=0;i<3;i++) { preview_clock+=.1; hwm_preview_render(preview_clock); }
+    draws=hwm_preview_draws; int shown=hwm_preview_front;
+    assert(hwm_preview_surfaces[1-shown].painted && hwm_preview_surfaces[1-shown].drawn.moving_slot==1);
+    hwm_preview_split_show(halves,2,1,labels); hwm_preview_split_ahead(halves,2,0,labels);
+    preview_clock+=1.0/120; hwm_preview_render(preview_clock);
+    assert(hwm_preview_draws==draws && hwm_preview_front==1-shown); // At once, painting nothing.
+    hwm_preview_split_show(halves,2,0,labels); hwm_preview_split_ahead(halves,2,1,labels);
+    preview_clock+=1.0/120; hwm_preview_render(preview_clock);
+    assert(hwm_preview_draws==draws && hwm_preview_front==shown);
+    // A block of another size is never painted ahead.
+    CGRect wider[]={CGRectMake(0,0,700,900),CGRectMake(712,0,700,900)};
+    hwm_preview_split_ahead(wider,2,1,labels); assert(!hwm_preview_ahead_set);
+    // Any other preview drops what was to be painted ahead.
+    hwm_preview_split_ahead(halves,2,1,labels); assert(hwm_preview_ahead_set);
+    hwm_preview_tile_show(CGRectMake(100,100,400,300)); assert(!hwm_preview_ahead_set);
     colors=CGColorSpaceCreateDeviceRGB();
     canvas=CGBitmapContextCreate(NULL,1200,900,8,0,colors,(CGBitmapInfo)kCGImageAlphaPremultipliedLast);CGColorSpaceRelease(colors);
     hwm_preview_draw_split(canvas,CGSizeMake(1200,900),halves,2,0,labels);
