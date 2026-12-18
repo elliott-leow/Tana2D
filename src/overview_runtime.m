@@ -303,7 +303,7 @@ static void horizontal_overview_done(void)
 }
 
 /* Progress carried on from the last finger report to now, as for a held
- * horizontal swipe (see hwm_held_velocity): frames advance evenly however the
+ * held pan (see HWMHeldLeadMax): frames advance evenly however the
  * reports happen to fall between them. */
 static double hwm_overview_held_progress(double now)
 {

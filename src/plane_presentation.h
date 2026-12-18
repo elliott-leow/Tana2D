@@ -48,9 +48,9 @@ static int hwm_plane_screen_rects(const uint32_t *wids, int count, uint32_t *ids
 extern CGRect SLSWindowIteratorGetBounds(CFTypeRef iterator);
 /* The native bounds (what SLSGetWindowBounds reports) of several windows in
  * one query. found[i] says whether wids[i] was listed. */
-static void hwm_plane_native_bounds(const uint32_t *wids, int count, CGRect *out, bool *found)
+static void hwm_plane_native_bounds(const uint32_t *wids, int count, CGRect *out, CGRect *shown, bool *found)
 {
-    for (int i = 0; i < count; ++i) { found[i] = false; out[i] = CGRectNull; }
+    for (int i = 0; i < count; ++i) { found[i] = false; out[i] = shown[i] = CGRectNull; }
     if (count <= 0) return;
     CFNumberRef stack[64], *numbers = count <= 64 ? stack : malloc(sizeof(*numbers) * (size_t)count);
     if (!numbers) return;
@@ -64,7 +64,7 @@ static void hwm_plane_native_bounds(const uint32_t *wids, int count, CGRect *out
     while (iterator && SLSWindowIteratorAdvance(iterator)) {
         uint32_t wid = SLSWindowIteratorGetWindowID(iterator);
         CGRect bounds = SLSWindowIteratorGetBounds(iterator);
-        for (int i = 0; i < count; ++i) if (!found[i] && wids[i] == wid) { out[i] = bounds; found[i] = true; break; }
+        for (int i = 0; i < count; ++i) if (!found[i] && wids[i] == wid) { out[i] = bounds; shown[i] = SLSWindowIteratorGetScreenRect(iterator); found[i] = true; break; }
     }
     if (iterator) CFRelease(iterator);
     if (query) CFRelease(query);
@@ -109,7 +109,7 @@ static bool hwm_plane_displayed_frame(uint32_t wid, CGRect *out)
 
 /* The displayed rectangles of several windows in one WindowServer round trip.
  * found[i] says whether wids[i] was listed; out[i] is its rectangle. */
-static void hwm_plane_displayed_frames(const uint32_t *wids, int count, CGRect *out, bool *found)
+static inline void hwm_plane_displayed_frames(const uint32_t *wids, int count, CGRect *out, bool *found)
 {
     for (int i = 0; i < count; ++i) { found[i] = false; out[i] = CGRectNull; }
     if (count <= 0) return;

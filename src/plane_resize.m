@@ -35,6 +35,7 @@ static bool hwm_plane_resize_abort_interaction(struct window *window,bool keep_c
     struct view *view=hwm_view();
     if(owned && owned_id==owned->id && view && view_find_window_node(view,owned->id)) {
         hwm_edge_finish(owned,view);
+        if(hwm_edge_changed) hwm_group_resize_finish(view,owned);
     } else if(owned) {
         owned->strip_native_resize_pending=true;
         owned->strip_native_resize_until=hwm_now()+.15;
@@ -46,7 +47,6 @@ static bool hwm_plane_resize_abort_interaction(struct window *window,bool keep_c
     hwm_resize_released_at=0;
     hwm_resize_pointer_generation=0;
     hwm_edge_window=0;
-    hwm_edge_neighbor=0;
     hwm_edge_direction=0;
     hwm_edge_changed=false;
     if(!keep_capture_until_up) atomic_store(&hwm_resize_captured,false);
@@ -221,6 +221,7 @@ static void hwm_plane_resize_input(HWMPlaneResizeInput *input)
             CGRect native=w->frame; SLSGetWindowBounds(g_connection,w->id,&native);
             hwm_edge_window=w->id; hwm_edge_origin=native; hwm_edge_direction=input->direction;
             hwm_edge_world_x=w->strip_world_x; hwm_edge_world_y=w->strip_world_y; hwm_edge_changed=false;
+            hwm_group_resize_begin(view,w,input->direction);
             hwm_nav_pending=false; hwm_nav_window=0;
             hwm_resize_owned=true; hwm_resize_releasing=false;
             hwm_resize_pointer_origin=hwm_resize_pointer=input->point;
@@ -271,7 +272,8 @@ static void hwm_plane_resize_tick(struct view *view,double now)
     }
     HWMPlaneRect target=hwm_plane_resize_target((HWMPlaneRect){hwm_edge_world_x,hwm_edge_world_y,hwm_edge_origin.size.width,hwm_edge_origin.size.height},
         (HWMPlanePoint){hwm_resize_pointer.x-hwm_resize_pointer_origin.x,hwm_resize_pointer.y-hwm_resize_pointer_origin.y},hwm_resize_scale,hwm_edge_direction);
-    CGSize size=CGSizeMake(round(target.width),round(target.height));
+    CGRect limited=hwm_group_resize_limit(CGRectMake(target.x,target.y,target.width,target.height));
+    CGSize size=CGSizeMake(round(limited.size.width),round(limited.size.height));
     if(!CGSizeEqualToSize(size,hwm_resize_requested)) {
         if(!hwm_edge_changed) { hwm_undo_capture(); hwm_edge_changed=true; }
         // Growing near the native display edge needs room for AppKit's size

@@ -79,7 +79,16 @@ static void test_plane_bindings(void) {
     assert([[s actionForKeyCode:1 modifiers:mod] isEqual:@"select-window-alt"]);
     assert([[s actionForKeyCode:17 modifiers:mod] isEqual:@"terminal"]);
     assert([[s actionForKeyCode:13 modifiers:NSEventModifierFlagCommand|NSEventModifierFlagShift] isEqual:@"browser"]);
-    assert(![s actionForKeyCode:11 modifiers:mod]); /* the browser is on Cmd-Shift-W alone */
+    assert([[s actionForKeyCode:11 modifiers:mod] isEqual:@"view-back"]);
+    assert([[s actionForKeyCode:36 modifiers:NSEventModifierFlagCommand|NSEventModifierFlagShift] isEqual:@"maximize"]);
+    assert([[s actionForKeyCode:46 modifiers:mod] isEqual:@"mark-window"]);
+    assert([[s actionForKeyCode:45 modifiers:mod] isEqual:@"view-forward"]);
+    assert([[s actionForKeyCode:14 modifiers:mod|NSEventModifierFlagShift] isEqual:@"tile-marked"]);
+    assert([[s actionForKeyCode:46 modifiers:mod|NSEventModifierFlagShift] isEqual:@"clear-marks"]);
+    assert([[s actionForKeyCode:2 modifiers:mod] isEqual:@"save-view"]);
+    assert([[s actionForKeyCode:38 modifiers:mod] isEqual:@"recall-view"]);
+    assert([[s actionForKeyCode:5 modifiers:mod] isEqual:@"group-windows"]);
+    assert([[s actionForKeyCode:32 modifiers:mod] isEqual:@"return-window"]);
     assert(![s actionForKeyCode:12 modifiers:NSEventModifierFlagCommand]); /* Cmd-Q */
     assert(![s actionForKeyCode:49 modifiers:NSEventModifierFlagCommand]); /* Spotlight */
     assert(![s actionForKeyCode:36 modifiers:NSEventModifierFlagCommand]);

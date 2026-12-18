@@ -53,6 +53,7 @@ class PackagingTests(unittest.TestCase):
             (root / "docs").mkdir(); (root / "docs/SETUP.html").write_text("offline guide")
             script = root / "scripts/package.sh"
             shutil.copy2(PACKAGE, script)
+            shutil.copy2(ROOT / "scripts/tana2d-agent.py",root / "scripts")
             shutil.copyfile("/usr/bin/true", root / "build/tana2d")
             (root / "build/tana2d").chmod(0o755)
             env = os.environ | {"TANA2D_SIGN_ID": "-", "TANA2D_NOTARIZE": "0", "TANA2D_CODESIGN": "/usr/bin/codesign"}
@@ -100,7 +101,7 @@ class PackagingTests(unittest.TestCase):
             result = subprocess.run([str(INSTALL), "--destination", str(destination), "--no-open"], text=True, capture_output=True, env=env)
             self.assertNotEqual(result.returncode, 0); self.assertTrue((destination / "old").is_dir())
     def test_bundle_metadata_and_distribution_scripts_are_present(self):
-        content = PACKAGE.read_text(); self.assertIn("0.6.5", content); self.assertIn("dev.tana2d.manager", content); self.assertIn("--options runtime --timestamp", content); self.assertIn("LSMinimumSystemVersion</key><string>14.0", content); self.assertIn("THIRD-PARTY-NOTICES.txt", content); self.assertIn("docs/SETUP.html", content)
+        content = PACKAGE.read_text(); self.assertIn("0.7.0", content); self.assertIn("dev.tana2d.manager", content); self.assertIn("--options runtime --timestamp", content); self.assertIn("LSMinimumSystemVersion</key><string>14.0", content); self.assertIn("THIRD-PARTY-NOTICES.txt", content); self.assertIn("docs/SETUP.html", content)
         self.assertIn("--destination PATH", INSTALL.read_text()); release = RELEASE.read_text(); self.assertIn("--format zip|dmg", release); self.assertIn("TANA2D_NOTARY_PROFILE", release); self.assertIn('stapler staple "$app"', release); self.assertNotIn('stapler staple "$artifact"', release)
     def test_release_notarizes_a_temporary_zip_then_archives_stapled_app(self):
         with tempfile.TemporaryDirectory() as raw:

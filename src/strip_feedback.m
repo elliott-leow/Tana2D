@@ -467,16 +467,8 @@ static NSColor *hwm_color(NSArray *rgba)
     if(self.wallImage.contents && !self.wallPanel.visible) [self.wallPanel orderFrontRegardless];
 }
 @end
-static double hwm_feedback_nav_time,hwm_feedback_wall_time;
 static _Atomic bool hwm_feedback_pending;
-static bool hwm_show_map=true;
 static uint32_t hwm_feedback_focus_id;
-static bool hwm_feedback_focus_changed;
-static void hwm_feedback_navigation(bool wall)
-{
-    hwm_feedback_nav_time=hwm_now();
-    if(wall) hwm_feedback_wall_time=hwm_now();
-}
 /* The outline does not blink from one window to the next: it travels. Both
  * ends are read afresh each frame, so it stays true while the strip moves. */
 static uint32_t hwm_border_from_id;
@@ -487,7 +479,7 @@ static void hwm_feedback_focus(struct window *previous,struct window *next)
     (void)previous;
     if(next && next->id!=hwm_feedback_focus_id) {
         hwm_border_from_id=hwm_feedback_focus_id; hwm_border_travel_start=hwm_now();
-        hwm_feedback_focus_id=next->id; hwm_feedback_focus_changed=true;
+        hwm_feedback_focus_id=next->id;
     }
     hwm_wake();
 }
@@ -500,7 +492,7 @@ static bool hwm_feedback_animating(double now)
 #include "plane_feedback.m"
 static CGRect hwm_feedback_frame(struct view *view,struct window *w,CGRect screen)
 {
-    if(!w || w->strip_pop || w->strip_close_pending || w->strip_close_ghost || !window_manager_is_window_eligible(w) ||
+    if(!w || w->strip_close_pending || w->strip_close_ghost || !window_manager_is_window_eligible(w) ||
        window_check_flag(w,WINDOW_FULLSCREEN) || window_check_flag(w,WINDOW_MINIMIZE) || w->application->is_hidden) return CGRectNull;
     bool tile=view_find_window_node(view,w->id)!=NULL;
     if(!tile && !window_check_flag(w,WINDOW_FLOAT)) return CGRectNull;
@@ -546,17 +538,36 @@ static void hwm_feedback_tick(struct view *view,double now)
     if(!dynamic && static_valid && hwm_feedback_last && static_generation==hwm_border_generation &&
        static_borders==borders_now && CGRectEqualToRect(static_screen,screen)) return;
     static_valid=!dynamic; static_generation=hwm_border_generation; static_borders=borders_now; static_screen=screen;
+    /* While the camera moves, keep the dims and tab bars where they rested
+     * and mark them hidden. The snapshot then stays equal through a pan, so
+     * it costs the main thread nothing, and nothing trails the windows. */
+    bool camera_moving=hwm_view_in_motion(view,now) || __atomic_load_n(&__pending_gesture,__ATOMIC_RELAXED);
+    static NSArray *rest_dim,*rest_tabs,*rest_asking;
+    bool held=camera_moving && rest_dim;
+    bool borders=hwm_border_mode!=0 && (hwm_border_on() || hwm_plane_fit_active);
+    int shelf_count=hwm_shelf_limit(view)+1;
+    /* Held, with every other input as it was when the held snapshot was
+     * made, the snapshot is that one: an attention outline or dimming kept
+     * a pan building and comparing it on every frame only to find it equal. */
+    static struct { CGRect screen; double viewport,width,radius,spin,dim,parallax; unsigned generation; int shelves; bool borders,valid; } moving;
+    bool same=held && !(hwm_parallax>0) && moving.valid && hwm_feedback_last && moving.generation==hwm_border_generation &&
+              moving.borders==borders && moving.shelves==shelf_count && moving.viewport==bounds.size.width &&
+              moving.width==hwm_border_width && moving.radius==hwm_border_radius && moving.spin==(borders ? hwm_border_spin : 0) &&
+              moving.dim==hwm_dim_strength && moving.parallax==hwm_parallax && CGRectEqualToRect(moving.screen,screen);
+    // As below: a snapshot still on its way leaves the next frame to look again.
+    if(same) { if(atomic_load(&hwm_feedback_pending)) static_valid=false; return; }
     bool expected=false;
     if(!atomic_compare_exchange_strong(&hwm_feedback_pending,&expected,true)) { static_valid=false; return; }
-    NSMutableArray *tabs=[NSMutableArray array],*others=[NSMutableArray array];
+    NSMutableArray *tabs=[NSMutableArray array];
     NSMutableArray *dim=[NSMutableArray array],*asking=[NSMutableArray array];
+    // Held without tab bars, what the windows look like now is not drawn.
+    bool collect=!held || rest_tabs.count;
     /* Members are collected once in traversal order.  The old tab pass found
      * them by walking every tile again for every tabbed column. */
-    NSMutableDictionary *tabMembers=[NSMutableDictionary dictionary];
-    bool borders=hwm_border_mode!=0 && (hwm_border_on() || hwm_plane_fit_active);
+    NSMutableDictionary *tabMembers=collect ? [NSMutableDictionary dictionary] : nil;
     struct window *focus=window_manager_find_window(&g_window_manager,hwm_feedback_focus_id);
     double shown_offset=hwm_rendered_offset, viewport=bounds.size.width;
-    for(struct window_node *n=window_node_find_first_leaf(view->root);n;n=window_node_find_next_leaf(n)) for(int j=0;j<n->window_count;j++) {
+    for(struct window_node *n=collect ? window_node_find_first_leaf(view->root) : NULL;n;n=window_node_find_next_leaf(n)) for(int j=0;j<n->window_count;j++) {
         struct window *w=hwm_tile(n->window_list[j]); if(!w) continue;
         /* hwm_workflow_tab_geometry is true for every member of a tabbed
          * column, including its inactive (hidden) tabs.  Retaining them here
@@ -569,7 +580,7 @@ static void hwm_feedback_tick(struct view *view,double now)
             [members addObject:[NSValue valueWithPointer:w]];
         }
         CGRect shown=hwm_feedback_plane_frame(view,w);
-        bool visible=!hwm_workflow_tab_hidden(w) && !w->strip_pop && !w->strip_close_ghost && !w->strip_close_pending && w->id!=hwm_drag_window &&
+        bool visible=!hwm_workflow_tab_hidden(w) && !w->strip_close_ghost && !w->strip_close_pending && w->id!=hwm_drag_window &&
                      !CGRectIsNull(shown) && CGRectIntersectsRect(shown,screen);
         if(!visible) continue;
         if(hwm_dim_strength>0 && w->id!=hwm_edge_window) [dim addObject:@[@(w->id),[NSValue valueWithRect:shown],@(w==focus)]];
@@ -578,7 +589,7 @@ static void hwm_feedback_tick(struct view *view,double now)
         // Only the focused window needs an outline on the plane.
     }
     // One bar per tabbed column, sitting in the space the layout reserves above it.
-    for(struct window_node *n=window_node_find_first_leaf(view->root);n;n=window_node_find_next_leaf(n)) for(int j=0;j<n->window_count;j++) {
+    for(struct window_node *n=collect ? window_node_find_first_leaf(view->root) : NULL;n;n=window_node_find_next_leaf(n)) for(int j=0;j<n->window_count;j++) {
         struct window *w=hwm_tile(n->window_list[j]); if(!w) continue;
         double y=0,height=0;
         if(!hwm_workflow_tab_geometry(view,w,&y,&height) || hwm_workflow_tab_hidden(w) || CGRectIsNull(w->strip_last_frame)) continue;
@@ -586,13 +597,8 @@ static void hwm_feedback_tick(struct view *view,double now)
         if(!CGRectIntersectsRect(shown,screen)) continue;
         hwm_feedback_append_tab_targets(tabs,tabMembers[@(w->strip_column)],w,shown,screen,y,now);
     }
-    /* While the camera moves, keep the dims and tab bars where they rested
-     * and mark them hidden. The snapshot then stays equal through a pan, so
-     * it costs the main thread nothing, and nothing trails the windows. */
-    bool camera_moving=hwm_view_in_motion(view,now) || __atomic_load_n(&__pending_gesture,__ATOMIC_RELAXED);
-    static NSArray *rest_dim,*rest_tabs,*rest_asking;
     NSArray *dim_out=dim,*tabs_out=tabs,*asking_out=asking;
-    if(camera_moving && rest_dim) { dim_out=rest_dim; tabs_out=rest_tabs; asking_out=rest_asking; }
+    if(held) { dim_out=rest_dim; tabs_out=rest_tabs; asking_out=rest_asking; }
     else if(!camera_moving) {
         [rest_dim release]; rest_dim=[dim copy]; [rest_tabs release]; rest_tabs=[tabs copy];
         [rest_asking release]; rest_asking=[asking copy];
@@ -600,45 +606,35 @@ static void hwm_feedback_tick(struct view *view,double now)
     // Only what is actually drawn goes into the snapshot. An unchanged
     // snapshot is not sent at all, so a still strip costs the main thread nothing
     // however long the tick keeps running (during a drag it runs every frame).
-    bool map=false, wall=false; // An unbounded plane has no strip map or wall flash.
-    bool shelves=false;
-    int shelf_count=hwm_shelf_limit(view)+1;
-    // Shown only while it matters; a still strip sends none of it, so the snapshot stays equal.
-    NSDictionary *shelf_state=shelves ? @{@"show":@YES,@"count":@(shelf_count),@"camera":@(round(hwm_shelf_camera(now)*200)/200),
-                                          @"label":hwm_shelf_label((int)lround(fmax(0,fmin(HWM_SHELVES-1,hwm_shelf_camera(now)))))} : @{@"show":@NO,@"count":@(shelf_count)};
+    // An unbounded plane has no strip map, wall flash or strip shelves.
+    // The colours change only with the border generation.
+    static NSArray *active,*active_end,*inactive,*attention; static unsigned colors_generation; static bool colors_valid;
+    if(!colors_valid || colors_generation!=hwm_border_generation) {
+        [active release]; active=[hwm_rgba(hwm_border_active) retain]; [active_end release]; active_end=[hwm_rgba(hwm_border_active_end) retain];
+        [inactive release]; inactive=[hwm_rgba(hwm_border_inactive) retain]; [attention release]; attention=[hwm_rgba(hwm_border_attention) retain];
+        colors_generation=hwm_border_generation; colors_valid=true;
+    }
     NSMutableDictionary *state=[NSMutableDictionary dictionaryWithDictionary:@{@"screen":[NSValue valueWithRect:screen],
         @"columns":@[],@"total":@1,@"offset":@0,@"viewport":@(bounds.size.width),
-        @"map":@(map),@"wall":@(wall),@"wallRight":@(wall && view->strip_offset>1),@"tabs":tabs_out,@"others":others,@"moving":@(camera_moving && rest_dim!=nil),
-        @"borderWidth":@(hwm_border_width),@"borderRadius":@(hwm_border_radius),@"active":hwm_rgba(hwm_border_active),
-        @"activeEnd":hwm_rgba(hwm_border_active_end),@"inactive":hwm_rgba(hwm_border_inactive),
-        @"attention":asking_out,@"attentionColor":hwm_rgba(hwm_border_attention),@"dim":dim_out,@"dimStrength":@(hwm_dim_strength),
-        @"shelves":shelf_state,@"spin":@(borders ? hwm_border_spin : 0),@"parallax":@(hwm_parallax)}];
+        @"map":@NO,@"wall":@NO,@"wallRight":@NO,@"tabs":tabs_out,@"others":@[],@"moving":@(held),
+        @"borderWidth":@(hwm_border_width),@"borderRadius":@(hwm_border_radius),@"active":active,
+        @"activeEnd":active_end,@"inactive":inactive,
+        @"attention":asking_out,@"attentionColor":attention,@"dim":dim_out,@"dimStrength":@(hwm_dim_strength),
+        @"shelves":@{@"show":@NO,@"count":@(shelf_count)},@"spin":@(borders ? hwm_border_spin : 0),@"parallax":@(hwm_parallax)}];
     if(hwm_parallax>0) {
         // Saturating: however long the strip, the picture never runs out.
         state[@"parallaxX"]=@(round((1-exp(-fmax(0,shown_offset)/(3*fmax(1,viewport))))*2000)/2000);
         state[@"parallaxY"]=@(round(fmax(0,fmin(1,hwm_shelf_camera(now)/(HWM_SHELVES-1)))*2000)/2000);
     }
-    // A dragged or edge-resized window is moved by the pointer every event; an
-    // outline drawn from here would trail it, so it gets none until it lands.
-    bool travelling=false;
-    if(false && borders && focus && focus->id!=hwm_drag_window && focus->id!=hwm_edge_window && !focus->strip_no_border) {
-        CGRect f=hwm_feedback_frame(view,focus,screen);
-        double span=hwm_border_travel_span(), elapsed=now-hwm_border_travel_start;
-        if(!CGRectIsNull(f) && hwm_border_travel && elapsed<span && hwm_border_from_id!=focus->id) {
-            CGRect from=hwm_feedback_frame(view,window_manager_find_window(&g_window_manager,hwm_border_from_id),screen);
-            if(!CGRectIsNull(from)) {
-                double p=hstrip_spring_progress(elapsed,span);
-                f=CGRectMake(from.origin.x+(f.origin.x-from.origin.x)*p,from.origin.y+(f.origin.y-from.origin.y)*p,
-                             from.size.width+(f.size.width-from.size.width)*p,from.size.height+(f.size.height-from.size.height)*p);
-                travelling=true;
-            }
-        }
-        if(!CGRectIsNull(f)) state[@"focus"]=[NSValue valueWithRect:f];
+    moving.valid=held;
+    if(held) {
+        moving.screen=screen; moving.viewport=bounds.size.width; moving.width=hwm_border_width; moving.radius=hwm_border_radius;
+        moving.spin=borders ? hwm_border_spin : 0; moving.dim=hwm_dim_strength; moving.parallax=hwm_parallax; moving.generation=hwm_border_generation;
+        moving.shelves=shelf_count; moving.borders=borders;
     }
-    bool focus_changed=hwm_feedback_focus_changed && state[@"focus"]!=nil; hwm_feedback_focus_changed=false;
-    if(!focus_changed && hwm_feedback_last && [hwm_feedback_last isEqualToDictionary:state]) { hwm_feedback_pending=false; return; }
+    if(hwm_feedback_last && [hwm_feedback_last isEqualToDictionary:state]) { hwm_feedback_pending=false; return; }
     [hwm_feedback_last release]; hwm_feedback_last=[state copy];
-    state[@"focusChanged"]=@(focus_changed && !travelling);
+    state[@"focusChanged"]=@NO; // The plane's outline is drawn by plane_border.m.
     NSDictionary *snapshot=[state copy];
     dispatch_async(dispatch_get_main_queue(),^{ hwm_feedback_pending=false; [[TanaFeedback shared] show:snapshot]; [snapshot release]; });
 }

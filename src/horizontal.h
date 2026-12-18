@@ -37,6 +37,7 @@ void horizontal_plane_action(const char *name);
 #endif
 
 static bool horizontal_hover_allowed(CGPoint point);
+static bool hwm_plane_overlay_owns(uint32_t id);
 static bool horizontal_native_hover(CGPoint point, uint64_t timestamp);
 static void horizontal_activated(struct application *application);
 static void horizontal_unmanaging(struct window *window);
@@ -48,10 +49,14 @@ static void horizontal_mission_control_enter(void);
 static void horizontal_hover_received(struct window *window);
 
 static void horizontal_ordered(uint32_t wid);
+static void horizontal_order_result(void *context);
 
 static void horizontal_reconcile(void);
 
 static void horizontal_focus_requested(uint32_t wid);
+/* WINDOW_FOCUSED named a window that is not tracked: it was missed when it
+ * opened, so the adoption sweep asks for it at once. Any thread. */
+static void horizontal_window_unknown(uint32_t wid);
 
 static void horizontal_focus_transition(struct window *previous,struct window *next);
 static void horizontal_overview_select(uint32_t wid, pid_t pid);
@@ -61,7 +66,6 @@ static void horizontal_event_settle(void);
 /* Whether an event must wait for the last frame's helper reply before it is
  * handled. Input that only moves the camera, and position echoes that are
  * ignored while the camera moves, settle themselves if they read geometry. */
-static void horizontal_replay_native_down(CGEventTapProxy proxy);
 static bool horizontal_event_settles(int type, void *context, int param1);
 /* At most one move notification per window waits in the queue: its handler
  * reads current geometry, never the notification's, so a second one adds

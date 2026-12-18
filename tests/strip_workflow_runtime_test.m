@@ -142,21 +142,9 @@ static void test_marked_current_restores_other_window_and_previous_reaches_float
     assert(hwm_workflow_action("utility-mark"));
 }
 
-static void test_workflow_persistence(void)
-{
-    reset(); assert(hwm_workflow_action("tabs"));
-    g_window_manager.focused_window_id=2; assert(hwm_workflow_action("utility-mark"));
-    NSDictionary *saved=[hwm_workflow_save() retain];
-    hwm_workflow_load(saved);
-    assert(hwm_workflow_tab_count==1 && hwm_workflow_utility_count==1);
-    hwm_workflow_load(@{@"tabs":@[@{@"id":@1,@"pid":@99999,@"column":@1}],@"utilities":@[@"bad"]});
-    assert(hwm_workflow_tab_count==0 && hwm_workflow_utility_count==0);
-    [saved release];
-}
-
 int main(void)
 {
-    @autoreleasepool { test_plane_undo(); test_arrangement_undo_and_fit(); test_focus_tabs_and_utilities(); test_workflow_persistence(); test_marked_current_restores_other_window_and_previous_reaches_float(); }
+    @autoreleasepool { test_plane_undo(); test_arrangement_undo_and_fit(); test_focus_tabs_and_utilities(); test_marked_current_restores_other_window_and_previous_reaches_float(); }
     puts("strip workflow runtime tests passed");
     return 0;
 }

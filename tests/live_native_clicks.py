@@ -23,7 +23,7 @@ assert json.loads(strip('fixture-only')), 'Refusing to run against the normal de
 assert not status()['windows'], 'Close previous disposable fixtures first'
 permissions=json.loads(subprocess.check_output([str(wm),'--check-permissions'],text=True))
 assert permissions['session_unlocked'], 'Unlock the Mac before native input tests'
-assert status()['version']=='0.6.5'
+assert status()['version']=='0.7.0'
 ffm=cmd('config','focus_follows_mouse').strip();report=[]
 try:
  cmd('config','focus_follows_mouse','off');subprocess.run(['open',str(ROOT/'build/Tana2DFixture.app')],check=True)

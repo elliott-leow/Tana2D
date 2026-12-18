@@ -21,7 +21,7 @@
  * text changes swaps faces by alpha in the frame's transaction once the new
  * one is ready, so it never blinks. */
 #include <stdatomic.h>
-enum { HWM_LABELS=32, HWM_LABEL_TEXT=512 };
+enum { HWM_LABELS=96, HWM_LABEL_TEXT=512 };
 #define HWM_LABEL_HEIGHT 26.0
 #define HWM_LABEL_MAX_WIDTH 280.0
 #define HWM_LABEL_MARGIN 10.0 /* from the edges of the window's visible part */
@@ -502,7 +502,7 @@ static bool hwm_plane_label_text(struct window *w,double now,char *out,size_t si
 }
 static bool hwm_plane_label_eligible(struct window *w)
 {
-    return w && w->id!=hwm_drag_window && w->id!=hwm_edge_window && !w->strip_pop && !w->strip_close_ghost && !w->strip_close_pending &&
+    return w && w->id!=hwm_drag_window && w->id!=hwm_edge_window && !w->strip_close_ghost && !w->strip_close_pending &&
            !w->strip_offscreen && !hwm_workflow_tab_hidden(w) && w->application && !w->application->is_hidden &&
            window_manager_is_window_eligible(w) && !window_check_flag(w,WINDOW_FULLSCREEN) && !window_check_flag(w,WINDOW_MINIMIZE);
 }
@@ -511,19 +511,79 @@ static bool hwm_plane_labels_tick(struct view *view,double now)
     static HWMLabelTarget targets[HWM_LABELS];
     size_t count=0;
     double alpha=hwm_paused || hwm_suspended || hwm_overview_active ? 0 : hwm_plane_labels_alpha(hwm_plane_scale);
+    bool marksOnly=alpha<=0 && hwm_label_zoom>0 && !hwm_paused && !hwm_suspended && !hwm_overview_active && hwm_group_any_marked();
+    if(marksOnly) alpha=1;
     CGRect screen=hwm_screen(view);
-    if(alpha>0) for(struct window_node *n=window_node_find_first_leaf(view->root);n && count<HWM_LABELS;n=window_node_find_next_leaf(n)) {
-        for(int j=0;j<n->window_count && count<HWM_LABELS;j++) {
-            struct window *w=hwm_tile(n->window_list[j]);
-            if(!hwm_plane_label_eligible(w)) continue;
-            CGRect frame=hwm_feedback_plane_frame(view,w);
-            if(CGRectIsNull(frame) || !CGRectIntersectsRect(frame,screen)) continue;
-            HWMLabelTarget *t=&targets[count];
-            if(!hwm_plane_label_text(w,now,t->text,sizeof(t->text))) continue;
-            // The title-bar band of hwm_plane_center_click, and a little air.
-            t->wid=w->id; t->frame=frame; t->top=CGRectGetMinY(frame)+fmax(8,32*hwm_plane_scale)+4;
-            t->pid=w->application->pid; ++count;
+    if(alpha>0) {
+        /* Select from the whole viewport, not the first 32 tree entries.
+         * The fixed pool bounds WindowServer resources; focused and hovered
+         * windows win, followed by windows with more visible area. */
+        struct { struct window *window; CGRect frame; double score; bool hovered; } selected[HWM_LABELS];
+        CGPoint cursor=CGPointMake(NAN,NAN);
+        // Only the leading labels need full titles while sweeping. Their
+        // surfaces still move in the same transaction as the windows.
+        bool fast=hwm_plane_gesture.active && hypot(hwm_pan_raw_x-hwm_rendered_offset,hwm_pan_raw_y-hwm_rendered_camera_y)*hwm_plane_scale>12;
+        bool compact=hwm_plane_scale<.3 || fast;
+        if(compact && !fast) SLSGetCurrentCursorLocation(g_connection,&cursor);
+        for(struct window_node *n=window_node_find_first_leaf(view->root);n;n=window_node_find_next_leaf(n)) {
+            for(int j=0;j<n->window_count;j++) {
+                struct window *w=hwm_tile(n->window_list[j]);
+                if(!hwm_plane_label_eligible(w) || (marksOnly && !hwm_group_is_marked(w->id))) continue;
+                CGRect frame=hwm_feedback_plane_frame(view,w);
+                if(CGRectIsNull(frame) || !CGRectIntersectsRect(frame,screen)) continue;
+                CGRect visible=CGRectIntersection(frame,screen);
+                bool hovered=CGRectContainsPoint(visible,cursor);
+                double score=visible.size.width*visible.size.height;
+                if(hwm_group_is_marked(w->id)) score+=5e14;
+                if(w->id==g_window_manager.focused_window_id) score+=1e15;
+                if(hovered) score+=2e15;
+                size_t pos=count;
+                while(pos>0 && selected[pos-1].score<score) --pos;
+                if(pos>=HWM_LABELS) continue;
+                size_t end=count<HWM_LABELS ? count : HWM_LABELS-1;
+                for(size_t k=end;k>pos;k--) selected[k]=selected[k-1];
+                selected[pos]=(__typeof__(selected[0])){w,frame,score,hovered};
+                if(count<HWM_LABELS) ++count;
+            }
         }
+        size_t used=0; CGRect occupied[HWM_LABELS];
+        for(size_t i=0;i<count;i++) {
+            struct window *w=selected[i].window;
+            HWMLabelTarget *t=&targets[used];
+            /* At very small scales the application name is easier to scan;
+             * the window under the pointer retains its full title. */
+            if(compact && !selected[i].hovered && w->id!=g_window_manager.focused_window_id &&
+               w->application->name && w->application->name[0])
+                strlcpy(t->text,w->application->name,sizeof(t->text));
+            else if(!hwm_plane_label_text(w,now,t->text,sizeof(t->text))) continue;
+            if(hwm_group_is_marked(w->id)) {
+                size_t length=strlen(t->text);
+                while(length>sizeof(t->text)-5) {
+                    --length;
+                    while(length>0 && ((unsigned char)t->text[length]&0xc0)==0x80) --length;
+                }
+                memmove(t->text+4,t->text,length);
+                memcpy(t->text,"✓ ",4); t->text[length+4]=0;
+            }
+            t->wid=w->id; t->frame=selected[i].frame;
+            t->top=CGRectGetMinY(t->frame)+fmax(8,32*hwm_plane_scale)+4;
+            t->pid=w->application->pid;
+            if(compact) {
+                CGRect visible=CGRectIntersection(t->frame,screen);
+                double room=fmin(HWM_LABEL_MAX_WIDTH,visible.size.width-2*HWM_LABEL_MARGIN);
+                double top=fmax(t->top,CGRectGetMinY(visible)+HWM_LABEL_MARGIN);
+                if(room<HWM_LABEL_HEIGHT || top+HWM_LABEL_HEIGHT+HWM_LABEL_MARGIN>CGRectGetMaxY(visible)) continue;
+                double width=fmin(room,44+strlen(t->text)*8);
+                CGPoint origin=hwm_label_origin(visible,t->top,CGSizeMake(width,HWM_LABEL_HEIGHT));
+                CGRect box=CGRectInset(CGRectMake(origin.x,origin.y,width,HWM_LABEL_HEIGHT),-3,-3);
+                bool collision=false;
+                for(size_t j=0;j<used;j++) if(CGRectIntersectsRect(box,occupied[j])) { collision=true; break; }
+                if(collision && !selected[i].hovered && w->id!=g_window_manager.focused_window_id) continue;
+                occupied[used]=box;
+            }
+            ++used;
+        }
+        count=used;
     }
     else {
         // Nothing to show and nothing on screen: skip the walk entirely.

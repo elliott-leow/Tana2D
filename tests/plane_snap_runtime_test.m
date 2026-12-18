@@ -361,6 +361,18 @@ static void test_magnet_eases_onto_landing(void)
     hwm_drag_release(&view,moving);
 }
 
+static void test_spatial_index_rebuilds_after_peer_moves(void)
+{
+    snap_scene(1,6);
+    struct window *moving=&windows[0]; HWMDragSnap snap;
+    windows[1].strip_world_x=500;
+    assert(!hwm_drag_snap_proposal_at(&view,moving,CGPointMake(194,100),&snap));
+    windows[1].strip_world_x=300;
+    hwm_snap_index_invalidate();
+    assert(hwm_drag_snap_proposal_at(&view,moving,CGPointMake(194,100),&snap));
+    assert(snap.peer==windows[1].id && snap.point.x==188);
+}
+
 int main(void)
 {
     hwm_motion_scale=0; // These check where the magnet places, not how it gets there.
@@ -378,6 +390,7 @@ int main(void)
         test_release_hysteresis_holds_then_lets_go();
         test_every_contact_gets_a_seam();
         test_command_places_freely();
+        test_spatial_index_rebuilds_after_peer_moves();
         puts("plane snap runtime tests passed");
     }
     return 0;

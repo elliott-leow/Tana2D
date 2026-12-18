@@ -4,7 +4,7 @@
 #include <stdatomic.h>
 #include <assert.h>
 #define kAXEnhancedUserInterface CFSTR("AXEnhancedUserInterface")
-struct application { pid_t pid; AXUIElementRef ref; };
+struct application { pid_t pid; AXUIElementRef ref; bool firefox_ax_unavailable; };
 struct area { double x,y,w,h; };
 struct window_node { int window_count; uint32_t window_list[1]; struct window_node *next; struct area area; };
 struct view { struct window_node *root; bool strip_scrolling; };
@@ -14,6 +14,7 @@ struct window {
     double strip_from_width,strip_from_height,strip_size_sent_at;
     bool strip_initialized,strip_plane_scaled,strip_transform_dirty,strip_native_move_pending,strip_size_pending,strip_native_resize_pending,strip_offscreen;
     CGRect frame,strip_last_frame;
+    double strip_native_verified_at; uint64_t strip_native_verified_epoch;
     CGPoint strip_server_moved; int strip_native_failures; bool strip_native_riding; bool strip_plane_carried;
     bool strip_fullscreen_probe;
 };
@@ -33,13 +34,12 @@ static double hwm_rendered_offset;
 static unsigned hwm_resize_operations;
 static CGRect native[2],shown[2];
 static CGPoint app_position[2];
-static unsigned deferred_native_reads;
+static unsigned deferred_native_reads, snapshot_count;
+static _Atomic unsigned single_reads;
 static bool ax_fail,display_disagrees,ax_clamp_top;
 static _Atomic unsigned position_calls,size_calls;
 static dispatch_queue_t hwm_ax_queue(void) { static dispatch_queue_t q;static dispatch_once_t once;dispatch_once(&once,^{q=dispatch_queue_create("native-zoom-test",DISPATCH_QUEUE_SERIAL);});return q; }
 static void hwm_wake(void) {}
-static bool shield;
-static void hwm_zoom_shield_update(bool visible) { shield=visible; }
 static void hwm_batch_begin_plane(void) {}
 static void hwm_batch_end(void) {}
 static bool hwm_batch_settle(void) { return true; }
@@ -60,16 +60,13 @@ static void hwm_visibility_set(struct window *w,bool hidden,CGRect f) { (void)f;
 static bool hwm_plane_reset_transform(struct window *w) { w->strip_plane_scaled=false;shown[w->id-1]=native[w->id-1];if(display_disagrees)shown[w->id-1].origin.x+=80;return true; }
 static void hwm_plane_reset_transforms(struct window **list,int count) { for(int i=0;i<count;i++) (void)hwm_plane_reset_transform(list[i]); }
 static CGError SLSGetWindowBounds(int c,uint32_t id,CGRect *out) {
-    (void)c;
+    (void)c; ++single_reads;
     if(deferred_native_reads && --deferred_native_reads==0)native[id-1].origin=app_position[id-1];
     *out=native[id-1];return 0;
 }
-static bool hwm_plane_displayed_frame(uint32_t id,CGRect *out) { *out=shown[id-1];return true; }
-static void hwm_plane_displayed_frames(const uint32_t *ids,int count,CGRect *out,bool *found)
-{ for(int i=0;i<count;i++) found[i]=hwm_plane_displayed_frame(ids[i],&out[i]); }
 #define HWM_ZOOM_READ_BOUNDS
-static void hwm_zoom_read_bounds(const uint32_t *ids,int count,CGRect *out,bool *found)
-{ for(int i=0;i<count;i++) found[i]=SLSGetWindowBounds(0,ids[i],&out[i])==0; }
+static void hwm_zoom_read_bounds(const uint32_t *ids,int count,CGRect *out,CGRect *displayed,bool *found)
+{ snapshot_count=count; for(int i=0;i<count;i++) { found[i]=true; out[i]=native[ids[i]-1];displayed[i]=shown[ids[i]-1]; } }
 static unsigned server_moves;
 static void hwm_batch_begin(void) {}
 static bool scripting_addition_move_window(uint32_t id,double x,double y) { ++server_moves;native[id-1].origin=CGPointMake(x,y);return true; }
@@ -129,10 +126,10 @@ static void test_handoff_waits_and_preserves_sizes(void) {
 }
 static void test_native_failure_does_not_block_input(void) {
     reset();assert(hwm_zoom_render_native(&view,10));drain();assert(!hwm_zoom_render_native(&view,11));
-    ax_fail=true;windows[0].strip_world_x+=30;shield=true;
-    assert(hwm_zoom_render_native(&view,12));assert(!shield);drain();
-    shield=true;assert(!hwm_zoom_render_native(&view,13));
-    assert(!shield&&!hwm_plane_selecting&&!windows[0].strip_offscreen&&!windows[1].strip_offscreen);
+    ax_fail=true;windows[0].strip_world_x+=30;
+    assert(hwm_zoom_render_native(&view,12));drain();
+    assert(!hwm_zoom_render_native(&view,13));
+    assert(!hwm_plane_selecting&&!windows[0].strip_offscreen&&!windows[1].strip_offscreen);
 }
 static void test_native_job_waits_for_appkit_and_server_agreement(void) {
     reset();windows[0].strip_plane_scaled=false;deferred_native_reads=3;
@@ -160,7 +157,7 @@ static void test_top_edge_clamp_keeps_the_window_visible(void) {
     assert(server_moves==1 && native[1].origin.y==-449 && windows[1].strip_plane_scaled && shown[1].origin.y==-449);
     assert(!hwm_zoom_render_native(&view,12));
     assert(!windows[1].strip_offscreen && !windows[1].strip_plane_scaled && shown[1].origin.y==-449);
-    assert(!shield);unsigned writes=position_calls;
+    unsigned writes=position_calls;
     assert(!hwm_zoom_render_native(&view,13));assert(position_calls==writes && server_moves==1);
 }
 static void test_pixel_rounding_does_not_restart_projection(void) {
@@ -168,7 +165,7 @@ static void test_pixel_rounding_does_not_restart_projection(void) {
     native[0].origin.x+=.8;native[0].origin.y+=.8;shown[0]=native[0];
     unsigned count=projections;
     for(int i=0;i<8;i++)assert(!hwm_zoom_render_native(&view,12+i*.01));
-    assert(projections==count&&!windows[0].strip_plane_scaled&&!shield);
+    assert(projections==count&&!windows[0].strip_plane_scaled);
 }
 static void test_cancelled_queue_never_issues_position(void) {
     reset();dispatch_semaphore_t gate=dispatch_semaphore_create(0);
@@ -189,7 +186,7 @@ static void test_slow_window_does_not_block_ready_window(void) {
     dispatch_semaphore_t gate=dispatch_semaphore_create(0);
     dispatch_async(hwm_ax_queue(),^{dispatch_semaphore_wait(gate,DISPATCH_TIME_FOREVER);});
     assert(hwm_zoom_render_native(&view,12));
-    assert(!windows[0].strip_offscreen&&!hwm_plane_selecting&&!shield);
+    assert(!windows[0].strip_offscreen&&!hwm_plane_selecting);
     hwm_zoom_cancel_native();dispatch_semaphore_signal(gate);drain();dispatch_release(gate);
 }
 static void test_native_camera_animation_keeps_input_live(void) {
@@ -249,7 +246,51 @@ static void test_two_window_screen_split_resizes_both_apps(void) {
     assert(native[0].origin.x==12 && native[1].origin.x==618);
     assert(!windows[0].strip_plane_scaled && !windows[1].strip_plane_scaled);
 }
+static void test_visible_snapshot(void) {
+    reset();windows[0].strip_world_x=-700;
+    assert(hwm_zoom_render_native(&view,10));drain();
+    assert(snapshot_count==1 && windows[0].strip_offscreen);
+    assert(!hwm_zoom_render_native(&view,11));
+    windows[1].strip_world_x=1400;
+    assert(!hwm_zoom_render_native(&view,12));
+    assert(windows[1].strip_offscreen);
+    windows[0].strip_world_x=0;
+    assert(hwm_zoom_render_native(&view,13));drain();
+    assert(!hwm_zoom_render_native(&view,188170.7));
+    assert(!windows[0].strip_offscreen && 188170.7-windows[0].strip_start>=hwm_duration);
+    assert(snapshot_count==1 && position_calls==2);
+    snapshot_count=0;
+    assert(!hwm_zoom_render_native(&view,188170.72) && snapshot_count==0);
+    windows[0].strip_transform_dirty=true;
+    assert(!hwm_zoom_render_native(&view,188170.74) && snapshot_count==1);
+    // The same app-clamped frame in both reads needs no individual retry.
+    ax_clamp_top=true; windows[0].strip_world_y=-50;
+    assert(hwm_zoom_render_native(&view,188171));drain();single_reads=0;
+    assert(!hwm_zoom_render_native(&view,188172));
+    assert(!single_reads && windows[0].strip_plane_scaled);
+}
+static void test_firefox_without_accessibility(void) {
+    for(unsigned retained=0;retained<=1;retained++) {
+        reset();
+        if(!retained) { CFRelease(windows[0].ref); windows[0].ref=NULL; }
+        app.firefox_ax_unavailable=retained;
+        windows[0].strip_width=560; // A stale saved size cannot be applied via AX.
+        windows[0].strip_height=690;
+        unsigned prior=server_moves;
+        assert(hwm_zoom_render_native(&view,10));
+        drain();
+        for(int i=0;i<3;i++) if(!hwm_zoom_render_native(&view,11+i)) break;
+        assert(server_moves-prior==1+retained);
+        assert(windows[0].strip_width==400 && windows[0].strip_height==600);
+        assert(!windows[0].strip_plane_scaled && !windows[0].strip_offscreen);
+        assert(CGRectEqualToRect(native[0],shown[0]));
+        assert(!size_calls && position_calls==1-retained);
+        app.firefox_ax_unavailable=false;
+    }
+}
 int main(void) { @autoreleasepool {
+    test_firefox_without_accessibility();
+    test_visible_snapshot();
     test_handoff_waits_and_preserves_sizes();test_native_failure_does_not_block_input();
     test_native_job_waits_for_appkit_and_server_agreement();
     test_failed_placement_recovers_without_blocking_other_apps();

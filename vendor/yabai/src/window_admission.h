@@ -35,8 +35,9 @@ static bool window_manager_is_transient_window(struct window *window)
  * settled (WINDOW_ADMIT) before it becomes a tile. */
 static bool window_manager_is_plane_window(struct window *window)
 {
-    return window->is_root && window_can_move(window) && window_level_is_standard(window) &&
-           !window_manager_is_secondary_window(window) && !window_manager_is_transient_window(window);
+    // The level is a WindowServer query; everything else is already known.
+    return window->is_root && window_can_move(window) && !window_manager_is_secondary_window(window) &&
+           !window_manager_is_transient_window(window) && window_level_is_standard(window);
 }
 
 /* A yabai "manage=on" rule is the one explicit override. */

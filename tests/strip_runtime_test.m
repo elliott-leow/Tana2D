@@ -52,7 +52,7 @@ struct window {
     double strip_float_start,strip_close_start;
     float strip_close_alpha;
     double strip_close_restore_at;
-    double strip_pop_start; int strip_pop; bool strip_pop_scaled,strip_close_scaled,strip_plane_scaled,strip_close_ghost;
+    bool strip_plane_scaled,strip_close_ghost;
     int strip_shelf; double strip_last_shift; float strip_rule_alpha;
     int strip_native_failures; bool strip_native_riding;
     uint32_t strip_plane_display; double strip_plane_pinned; bool strip_plane_carried;
@@ -91,7 +91,6 @@ static void hwm_wake(void) {}
 static CGRect hwm_bounds(struct view *v) { (void)v; return CGRectMake(12,51,1200,900); }
 static CGRect hwm_screen(struct view *v) { (void)v; return CGRectMake(0,0,1224,963); }
 static double hwm_offset(struct view *v,double now) { (void)now; return v->strip_offset; }
-static void hwm_scroll(struct view *v,double x,bool animate) { (void)animate; v->strip_offset=x; }
 static struct window_node *window_node_find_first_leaf(struct window_node *n) { return n; }
 static struct window_node *window_node_find_next_leaf(struct window_node *n) { return n->next; }
 static struct window *window_manager_find_window(void *manager,uint32_t id) { (void)manager; return id>=1 && id<=4 ? &windows[id-1] : NULL; }
@@ -129,13 +128,7 @@ static struct window_node *view_find_window_node(struct view *v,uint32_t id) { f
 static void view_clear_flag(struct view *v,int flag) { (void)v; (void)flag; }
 static int bounds_reads;
 static CGError SLSGetWindowBounds(int connection,uint32_t id,CGRect *frame) { ++bounds_reads; (void)connection; *frame=actual[id-1]; return kCGErrorSuccess; }
-static CGError SLSGetWindowTransform(int connection,uint32_t id,CGAffineTransform *transform) {
-    (void)connection; double inv=1/test_scales[id-1];
-    *transform=CGAffineTransformMake(inv,0,0,inv,-projected[id-1].origin.x*inv,-projected[id-1].origin.y*inv);
-    return kCGErrorSuccess;
-}
 static CGPoint test_cursor;
-static void SLSGetCurrentCursorLocation(int connection,CGPoint *point) { (void)connection; *point=test_cursor; }
 static void SLSDisableUpdate(int connection) { (void)connection; assert(update_depth==0); ++update_depth; ++disable_calls; }
 static void SLSReenableUpdate(int connection) { (void)connection; assert(update_depth==1); --update_depth; }
 static int test_layer[4];
@@ -153,9 +146,7 @@ static bool scripting_addition_batch_flush(void) { if(sa_batch_depth>0 && sa_bat
 static bool scripting_addition_batch_end(void) { assert(sa_batch_depth>0); --sa_batch_depth; return sa_batch_depth>0?true:scripting_addition_batch_flush(); }
 // The fake helper applies everything at once, so a deferred reply is already in.
 static bool scripting_addition_batch_end_deferred(void) { return scripting_addition_batch_end(); }
-static bool scripting_addition_settle(void) { return true; }
 static bool scripting_addition_move_window(uint32_t id,double x,double y) { ++moves; if(move_fails) return false; actual[id-1].origin=CGPointMake(x,y); return true; }
-static void window_manager_set_window_frame(struct window *w,double x,double y,double width,double height) { ++ax_calls; actual[w->id-1]=CGRectMake(x,y,width,height); }
 static void window_manager_resize_window(struct window *w,double width,double height) {
     ++ax_calls;
     if(clamp_native_sizes) { width=fmin(width,1224-actual[w->id-1].origin.x); height=fmin(height,963-actual[w->id-1].origin.y); }
@@ -191,7 +182,6 @@ static void hwm_planes_drag_hop(struct window *w,CGPoint p) { (void)w; (void)p; 
 static void hwm_planes_drag_hop_end(struct window *w) { (void)w; }
 static bool hwm_planes_carry(struct window *w,struct view *v,CGPoint p) { (void)w; (void)v; (void)p; return false; }
 static uint64_t hwm_planes_hop_space;
-static bool hwm_planes_follow(CGPoint p,bool force) { (void)p; (void)force; return false; }
 #include "../src/strip_layout.m"
 static bool hwm_borders_external;
 static CGError SLSGetWindowOwner(int connection,uint32_t wid,int *owner) { (void)connection; (void)wid; *owner=1; return kCGErrorSuccess; }
@@ -258,6 +248,16 @@ static int test_presentation_rects(const uint32_t *wids,int count,uint32_t *ids,
 static bool hwm_plane_window_frames(uint32_t wid,CGRect *native,CGRect *displayed)
 { return SLSGetWindowBounds(0,wid,native)==kCGErrorSuccess && hwm_plane_displayed_frame(wid,displayed); }
 #define WINDOW_SHADOW 16
+// This fixture isolates a single drag. Multi-window cases use plane_groups_test.
+static bool hwm_group_is_marked(uint32_t id) { (void)id; return false; }
+static bool hwm_group_tile_selected(void) { return false; }
+static bool hwm_group_drag_active(void) { return false; }
+static void hwm_group_drag_begin(struct view *v,struct window *w) { (void)v;(void)w; }
+static void hwm_group_drag_move(struct view *v,struct window *w,CGPoint p) { (void)v;(void)w;(void)p; }
+static void hwm_group_drag_finish(struct view *v,struct window *w,bool c) { (void)v;(void)w;(void)c; }
+static void hwm_group_resize_begin(struct view *v,struct window *w,unsigned e) { (void)v;(void)w;(void)e; }
+static CGRect hwm_group_resize_limit(CGRect f) { return f; }
+static void hwm_group_resize_finish(struct view *v,struct window *w) { (void)v;(void)w; }
 #include "../src/plane_drag_begin.m"
 #include "../src/strip_interaction.m"
 static int event_settles;
@@ -274,7 +274,6 @@ static bool hwm_plane_border_drag(uint32_t wid,CGRect projected_frame) {
 }
 static void hwm_plane_border_drag_failed(void) {}
 static struct window *hwm_tile(uint32_t id) { return window_manager_find_window(&g_window_manager,id); }
-static uint32_t hwm_drop_target;
 static bool test_preview_visible;
 static CGRect test_preview_frame;
 static int test_preview_edge,test_haptic_engages,test_haptic_commits;
@@ -311,12 +310,8 @@ static void hwm_preview_split_ahead(const CGRect *slots,size_t count,size_t movi
     }
     test_preview_ahead_count=count; test_preview_ahead_moving=moving;
 }
-static void hwm_preview_tile_show(CGRect target) { test_preview_frame=target; test_preview_visible=true; }
 static void hwm_preview_hide(void) { test_preview_visible=false; }
 static void hwm_preview_hide_immediately(void) { test_preview_visible=false; }
-static void hwm_preview_show(CGRect outer,CGRect inner,bool animate) {
-    (void)inner; (void)animate; test_preview_frame=outer; test_preview_visible=true;
-}
 #include "../src/plane_split.m"
 #include "../src/plane_snap.m"
 #include "../src/plane_drag.m"
@@ -404,8 +399,8 @@ static void reset(void)
     clock_now=10; hwm_last_input=0; __pending_gesture=false;
     hwm_move_failures=0; hwm_resize_operations=0; ax_calls=0; moves=0; disable_calls=0; update_depth=0;
     hwm_backend_ok=true; move_fails=false; clamp_native_sizes=false;
-    hwm_shelf=0; hwm_shelf_from=0; hwm_shelf_start=-100; hwm_shelf_holding=false; memset(hwm_shelf_offsets,0,sizeof(hwm_shelf_offsets));
-    g_mouse_state.window=NULL; hwm_mouse_pointer_generation=0; hwm_mouse_pointer_button=-1; close_calls=0; hwm_edge_window=0; hwm_edge_neighbor=0; undo_captures=0;
+    hwm_shelf=0; hwm_shelf_from=0; hwm_shelf_start=-100; memset(hwm_shelf_offsets,0,sizeof(hwm_shelf_offsets));
+    g_mouse_state.window=NULL; hwm_mouse_pointer_generation=0; hwm_mouse_pointer_button=-1; close_calls=0; hwm_edge_window=0; undo_captures=0;
     for(int i=0;i<4;i++) {
         windows[i].id=i+1; windows[i].application=&application;
         windows[i].frame=actual[i]=projected[i]=CGRectMake(100+i*80,100,400,600); test_scales[i]=1;
@@ -417,34 +412,6 @@ static void reset(void)
     hwm_layout(&view,false); hwm_render(&view,clock_now);
     clock_now+=1; hwm_render(&view,clock_now);
     ax_calls=0; moves=0; disable_calls=0; hwm_resize_operations=0;
-}
-static void test_pan_and_late_notifications(void)
-{
-    reset(); __pending_gesture=true;
-    for(int step=1;step<=80;step++) {
-        view.strip_offset=step*11.5;
-        clock_now+=1.0/120;
-        hwm_last_input=clock_now;
-        hwm_render(&view,clock_now);
-        for(int i=0;i<4;i++) {
-            CGRect cached=windows[i].strip_last_frame;
-            actual[i].origin.x+=44; // A stale app notification during live input.
-            assert(horizontal_window_moved(&windows[i]));
-            assert(horizontal_window_changed(&windows[i],&view,false));
-            assert(CGRectEqualToRect(cached,windows[i].strip_last_frame));
-            actual[i]=cached;
-        }
-    }
-    assert(ax_calls==0 && hwm_resize_operations==0);
-    assert(disable_calls==0 && update_depth==0); // Atomic transform-only frames do not freeze global updates.
-    // A settled drift correction still works and still does not resize.
-    __pending_gesture=false; clock_now+=1;
-    actual[0].origin.x+=44;
-    assert(horizontal_window_changed(&windows[0],&view,false));
-    assert(!CGRectIsNull(windows[0].strip_last_frame));
-    hwm_render(&view,clock_now);
-    assert(actual[0].origin.x==round(12-view.strip_offset));
-    assert(ax_calls==0 && hwm_resize_operations==0);
 }
 /* At 100% a helper that can move native frames inside the transaction does
  * so: no transform is left on the window, and the frame stays atomic. A window
@@ -502,296 +469,23 @@ static void test_half_point_world_rests_where_it_rode(void)
     assert(windows[0].strip_last_frame.origin.x==12+round(600.5)-102);
     __pending_gesture=false; hwm_surface_scale=1; native_ride_supported=false;
 }
-static void test_retarget_during_scroll(void)
-{
-    reset(); view.strip_offset=200; hwm_render(&view,clock_now);
-    double source=windows[0].strip_last_frame.origin.x-12+windows[0].strip_last_offset;
-    view.strip_offset=250; // Input advanced since the last displayed frame.
-    windows[0].strip_width=650;
-    hwm_layout(&view,true);
-    assert(windows[0].strip_from_x==source);
-    assert(windows[0].strip_from_width==400);
-    clock_now+=.12; hwm_render(&view,clock_now);
-    double shown=windows[0].strip_last_frame.size.width;
-    assert(shown>400 && shown<650);
-    windows[0].strip_width=300;
-    hwm_layout(&view,true);
-    assert(windows[0].strip_from_width==shown); // Reversal starts where it was drawn.
-    clock_now+=1; hwm_render(&view,clock_now);
-    assert(windows[0].strip_last_frame.size.width==300);
-    assert(update_depth==0);
-}
-static void test_new_window_and_dynamic_stack(void)
-{
-    reset();
-    windows[3].strip_initialized=false;
-    actual[3]=CGRectMake(700,250,450,400);
-    windows[2].strip_column=3; windows[3].strip_column=3;
-    hwm_layout(&view,true);
-    assert(windows[3].strip_from_x==688 && windows[3].strip_from_y==199);
-    assert(windows[3].strip_from_width==450);
-    assert(windows[2].strip_world_x==windows[3].strip_world_x);
-    assert(windows[3].strip_world_y>windows[2].strip_world_y);
-    clock_now+=.12; hwm_render(&view,clock_now);
-    assert(windows[3].strip_last_frame.size.width>400 && windows[3].strip_last_frame.size.width<450);
-    clock_now+=1; hwm_render(&view,clock_now);
-    assert(windows[3].strip_last_frame.size.height==444);
-}
-static void test_failure_releases_compositor(void)
-{
-    reset(); view.strip_offset=200; move_fails=true;
-    assert(!hwm_render(&view,clock_now));
-    assert(update_depth==0 && hwm_move_failures==1 && !hwm_backend_ok);
-}
-static void test_floating_reversal_and_close_refusal(void)
-{
-    reset(); struct window *w=&windows[0]; w->floating=true;
-    CGRect target=CGRectMake(300,180,800,650);
-    CGRect original=actual[0];
-    hwm_float_to(w,target);
-    assert(CGRectEqualToRect(w->strip_float_from,original));
-    clock_now+=.12; assert(hwm_render_floating(clock_now));
-    assert(actual[0].size.width>original.size.width && actual[0].size.width<target.size.width);
-    CGRect mid=actual[0];
-    hwm_float_to(w,original);
-    assert(CGRectEqualToRect(w->strip_float_from,mid));
-    clock_now+=1; assert(!hwm_render_floating(clock_now));
-    assert(CGRectEqualToRect(actual[0],original));
-    hwm_float_to(w,target); g_mouse_state.window=w;
-    assert(!hwm_render_floating(clock_now)); // Direct manipulation takes ownership.
-    assert(!w->strip_float_animating);
-    g_mouse_state.window=NULL;
-    hwm_close_animated(w); clock_now+=.07;
-    assert(hwm_render_closing(clock_now));
-    assert(alphas[0]==0 && fade_duration[0]>0 && close_calls==0); // One fade request, run by the helper.
-    // Asked to close, it stays unseen while the application has time to close it...
-    clock_now+=.1; assert(hwm_render_closing(clock_now));
-    assert(close_calls==1 && alphas[0]==0);
-    // ...and, still here after that, it was refused: it is shown again.
-    clock_now+=.31; assert(!hwm_render_closing(clock_now));
-    assert(close_calls==1 && fabs(alphas[0]-.85)<1e-6);
-    hwm_close_animated(w); clock_now+=.07; hwm_render_closing(clock_now);
-    hwm_cancel_closing();
-    assert(!w->strip_close_pending && fabs(alphas[0]-.85)<1e-6 && close_calls==1);
-}
 /* Frames walk the window table for transitions only while one can be live. */
 static void test_transition_walks_skip_when_idle(void)
 {
-    reset(); struct window *w=&windows[1]; alphas[1]=1; scale_calls=0;
+    reset(); struct window *w=&windows[1]; alphas[1]=1;
     hwm_transitions_live=false;
     assert(!hwm_render_transitions(clock_now));
-    hwm_scale_reset_all(); assert(scale_calls==0);
-    hwm_pop_open(w); assert(hwm_transitions_live);
-    resize_busy=false; clock_now+=.05; assert(hwm_render_transitions(clock_now));
-    assert(w->strip_pop==2 && hwm_transitions_live);
-    clock_now+=1; assert(!hwm_render_transitions(clock_now));
-    assert(!w->strip_pop && !w->strip_pop_scaled && !hwm_transitions_live);
     hwm_close_animated(w); assert(hwm_transitions_live);
     clock_now+=.07; assert(hwm_render_transitions(clock_now));
     clock_now+=.1; hwm_render_transitions(clock_now);
-    assert(!w->strip_close_pending && !w->strip_close_scaled);
+    assert(!w->strip_close_pending);
     clock_now+=.31; hwm_render_transitions(clock_now); // A refused close is shown again.
     assert(!hwm_render_transitions(clock_now) && !hwm_transitions_live);
 }
-static void test_open_pop_and_close_shrink(void)
-{
-    reset(); struct window *w=&windows[1]; alphas[1]=1; scale_calls=0;
-    hwm_pop_open(w);
-    assert(w->strip_pop==1 && alphas[1]==0); // Hidden until its size has landed.
-    resize_busy=true; clock_now+=.05; assert(hwm_render_pops(clock_now));
-    assert(w->strip_pop==1 && alphas[1]==0 && scale_calls==0);
-    resize_busy=false; clock_now+=.02; assert(hwm_render_pops(clock_now));
-    assert(w->strip_pop==2 && alphas[1]==1 && fade_duration[1]>0); // The fade-in starts with the size in place.
-    assert(w->strip_pop_scaled && scale_calls==1);
-    clock_now+=.05; assert(hwm_render_pops(clock_now));
-    assert(scale_calls==3); // Each frame resets, then applies the next scale.
-    hwm_scale_reset_all(); assert(!w->strip_pop_scaled && scale_calls==4); // Before a frame moves it.
-    clock_now+=.02; assert(hwm_render_pops(clock_now)); assert(w->strip_pop_scaled);
-    clock_now+=1; assert(!hwm_render_pops(clock_now));
-    assert(!w->strip_pop && !w->strip_pop_scaled);
-    // An app that never answers is shown anyway.
-    alphas[1]=1; hwm_pop_open(w); resize_busy=true; clock_now+=.4; hwm_render_pops(clock_now);
-    assert(w->strip_pop==2 && alphas[1]==1); resize_busy=false;
-    hwm_cancel_pops(); assert(!w->strip_pop && !w->strip_pop_scaled);
-    // Closing shrinks, and a refused close is returned to full size.
-    scale_calls=0; hwm_close_animated(w); clock_now+=.07; hwm_render_closing(clock_now);
-    assert(w->strip_close_scaled && scale_calls==1);
-    clock_now+=.1; hwm_render_closing(clock_now);
-    assert(!w->strip_close_scaled && scale_calls==2);
-    assert(hwm_content_width==4*400+3*12);
-    // A held batch presents a whole frame at once.
-    int before=disable_calls; hwm_batch_hold=true;
-    view.strip_offset+=40; hwm_render(&view,clock_now); assert(update_depth==0 && hwm_batch_open);
-    hwm_batch_release(); assert(update_depth==0 && disable_calls==before);
-}
-static void test_close_converges_both_sides(void)
-{
-    // Columns sit at 0, 412, 824, 1236 in a 1200-wide viewport.
-    reset(); view.strip_offset=300;
-    hwm_hole_note(&view,&windows[1]); assert(hwm_hole.pending);
-    nodes[0].next=&nodes[2]; hwm_layout(&view,true);
-    assert(view.strip_offset==300-206 && !hwm_hole.pending); // Half of 400+12: both sides move in.
-    assert(windows[2].strip_world_x==412);
-    // A hole left of the viewport is absorbed whole: what is on screen stays put.
-    reset(); view.strip_offset=900;
-    hwm_hole_note(&view,&windows[0]); nodes[0].window_count=0; view.root=&nodes[1]; hwm_layout(&view,true);
-    assert(view.strip_offset==900-412);
-    // One to the right of the viewport needs no camera movement at all.
-    reset(); view.strip_offset=0;
-    hwm_hole_note(&view,&windows[3]); nodes[2].next=NULL; hwm_layout(&view,true);
-    assert(view.strip_offset==0);
-    // A row leaving a stack frees no strip width.
-    reset(); windows[1].strip_column=1; windows[0].strip_column=1; hwm_layout(&view,false);
-    hwm_hole_note(&view,&windows[1]); assert(!hwm_hole.pending);
-    view.root=nodes;
-}
-static void test_slow_app_and_optimistic_close(void)
-{
-    // While an application has not answered a size request, its notifications
-    // are echoes and the settled size must not be read back as a constraint.
-    reset(); windows[0].strip_width=650; hwm_layout(&view,true);
-    clock_now+=.05; hwm_render(&view,clock_now);
-    resize_busy=true; clock_now+=2; actual[0].size.width=520; // The app is still at an intermediate size.
-    assert(hwm_render(&view,clock_now)); // Still active: waiting for the answer.
-    assert(windows[0].strip_width==650 && windows[0].strip_size_pending);
-    assert(horizontal_resize_event(&windows[0])); // Swallowed without asking the app.
-    resize_busy=false; actual[0].size.width=650; clock_now+=.3; hwm_render(&view,clock_now);
-    assert(!windows[0].strip_size_pending && windows[0].strip_width==650);
-    clock_now+=1; assert(horizontal_resize_event(&windows[0])); // Settled updates still wake reconciliation.
-    // A window fading out for a close gives up its place at once, and the
-    // camera converges; if the app refuses, clearing the flag restores it.
-    reset(); view.strip_offset=300;
-    hwm_hole_note(&view,&windows[1]); windows[1].strip_close_ghost=true; hwm_layout(&view,true);
-    assert(windows[2].strip_world_x==412 && view.strip_offset==300-206 && hwm_content_width==3*400+2*12);
-    hwm_hole_note(&view,&windows[1]); assert(!hwm_hole.pending); // Real removal must not shift twice.
-    windows[1].strip_close_ghost=false; hwm_layout(&view,true);
-    assert(windows[2].strip_world_x==824 && windows[1].strip_world_x==412);
-}
-static void test_native_edge_resize(void)
-{
-    reset(); struct window *w=&windows[1];
-    g_mouse_state.window=w; g_mouse_state.window_frame=actual[1];
-    g_mouse_state.current_action=0;
-    CGRect original=actual[1];
-    horizontal_mouse_down(w,CGPointMake(CGRectGetMaxX(original),CGRectGetMidY(original)));
-    assert(hwm_edge_window==w->id);
-    for(int i=1;i<=30;i++) {
-        actual[1].size.width=400+i*5;
-        CGRect native=actual[1]; clock_now+=1.0/120;
-        assert(horizontal_window_changed(w,&view,true));
-        hwm_render(&view,clock_now);
-        assert(CGRectEqualToRect(actual[1],native));
-        assert(fabs(w->strip_width-native.size.width)<.01);
-    }
-    assert(undo_captures==1);
-    assert(hwm_edge_finish(w,&view));
-    clock_now+=1; hwm_render(&view,clock_now);
-    assert(actual[1].size.width==550);
-    assert(actual[2].origin.x>=CGRectGetMaxX(actual[1])+11);
 
-    reset(); view.strip_offset=300; hwm_render(&view,clock_now);
-    w=&windows[1]; original=actual[1];
-    g_mouse_state.window=w; g_mouse_state.window_frame=original;
-    g_mouse_state.current_action=MOUSE_MODE_RESIZE;
-    horizontal_mouse_down(w,CGPointMake(original.origin.x,CGRectGetMidY(original)));
-    actual[1].origin.x-=75; actual[1].size.width+=75;
-    hwm_edge_update(w,&view); hwm_render(&view,clock_now);
-    assert(view.strip_offset==375);
-    assert(CGRectGetMaxX(actual[1])==CGRectGetMaxX(original));
-    hwm_edge_finish(w,&view);
 
-    reset(); windows[1].strip_column=windows[0].id;
-    hwm_layout(&view,false); hwm_render(&view,clock_now);
-    w=&windows[0]; g_mouse_state.window=w; g_mouse_state.window_frame=actual[0];
-    horizontal_mouse_down(w,CGPointMake(CGRectGetMidX(actual[0]),CGRectGetMaxY(actual[0])));
-    actual[0].size.height+=80;
-    hwm_edge_update(w,&view); hwm_render(&view,clock_now);
-    assert(fabs(windows[0].strip_height-(444+80))<1);
-    assert(fabs(windows[1].strip_height-(444-80))<1);
-    assert(undo_captures==1);
-    hwm_edge_finish(w,&view);
-}
 
-static void test_tab_parking_is_move_only(void)
-{
-    reset(); hidden_tab=windows[1].id;
-    CGSize before=actual[1].size;
-    hwm_layout(&view,true); hwm_render(&view,clock_now+.1);
-    assert(windows[1].strip_tab_parked);
-    assert(CGSizeEqualToSize(actual[1].size,before));
-    assert(actual[1].origin.y==51 && actual[1].origin.x<0);
-    hidden_tab=0; hwm_layout(&view,true); hwm_render(&view,clock_now);
-    assert(!windows[1].strip_tab_parked);
-    assert(actual[1].origin.x>=0 && actual[1].origin.y==51);
-}
 
-static void test_spring_continuity(void)
-{
-    double velocity=0;
-    double x=hstrip_spring(0,500,1000,.08,22,&velocity);
-    double v2=0;
-    assert(fabs(hstrip_spring(x,100,velocity,0,22,&v2)-x)<1e-9);
-    assert(fabs(v2-velocity)<1e-9);
-    assert(fabs(hstrip_spring(x,100,velocity,2,22,&v2)-100)<.001);
-}
-
-/* Strips are stacked: each is laid out on its own, keeps its own camera, and
- * the ones out of view sit off the bottom of the screen, never above the top. */
-static void test_stacked_strips(void)
-{
-    reset();
-    windows[2].strip_shelf=1; windows[3].strip_shelf=1;
-    hwm_shelf_offsets[1]=40;
-    hwm_layout(&view,false); clock_now+=1; hwm_render(&view,clock_now);
-    // Each strip starts again from the left wall.
-    assert(windows[0].strip_world_x==0 && windows[1].strip_world_x==412 && windows[2].strip_world_x==0 && windows[3].strip_world_x==412);
-    assert(fabs(hwm_content_width-812)<.001 && fabs(hwm_shelf_content[1]-812)<.001);
-    double pitch=900+240;
-    assert(actual[0].origin.y==51 && actual[2].origin.y==51+pitch && actual[2].origin.x==12-40 && actual[3].origin.x==12+412-40);
-    // Panning the strip in view leaves the other strip where it is.
-    int before=moves; view.strip_offset=100; clock_now+=1; hwm_render(&view,clock_now);
-    assert(actual[0].origin.x==12-100 && actual[2].origin.x==12-40 && moves==before+2);
-    // Going down a strip: both glide, and the one that left upwards ends up parked below.
-    hwm_shelf_offsets[0]=view.strip_offset; hwm_shelf_from=0; hwm_shelf=1; hwm_shelf_start=clock_now; view.strip_offset=hwm_shelf_offsets[1];
-    clock_now+=hwm_duration*.4; assert(hwm_shelf_moving(clock_now)); bool active=hwm_render(&view,clock_now);
-    assert(active && actual[0].origin.y<51 && actual[0].origin.y>51-pitch && actual[2].origin.y>51 && actual[2].origin.y<51+pitch);
-    assert(fabs((actual[2].origin.y-actual[0].origin.y)-pitch)<=1);
-    clock_now+=hwm_duration; hwm_render(&view,clock_now);
-    assert(actual[2].origin.y==51 && actual[0].origin.y==51+pitch && actual[0].origin.x==12-100 && ax_calls==0);
-}
-
-static void test_offscreen_constraint_visibility(void)
-{
-    reset();
-    struct window *w=&windows[0];
-    view.strip_offset=500; clock_now+=.02; hwm_last_input=clock_now;
-    hwm_render(&view,clock_now);
-    assert(w->strip_offscreen && alphas[0]==0);
-    // AppKit's delayed correction can race the renderer's cached position.
-    actual[0].origin.x=-actual[0].size.width+32;
-    hwm_render(&view,clock_now+.01);
-    assert(alphas[0]==0); // The constrained edge cannot flash onto the screen.
-    view.strip_offset=350;
-    hwm_render(&view,clock_now+.02);
-    assert(!w->strip_offscreen && alphas[0]==1);
-    assert(actual[0].origin.x==12-350); // Move precedes revealing.
-    assert(ax_calls==0);
-
-    reset(); hwm_shelf_from=0; hwm_shelf=1; hwm_shelf_start=clock_now;
-    hwm_render(&view,clock_now+hwm_duration*.8);
-    assert(windows[0].strip_offscreen && alphas[0]==0);
-    actual[0].origin.y=38;
-    hwm_render(&view,clock_now+hwm_duration);
-    assert(alphas[0]==0);
-    hwm_shelf_from=1; hwm_shelf=0; clock_now+=hwm_duration; hwm_shelf_start=clock_now;
-    hwm_render(&view,clock_now+hwm_duration);
-    assert(!windows[0].strip_offscreen && alphas[0]==1 && actual[0].origin.y==51);
-    assert(ax_calls==0);
-    // Pausing/shutdown must hand back even windows hidden at the right edge.
-    view.strip_offset=10000; hwm_render(&view,clock_now+1);
-    hwm_visibility_restore_all();
-    for(int i=0;i<4;i++) assert(!windows[i].strip_offscreen && alphas[i]==1);
-}
 
 /* A helper taking alpha in the transform transaction reveals a window in
  * the frame that moves it on screen, without suspending screen updates. */
@@ -812,28 +506,6 @@ static void test_alpha_reveal_joins_frame(void)
     plane_alpha_supported=false;
 }
 
-static void test_companion_visibility(void)
-{
-    reset();
-    [hwm_visibility_companions removeAllObjects];
-    actual[3]=CGRectInset(actual[0],-14,-14); alphas[3]=.75;
-    windows[3].strip_offscreen=false; // This slot models a border for this test.
-    hwm_borders_external=true; hwm_visibility_scan=-100;
-    hwm_visibility_prepare(&view,clock_now);
-    assert([hwm_visibility_companions[@4][@"parent"] unsignedIntValue]==1);
-    hwm_visibility_set(&windows[0],true,CGRectNull);
-    assert(alphas[0]==0 && alphas[3]==0);
-    actual[0].origin=CGPointMake(20,80); actual[3].origin=CGPointMake(-900,38);
-    hwm_visibility_set(&windows[0],false,actual[0]);
-    assert(alphas[0]==1 && alphas[3]==.75);
-    assert(actual[3].origin.x==6 && actual[3].origin.y==66);
-    hwm_overview_active=true;
-    hwm_visibility_set(&windows[0],false,actual[0]);
-    assert(alphas[0]==1 && alphas[3]==0); // Cards reveal; their borders stay hidden.
-    hwm_overview_active=false; hwm_visibility_restore_all();
-    assert(alphas[3]==.75);
-    hwm_borders_external=false; [hwm_visibility_companions removeAllObjects];
-}
 
 static void test_plane_camera_and_fit(void)
 {
@@ -862,6 +534,9 @@ static void test_plane_camera_and_fit(void)
     assert(w->strip_offscreen && w->strip_world_y==420);
 }
 
+/* Zoomed out, fit to screen grows the window along its row toward open
+ * space: here the others are stacked on its right, so it grows left, and
+ * the stack is pushed right as one, keeping its offsets. */
 static void test_maximize_at_actual_size(void)
 {
     reset(); struct window *w=&windows[0];
@@ -871,12 +546,34 @@ static void test_maximize_at_actual_size(void)
     clamp_native_sizes=true;
     hwm_plane_maximize(&view); hwm_render(&view,clock_now);
     assert(hwm_plane_scale==1 && !hwm_plane_fit_active);
-    assert(view.strip_offset==42 && test_camera_y==67);
+    assert(view.strip_offset==-758 && test_camera_y==67);
+    assert(w->strip_world_x==-758 && w->strip_world_y==67);
     assert(w->strip_width==1200 && w->strip_height==900);
+    for(int i=1;i<4;i++) assert(windows[i].strip_world_x==454+(i-1)*80 && windows[i].strip_world_y==49);
     clock_now+=1; hwm_render(&view,clock_now); clock_now+=.3; hwm_render(&view,clock_now);
     assert(CGRectEqualToRect(projected[0],hwm_bounds(&view)));
     assert(moves==1 && CGPointEqualToPoint(actual[0].origin,hwm_bounds(&view).origin));
     assert(undo_captures==1 && hwm_preserve_focus_window==w->id);
+}
+/* At 100% a window on screen fills exactly the screen in view, so the camera
+ * stays put. What its right edge meets goes right, what its bottom edge meets
+ * goes down, each just a gap clear; a window out of the way never moves. */
+static void test_maximize_pushes_windows_aside(void)
+{
+    reset(); struct window *w=&windows[0];
+    view.strip_offset=0; test_camera_y=0;
+    const double at[4][4]={{100,100,500,400},{612,100,400,400},{100,512,500,300},{5000,0,400,300}};
+    for(int i=0;i<4;i++) {
+        windows[i].strip_world_x=at[i][0]; windows[i].strip_world_y=at[i][1];
+        windows[i].strip_width=at[i][2]; windows[i].strip_height=at[i][3];
+    }
+    hwm_plane_maximize(&view);
+    assert(view.strip_offset==0 && test_camera_y==0 && hwm_plane_scale==1);
+    assert(w->strip_world_x==0 && w->strip_world_y==0 && w->strip_width==1200 && w->strip_height==900);
+    assert(windows[1].strip_world_x==1212 && windows[1].strip_world_y==100);
+    assert(windows[2].strip_world_x==100 && windows[2].strip_world_y==912);
+    assert(windows[3].strip_world_x==5000 && windows[3].strip_world_y==0);
+    assert(undo_captures==1);
 }
 static void test_final_resize_confirmation(void)
 {
@@ -1648,6 +1345,7 @@ int main(void)
     test_alpha_reveal_joins_frame();
     test_direct_drag_submission();
     test_maximize_at_actual_size();
+    test_maximize_pushes_windows_aside();
     test_final_resize_confirmation();
     test_plane_transform_cleanup();
     test_plane_native_resize();

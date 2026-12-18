@@ -3,6 +3,8 @@
 #include <stdatomic.h>
 #include "strip_geometry.h"
 #include "plane_geometry.h"
+#include "plane_budget.h"
+#include "plane_order.h"
 #include "strip_columns.h"
 #include "focus_policy.h"
 #include "plane_click_runtime.h"
@@ -20,7 +22,6 @@ extern volatile uint64_t __last_gesture_time;
 static _Atomic bool hwm_ready, hwm_paused;
 static double hwm_screen_stamp=-10; // Usable-screen cache; reset whenever the display, Dock or menu bar reports a change.
 static _Atomic unsigned hwm_workspace_frame_epoch; // The visible-frame cache (plane_controls.m); bumped with that reset.
-static double hwm_display_left;
 static bool hwm_backend_ok = true;
 /* The live plane's Space. With several displays each has a plane of its own
  * (plane_displays.m); this is the one whose camera the globals below hold. */
@@ -29,14 +30,10 @@ static uint64_t hwm_space;
 static HWMDisplayPlanes hwm_planes;
 static void hwm_planes_refresh(void);
 static bool hwm_planes_make_live(struct view *view);
-static HWMPlaneRect hwm_planes_live_display(void);
-static bool hwm_planes_drag_elsewhere(CGPoint point);
 static bool hwm_planes_spills(CGRect frame);
-static bool hwm_planes_switchable(bool force);
-static void hwm_planes_activate(int index);
 static CVDisplayLinkRef hwm_display_link;
 static _Atomic bool hwm_ca_clock_running;
-static _Atomic double hwm_ca_target_time,hwm_display_max_hz;
+static _Atomic double hwm_ca_target_time;
 static void hwm_ca_stop(void);
 static void hwm_ca_rebind(void);
 static dispatch_source_t hwm_fallback_timer;
@@ -46,8 +43,6 @@ static _Atomic double hwm_overview_progress;
 static _Atomic uint64_t hwm_overview_generation;
 static _Atomic unsigned hwm_overview_window_count;
 static void hwm_overview_tick(void);
-static bool hwm_vertical_swiping;
-static uint64_t hwm_vertical_swipe_time;
 static double hwm_vertical_last_progress;
 static void hwm_start_clock(void);
 static bool hwm_tick_pending, hwm_active;
@@ -63,8 +58,8 @@ static double hwm_rubber; // Signed overscroll shown while a finger holds the st
  * report, two, or none, so a steady swipe drawn straight from the latest
  * report advances in uneven steps. Each frame of a held swipe is instead drawn
  * where the fingers are at that frame, carried on from the latest report at
- * the speed they were moving, for no longer than about one report interval. */
-static double hwm_held_velocity, hwm_held_time, hwm_held_lead;
+ * the speed they were moving, for no longer than about one report interval
+ * (hwm_pan_lead_at, hwm_pinch_lead_at). */
 /* How far past the newest report a frame may be drawn. The frame is shown at
  * the vsync the clock named, a whole refresh after the tick; a fixed 12 ms
  * covered that on a 120 Hz panel but left a 60 Hz panel's frames drawn for
@@ -83,44 +78,16 @@ static double hwm_held_lead_max(void)
  * line through two of them read as a huge speed, and the first frames of a
  * pinch leapt ahead of the fingers and then stood still while they caught up. */
 static const double HWMHeldLeadSpan=.02;
-/* The last few reports of the swipe in hand. Reports reach this process
+/* The last few reports of the gesture in hand. Reports reach this process
  * bunched and late by varying amounts, so one report and its neighbour are a
  * poor measure of speed; a line through the last twentieth of a second is not. */
 enum { HWM_HELD_SAMPLES=6 };
-static struct { double time, offset; } hwm_held_samples[HWM_HELD_SAMPLES];
-static int hwm_held_count;
-static void hwm_held_note(double time,double offset)
-{
-    if(hwm_held_count==HWM_HELD_SAMPLES) memmove(hwm_held_samples,hwm_held_samples+1,(HWM_HELD_SAMPLES-1)*sizeof(*hwm_held_samples));
-    else ++hwm_held_count;
-    hwm_held_samples[hwm_held_count-1].time=time; hwm_held_samples[hwm_held_count-1].offset=offset;
-}
-/* Where the fingers have brought the strip by `time`, less the latest report. */
-static double hwm_held_lead_at(double time,double latest)
-{
-    if(hwm_held_count<2) return 0;
-    double newest=hwm_held_samples[hwm_held_count-1].time, st=0, sx=0, stt=0, stx=0; int n=0;
-    double oldest=0;
-    for(int i=hwm_held_count-1;i>=0 && newest-hwm_held_samples[i].time<=.05;i--) {
-        double t=hwm_held_samples[i].time-newest, x=hwm_held_samples[i].offset;
-        st+=t; sx+=x; stt+=t*t; stx+=t*x; ++n; oldest=t;
-    }
-    double spread=n*stt-st*st;
-    if(n<3 || -oldest<HWMHeldLeadSpan || !(spread>1e-9)) return 0;
-    double speed=(n*stx-st*sx)/spread, at_newest=(sx-speed*st)/n;
-    hwm_held_velocity=speed;
-    double ahead=fmax(0,fmin(HWMHeldLeadMax,time-newest));
-    // Never further from the latest report than the fingers could have travelled since.
-    double lead=at_newest+speed*ahead-latest, limit=fabs(speed)*(HWMHeldLeadMax+.004);
-    return fmax(-limit,fmin(limit,lead));
-}
 /* The plane's three-finger pan, resampled the same way on both axes. The
  * camera the gesture integrates is the latest report (hwm_pan_raw); each frame
  * is drawn at that plus how far the fingers have moved by the frame's vsync. */
 static bool hwm_pan_raw_valid;
 static double hwm_pan_raw_x,hwm_pan_raw_y;
 static double hwm_pan_raw_handled; // When the last report was taken in, on the frame clock.
-static uint64_t hwm_pan_stale_releases; // Lifts handled with no frame drawn since the last report.
 #include "plane_pan_resample.h"
 static HWMPanResampler hwm_pan_resampler;
 static HWMPanPresenter hwm_pan_presenter; // Reset with the resampler when a pan begins or ends.
@@ -147,26 +114,20 @@ static double hwm_event_time(CGEventRef event,double now)
     double stamp=(double)CGEventGetTimestamp(event)/1e9;
     return stamp<=now && now-stamp<.05 ? stamp : now;
 }
-static bool hwm_swiping_columns; // A swipe has already found its first column.
 static int hwm_snap = 2; // 0 free, 1 column edges, 2 centre the nearest column
-static double hwm_magnet = .1; // Pull toward a centred column while the strip is held.
 static double hwm_snap_threshold = .15; // Share of the way to the next column that commits a swipe to it.
 static double hwm_swipe_gain = 1.15; // Strip travel per unit of finger travel.
 static double hwm_pinch_gain = 1.35; // Zoom (in log scale) per unit of trackpad magnification.
-static double hwm_snap_origin; // Where the strip rested when the current swipe began.
 static int hwm_focus_follow = 2; // After the strip is moved: 0 leave focus, 1 focus the window brought to the centre, 2 the one under the pointer.
 static void hwm_focus_follow_to(struct view *view,double offset);
 static bool hwm_settle_pending; // A wheel pan has no release event; settle when it goes quiet.
-static int hwm_new_placement; // 0 centre gap, 1 beside focused, 2 strip end
 static uint32_t hwm_nav_window; // Keyboard navigation cursor; leads the reported focus.
 static double hwm_nav_time;
 static bool hwm_nav_pending;
 static bool hwm_nav_automatic;
 static void hwm_nav_flush(void);
-static void hwm_preview_show(CGRect target,CGRect start,bool animate);
-static bool hwm_move_column(struct view *view,struct window *window,int mode);
 static bool hwm_place(struct view *view,uint32_t source,uint32_t target,HStripPlacement placement,bool commit,CGRect *preview);
-static double hwm_snap_target(struct view *view,double desired,double viewport,bool swipe);
+static double hwm_snap_target(struct view *view,double desired,double viewport);
 static NSString *hwm_terminal_command, *hwm_browser_command;
 static double hwm_config_mtime;
 static void hwm_config_poll(void);
@@ -264,6 +225,18 @@ static double hwm_camera_launch,hwm_camera_rate;
 static _Atomic bool hwm_plane_selecting;
 /* Browsing owns input; live app windows are always native and unscaled. */
 #define HWM_NATIVE_ZOOM 1
+#include "plane_input_guard.h"
+#include "plane_history.h"
+#include "plane_groups.h"
+static HWMInputGuard hwm_input_guard;
+static void hwm_snap_index_invalidate(void);
+static void hwm_record_place(struct view *view);
+static void hwm_drag_overview(struct view *view,bool enter);
+static bool hwm_drag_overview_active;
+static void hwm_agent_list(FILE *rsp);
+static void hwm_go_to_window(uint32_t wid);
+static double hwm_now(void);
+static bool hwm_guarded(void) { return hwm_guard_active(&hwm_input_guard,hwm_now()); }
 static bool hwm_zoom_workspace;
 static uint32_t hwm_zoom_buttons;
 static bool hwm_zoom_render_native(struct view *view,double now);
@@ -292,15 +265,8 @@ static bool hwm_plane_fit_active;
 static bool hwm_magnetic_centering=false;
 static bool hwm_auto_center=true,hwm_pan_momentum=true;
 static double hwm_auto_center_radius=200;
-static void hwm_plane_set_camera(struct view *view,double x,double y,bool animate);
-static void hwm_plane_fit_all(struct view *view);
-static void hwm_plane_fit_focused(struct view *view);
 static void hwm_plane_actual_size(struct view *view);
 static void hwm_plane_arrange_grid(struct view *view);
-static void hwm_feedback_navigation(bool wall);
-static void hwm_feedback_focus(struct window *previous,struct window *next);
-static void hwm_feedback_tick(struct view *view,double now);
-static void hwm_feedback_hide(void);
 static _Atomic bool hwm_pointer_focus=false;
 static uint64_t hwm_frames, hwm_slow_frames, hwm_move_failures, hwm_resize_operations;
 static _Atomic uint64_t hwm_key_actions;
@@ -308,8 +274,6 @@ static double hwm_max_frame_ms;
 static double hwm_last_input;
 static uint32_t hwm_resize_window;
 static _Atomic uint32_t hwm_drag_window;
-static uint32_t hwm_drop_target;
-static HStripPlacement hwm_drop_placement;
 static CGPoint hwm_drag_point;
 static double hwm_drag_tick_time;
 static bool hwm_drag_camera_owned;
@@ -329,13 +293,12 @@ static double hwm_prof_mark(int slot,double since) { double t=hwm_now(), ms=(t-s
 static uint64_t hwm_tick_posted;
 static uint64_t hwm_tick_late, hwm_frames_dropped, hwm_stalls;
 static double hwm_tick_latency_max_ms, hwm_tick_latency_total_ms, hwm_frame_gap_max_ms, hwm_stall_max_ms;
+static const char *hwm_tick_reason="idle";
 static double hwm_tick_previous; static bool hwm_tick_previous_active;
 static double hwm_drawn_time; // When a frame was last actually drawn.
 // Windows under the menu bar (menu_bar_underlap.m).
 static double hwm_underlap_bar_stamp;
 static void hwm_underlap_sync(struct view *view,double now,bool frame);
-static void hwm_underlap_rest(double now);
-static void hwm_underlap_release_all(void);
 static int hwm_stall_type=-1;
 // event_section_name and _ms of the longest stall, if one was named.
 static const char *hwm_stall_section;
@@ -449,59 +412,44 @@ static bool hwm_focus_after_scroll;
 static volatile sig_atomic_t hwm_stop_requested;
 static void hwm_shutdown(void);
 static void hwm_save_state(void);
-static void hwm_save_state_now(bool wait);
-static bool hwm_load_state(void);
 static bool hwm_state_pending;
 static bool hwm_resume_load_state;
 static void hwm_hold_focus(void);
-static void hwm_undo_capture(void);
-static bool hwm_undo_restore(void);
 static bool hwm_named_action(const char *name);
 static TanaConfig *hwm_config;
 static NSArray *hwm_width_presets(void);
-static bool hwm_config_reload(bool announce);
 static bool hwm_hot_reload=true;
 static NSArray *hwm_config_problems;
 static double hwm_overview_duration=.34, hwm_overview_dim=.38;
-static void hwm_spawn(NSString *command);
 static void hwm_apply_app_rule(struct window *window);
 static void hwm_apply_app_rule_now(struct window *window);
 static void hwm_config_begin(void);
-static void hwm_menu_refresh_bindings(void);
 static struct window *hwm_tile(uint32_t wid);
 static double hwm_rendered_offset, hwm_rendered_camera_y; // The camera of the frame last drawn.
 static int hwm_shelf_limit(struct view *view);
-static NSString *hwm_shelf_label(int shelf);
 static struct window_node *hwm_slot(struct window_node *node);
 static void hwm_shelf_go(int target,bool focus);
-static void hwm_shelf_gesture(CGEventRef event);
 static bool hwm_render_shelf_floats(struct view *view,double now);
-static int hwm_vertical_mode; // 0: a vertical swipe opens the overview. 1: it changes strip. 2: the same, reversed.
-static double hwm_feedback_shelf_time;
-static bool hwm_extras_action(const char *name);
 static void hwm_ipc_layout(struct view *view);
 static _Atomic int hwm_key_capture; // The next key press names a mark: 1 to set it, 2 to go to it.
 static _Atomic uint64_t hwm_key_capture_time;
 static bool hwm_mark_apply(int code,int mode);
 static void hwm_attention_apps(NSArray *pids);
-static void hwm_attention_seen(struct window *focused);
-static void hwm_attention_poll(double now);
 static void hwm_helper_reload(void);
-static void hwm_helper_tick(double now);
 static int hwm_helper_attempts;
 static bool hwm_auto_pip=true;
 static double hwm_center_target(struct view *view,struct window *w);
 static void hwm_place_unplaced(struct view *view);
-static void hwm_action(int action);
-static bool hwm_feedback_animating(double now);
-static void hwm_focus_any(struct window *w);
 static struct window *hwm_action_window(void);
-static void hwm_arrangement_window_opened(void);
 static void hwm_apply_rule(struct window *w,bool full,bool late);
+static void hwm_focus_history_note(uint32_t wid); // plane_find.m
+/* Repairs and finder use, reported by `strip status`; counted in the sweep,
+ * the adoption pass, hwm_place_new and plane_find.m. */
+static uint64_t hwm_adopt_asks,hwm_adopt_late_placed,hwm_alpha_repairs,hwm_reveal_repairs,hwm_alpha_resyncs,hwm_tidy_runs,hwm_find_jumps;
 
-enum hwm_action { HWM_EVENT, HWM_TOUCH_FRAME, HWM_PINCH_FRAME, HWM_PLANE_PICK, HWM_PLANE_RESIZE, HWM_PLANE_INTERRUPT, HWM_LEFT, HWM_RIGHT, HWM_MOVE_LEFT, HWM_MOVE_RIGHT,
+enum hwm_action { HWM_EVENT, HWM_MARK_CLICK, HWM_TOUCH_FRAME, HWM_PINCH_FRAME, HWM_PLANE_PICK, HWM_PLANE_RESIZE, HWM_PLANE_INTERRUPT, HWM_LEFT, HWM_RIGHT, HWM_MOVE_LEFT, HWM_MOVE_RIGHT,
                   HWM_FLOAT, HWM_FULL, HWM_CENTER, HWM_HOME, HWM_PAUSE, HWM_REFLOW, HWM_QUIT, HWM_CLOSE, HWM_TERMINAL, HWM_BROWSER,
-                  HWM_MOVE_FIRST, HWM_MOVE_LAST, HWM_OVERVIEW_FILTER, HWM_OVERVIEW_DRAG, HWM_OVERVIEW_HIGHLIGHT, HWM_OVERVIEW, HWM_OVERVIEW_GESTURE, HWM_OVERVIEW_CANCEL, HWM_OVERVIEW_POINTER, HWM_OVERVIEW_KEY, HWM_CANCEL_DRAG, HWM_NAMED_ACTION, HWM_APPLY_RULE, HWM_TAB_SELECT, HWM_MARK_KEY, HWM_ATTENTION, HWM_APPLY_RULE_LATE };
+                  HWM_MOVE_FIRST, HWM_MOVE_LAST, HWM_OVERVIEW_FILTER, HWM_OVERVIEW_DRAG, HWM_OVERVIEW_HIGHLIGHT, HWM_OVERVIEW, HWM_OVERVIEW_GESTURE, HWM_OVERVIEW_CANCEL, HWM_OVERVIEW_POINTER, HWM_OVERVIEW_KEY, HWM_CANCEL_DRAG, HWM_NAMED_ACTION, HWM_APPLY_RULE, HWM_TAB_SELECT, HWM_MARK_KEY, HWM_ATTENTION, HWM_APPLY_RULE_LATE, HWM_POPUP_READY, HWM_FIREFOX_UNAVAILABLE };
 
 static double hwm_now(void) { return (double) read_os_timer() / (double) read_os_freq(); }
 #include "plane_multitouch.m"
@@ -572,10 +520,18 @@ static CGRect hwm_screen(struct view *view)
     bool moving=hwm_camera_animating || view->strip_scrolling || hwm_plane_y_scrolling || g_mouse_state.window || hwm_drag_window ||
                 __atomic_load_n(&__pending_gesture,__ATOMIC_RELAXED);
     if(view->sid!=sid || (now-hwm_screen_stamp>2 && !(moving && hwm_screen_stamp>0))) {
-        sid=view->sid; hwm_screen_stamp=now;
         uint32_t display=space_display_id(view->sid);
-        frame=display_bounds_constrained(display, false);
-        hwm_display_left=CGDisplayBounds(display).origin.x;
+        CGRect fresh=display_bounds_constrained(display, false);
+        bool usable=display && !CGRectIsNull(fresh) && isfinite(fresh.origin.x) && isfinite(fresh.origin.y) &&
+                    fresh.size.width>=100 && fresh.size.height>=100;
+        /* Around a wake or a display change the desktop can briefly have no
+         * display. An empty screen made every window "off screen": all were
+         * made transparent, and at rest nothing drew them again. Keep the
+         * last good rectangle and ask again in a fifth of a second. */
+        sid=view->sid; hwm_screen_stamp=now;
+        if(usable || !(frame.size.width>=100 && frame.size.height>=100)) {
+            frame=fresh;
+        } else hwm_screen_stamp=now-1.8;
     }
     return frame;
 }
@@ -588,7 +544,6 @@ static CGRect hwm_bounds(struct view *view)
     frame.size.height = fmax(100, frame.size.height-view->top_padding-view->bottom_padding);
     return frame;
 }
-static double hwm_content_width;
 static double hwm_max_offset(void)
 {
     /* A plane has no final column and no left edge. Kept as a compatibility
@@ -624,10 +579,7 @@ static double hwm_offset(struct view *view, double now)
 {
     if(!hwm_view_live(view)) return view ? view->strip_offset : 0;
     hwm_plane_camera_sample(view,now);
-    if (!view->strip_scrolling) {
-        if(hwm_held_lead==0 || hwm_rubber || !__atomic_load_n(&__pending_gesture,__ATOMIC_RELAXED)) return view->strip_offset+hwm_rubber;
-        return view->strip_offset+hwm_held_lead;
-    }
+    if (!view->strip_scrolling) return view->strip_offset+hwm_rubber;
     double elapsed=now-view->strip_scroll_start;
     double value=hstrip_spring(view->strip_from_offset,view->strip_target_offset,hwm_scroll_initial_velocity,
                               elapsed,hwm_scroll_omega/fmax(.15,hwm_motion_scale),&hwm_scroll_current_velocity);
@@ -649,7 +601,6 @@ static void hwm_scroll(struct view *view, double target, bool animate)
     hwm_rubber=0;
     hwm_scroll_initial_velocity=hwm_release_velocity?release:hwm_scroll_current_velocity;
     hwm_release_velocity=false;
-    hwm_feedback_navigation(target<0 || target>hwm_max_offset());
     // A placement aimed at the old camera must not land during the new motion.
     if(fabs(hwm_clamp_offset(target)-view->strip_target_offset)>.25) hwm_zoom_cancel_native();
     view->strip_target_offset = hwm_clamp_offset(target);
@@ -1064,9 +1015,9 @@ static bool horizontal_flush_node(struct window_node *node)
 
 static uint32_t hwm_edge_window;
 #include "strip_feedback.m"
-static bool hwm_view_in_motion(struct view *view,double now);
 #define HWM_PROF_BORDER_PAINT_ENABLED 1
 #include "plane_border.m"
+static double hwm_rendered_offset,hwm_rendered_camera_y;
 #include "plane_labels.m"
 #include "strip_interaction.m"
 #include "strip_visibility.m"
@@ -1146,7 +1097,7 @@ static bool horizontal_event_settles(int type,void *context,int param1)
     /* The housekeeping sweep settles itself before it asks WindowServer
      * anything, and it does not while frames are being drawn; a title
      * change reads no geometry at all. Both arrive throughout a gesture. */
-    if(type==HORIZONTAL_RECONCILE || type==WINDOW_TITLE_CHANGED) return false;
+    if(type==HORIZONTAL_RECONCILE || type==HORIZONTAL_ORDER_RESULT || type==WINDOW_TITLE_CHANGED) return false;
     /* A frame of a held pan or pinch moves the camera over windows whose
      * geometry it already knows. Waiting for Dock to acknowledge the previous
      * frame before drawing the next made every frame wait on Dock's
@@ -1157,10 +1108,25 @@ static bool horizontal_event_settles(int type,void *context,int param1)
     if(type==HORIZONTAL_TICK && (__atomic_load_n(&__pending_gesture,__ATOMIC_RELAXED) || hwm_pinch_raw_valid || atomic_load(&hwm_workspace_browsing)) &&
        !hwm_drag_window && !hwm_edge_window && !hwm_resize_owned && !g_mouse_state.window) return false;
     if(type!=HORIZONTAL_INPUT) return true;
-    if(param1==HWM_TOUCH_FRAME || param1==HWM_PINCH_FRAME) return false;
+    if(param1==HWM_TOUCH_FRAME || param1==HWM_PINCH_FRAME || param1==HWM_POPUP_READY) return false;
     return !(param1==HWM_EVENT && context &&
              (CGEventGetType((CGEventRef)context)==kCGEventScrollWheel ||
               (CGEventGetType((CGEventRef)context)==29 && CGEventGetIntegerValueField((CGEventRef)context,110)==8)));
+}
+/* After a failed helper batch (hwm_alpha_resync): every plane window's alpha
+ * as its state says it should be, in one batch. A window mid-fade lands at
+ * the end of its fade at once; nothing is left transparent by mistake. */
+static void hwm_alpha_resync_flush(void)
+{
+    hwm_alpha_resync=false; ++hwm_alpha_resyncs;
+    scripting_addition_batch_begin();
+    table_for(struct window *w,g_window_manager.window, {
+        struct view *home=window_manager_find_managed_window(&g_window_manager,w);
+        if(!home || home->layout!=VIEW_STRIP || !w->strip_initialized) continue;
+        float alpha=w->strip_offscreen || w->strip_close_pending || w->strip_close_restore_at>0 ? 0 : hwm_window_alpha(w);
+        if(!scripting_addition_set_opacity(w->id,alpha,0)) { hwm_alpha_resync=true; break; }
+    })
+    if(!scripting_addition_batch_end()) hwm_batch_failed();
 }
 static int hwm_backend_misses;
 static void horizontal_tick(void)
@@ -1169,8 +1135,6 @@ static void horizontal_tick(void)
     uint64_t wake_generation=__atomic_load_n(&hwm_wake_generation,__ATOMIC_SEQ_CST);
     hwm_tick_wake_generation=wake_generation;
     if (hwm_stop_requested) { hwm_shutdown(); return; }
-    // The camera panel is no longer shown; zoom is driven by gestures and shortcuts.
-    hwm_plane_controls_update(false,hwm_plane_scale);
     if(hwm_resize_owned && (hwm_paused || hwm_suspended || hwm_overview_active)) hwm_plane_resize_tick(hwm_view(),hwm_now());
     if (!hwm_ready || hwm_paused || hwm_suspended || mission_control_is_active()) {
         // Paused, locked or not started: nothing is drawn, so the display
@@ -1205,6 +1169,7 @@ static void horizontal_tick(void)
         if (!hwm_backend_ok) { if (++hwm_backend_misses >= 3) hwm_helper_reload(); hwm_tick_idle(wake_generation); return; }
         hwm_backend_misses = 0;
         if(hwm_helper_attempts || hwm_helper_lost_shown) { hwm_helper_attempts=0; hwm_helper_lost_shown=false; hwm_hud(@"Window helper reconnected"); hwm_menu_status(); }
+        hwm_alpha_resync=true; // A restarted Dock dropped every alpha record as well.
         /* A Dock that restarted took with it every presentation override its
          * helper had set, and windows fell back to their native anchors.
          * Nothing moved in the plane, so place every window again. */
@@ -1223,8 +1188,7 @@ static void horizontal_tick(void)
         hwm_plane_gesture.active=false;
         hwm_focus_after_scroll = true;
     }
-    // Where the fingers are as this frame is drawn; see hwm_held_velocity.
-    hwm_held_lead=0;
+    // Where the fingers are as this frame is drawn; see HWMHeldLeadMax.
     if(hwm_plane_gesture.active && hwm_pan_raw_valid && __atomic_load_n(&__pending_gesture,__ATOMIC_RELAXED)) {
         double lead_x,lead_y; hwm_pan_lead_at(hwm_frame_time(start),&lead_x,&lead_y);
         hwm_plane_set_camera(view,hwm_pan_raw_x+lead_x,hwm_pan_raw_y+lead_y,false);
@@ -1237,7 +1201,7 @@ static void horizontal_tick(void)
     if(hwm_settle_pending && start-hwm_last_input>.09) {
         hwm_settle_pending=false;
         if(!hwm_drag_window && !__atomic_load_n(&__pending_gesture,__ATOMIC_RELAXED)) {
-            hwm_scroll(view,hwm_snap_target(view,view->strip_offset,hwm_bounds(view).size.width,false),true);
+            hwm_scroll(view,hwm_snap_target(view,view->strip_offset,hwm_bounds(view).size.width),true);
             hwm_focus_follow_to(view,view->strip_target_offset);
         }
     }
@@ -1264,7 +1228,6 @@ static void horizontal_tick(void)
     hwm_presented=frame;
     // Everything this frame changes is presented together.
     hwm_batch_hold=true;
-    hwm_scale_reset_all();
     struct window *edge;
     EVENT_SECTION("drag_resize",
                   hwm_drag_autoscroll(view,start);
@@ -1272,26 +1235,30 @@ static void horizontal_tick(void)
                   edge=window_manager_find_window(&g_window_manager,hwm_edge_window);
                   if(edge && !hwm_resize_owned) hwm_edge_update(edge,view));
     mark=hwm_prof_mark(HWM_PROF_DRAG,mark);
-    bool active;
-    EVENT_SECTION("render", active = hwm_render(view, frame) || edge!=NULL || hwm_drag_window!=0);
-    EVENT_SECTION("split", active |= hwm_tile_split_tick(view,start));
+    bool active, render_pending=false;
+    EVENT_SECTION("render", render_pending = hwm_render(view, frame); active = render_pending || edge!=NULL || hwm_drag_window!=0);
+    // Name the first reason a frame requested another refresh. This also
+    // distinguishes an animation from a new wake arriving during a tick.
+    hwm_tick_reason=render_pending ? "render" : active ? "pointer" : "idle";
+    EVENT_SECTION("split", if(hwm_tile_split_tick(view,start) && !active) { active=true; hwm_tick_reason="split"; });
     mark=hwm_prof_mark(HWM_PROF_RENDER,mark);
     EVENT_SECTION("extras",
-                  active |= hwm_render_shelf_floats(view,frame);
-                  active |= hwm_render_satellites(view,frame);
-                  active |= hwm_render_transitions(frame));
+                  if(hwm_render_shelf_floats(view,frame) && !active) { active=true; hwm_tick_reason="shelf"; };
+                  if(hwm_render_satellites(view,frame) && !active) { active=true; hwm_tick_reason="panels"; };
+                  if(hwm_render_transitions(frame) && !active) { active=true; hwm_tick_reason="transitions"; });
     mark=hwm_prof_mark(HWM_PROF_EXTRAS,mark);
     // PREVIEW spans this whole block; its border, batch release and hover
     // parts are also kept apart, to tell which one cost a slow frame.
-    EVENT_SECTION("preview", active |= hwm_preview_render(frame));
+    EVENT_SECTION("preview", if(hwm_preview_render(frame) && !active) { active=true; hwm_tick_reason="preview"; });
     double segment=hwm_now();
-    EVENT_SECTION("border", active |= hwm_plane_border_tick(view,frame));
-    EVENT_SECTION("labels", active |= hwm_plane_labels_tick(view,frame));
+    EVENT_SECTION("border", if(hwm_plane_border_tick(view,frame) && !active) { active=true; hwm_tick_reason="border"; });
+    EVENT_SECTION("labels", if(hwm_plane_labels_tick(view,frame) && !active) { active=true; hwm_tick_reason="labels"; });
     segment=hwm_prof_mark(HWM_PROF_BORDER,segment);
     EVENT_SECTION("resize_publish", hwm_plane_resize_publish(view));
-    hwm_underlap_sync(view,start,true); // Times the WindowServer query separately from tag changes.
+    hwm_underlap_sync(view,start,true); // Collect a completed scan without waiting for WindowServer.
     EVENT_SECTION("batch_release", hwm_batch_release());
     EVENT_SECTION("reveals", hwm_visibility_flush_reveals());
+    if(hwm_alpha_resync && hwm_backend_ok) EVENT_SECTION("alpha_resync", hwm_alpha_resync_flush());
     if(hwm_fullscreen_probe_count) { EVENT_SECTION("fullscreen_probe", hwm_fullscreen_probe_drain()); active=true; }
     segment=hwm_prof_mark(HWM_PROF_RELEASE,segment);
     hwm_zoom_hover_tick(); // Its menu, popup and focus checks name themselves.
@@ -1323,17 +1290,24 @@ static void horizontal_tick(void)
         if(hwm_pointer_focus) { hwm_hold_focus(); }
         // This is focus inferred from a completed gesture, never an explicit
         // click.  Do not let it dismiss a just-opened menu or popup.
-        if (!menu_focus_suppressed() && !popup_focus_suppressed()) {
+        if (!hwm_guarded() && !hwm_pointer_focus && !hwm_focus_follow && !menu_focus_suppressed() && !popup_focus_suppressed()) {
             CGPoint cursor; SLSGetCurrentCursorLocation(g_connection,&cursor);
             struct window *target;
             EVENT_SECTION("settle_window_at_point", target = window_manager_find_window_at_point(&g_window_manager,cursor));
-            if (!hwm_pointer_focus && !hwm_focus_follow && target && window_manager_is_window_eligible(target)) {
+            if (target && window_manager_is_window_eligible(target)) {
                 hwm_last_input = start; // A partially visible hover must not snap the viewport.
                 EVENT_SECTION("settle_focus", window_manager_focus_window_without_raise(&target->application->psn,target->id));
             }
         }
     }
-    if (!active && hwm_state_pending) EVENT_SECTION("save_state", hwm_ipc_layout(view); hwm_save_state());
+    static double save_deferred_since;
+    if (!active && hwm_state_pending) {
+        hwm_record_place(view);
+        bool pressure=event_loop_has_urgent_input() || hwm_budget_frame_over(hwm_now()-start,hwm_display_hz);
+        if(hwm_budget_defer(hwm_now(),&save_deferred_since,pressure,.25)) active=true;
+        else EVENT_SECTION("save_state", hwm_ipc_layout(view); hwm_save_state());
+    } else if(!hwm_state_pending) save_deferred_since=0;
+    if (hwm_planes_paint_until) EVENT_SECTION("planes_paint", hwm_planes_paint_step(render_pending,start));
     double elapsed = (hwm_now()-start)*1000;
     ++hwm_frames;
     if (elapsed > (hwm_display_hz>1 ? 1000/hwm_display_hz : 8.34)) ++hwm_slow_frames;
@@ -1341,6 +1315,8 @@ static void horizontal_tick(void)
     hwm_frame_log[hwm_frame_log_count%HWM_FRAME_LOG].time=start; hwm_frame_log[hwm_frame_log_count%HWM_FRAME_LOG].offset=hwm_rendered_offset;
     hwm_frame_log[hwm_frame_log_count%HWM_FRAME_LOG].camera_y=hwm_plane_y; hwm_frame_log[hwm_frame_log_count%HWM_FRAME_LOG].scale=hwm_plane_scale;
     hwm_frame_log[hwm_frame_log_count%HWM_FRAME_LOG].tick_ms=elapsed; hwm_frame_log[hwm_frame_log_count++%HWM_FRAME_LOG].latency_ms=latency;
+    if(!active) hwm_tick_reason=__atomic_load_n(&hwm_wake_generation,__ATOMIC_SEQ_CST)!=wake_generation ? "wake" : "idle";
+    else if(!strcmp(hwm_tick_reason,"idle")) hwm_tick_reason="input_or_feedback";
     hwm_tick_previous_active=active;
     // One failed command is retried on the very next frame, as one slow reply
     // usually is. A helper that keeps missing is retried by the housekeeping
@@ -1444,18 +1420,19 @@ static void horizontal_focused(struct window *window, struct view *view)
 static void horizontal_unmanaging(struct window *window)
 {
     if(hwm_ready && window) hwm_plane_abort_interaction(window,HWM_PLANE_INTERRUPT_UNMANAGE);
+    hwm_snap_index_invalidate();
 }
 static int hwm_underlap_count; // Defined with the rest of menu_bar_underlap.m.
 static void horizontal_removing(struct window *window, bool whole_app)
 {
     if (!hwm_ready || !window) return;
+    hwm_group_forget(window->id); hwm_snap_index_invalidate();
     hwm_plane_abort_interaction(window,HWM_PLANE_INTERRUPT_DESTROY);
     /* A window whose document tag Tana2D held is gone with it: left counted,
      * the housekeeping sweep kept scanning the window table at rest. */
     if(window->strip_undocumented) { window->strip_undocumented=false; if(hwm_underlap_count>0) --hwm_underlap_count; }
     if(hwm_paused) return;
     if(hwm_nav_window==window->id) hwm_focus_queue_clear(&hwm_nav_window, &hwm_nav_pending, &hwm_nav_automatic);
-    hwm_hole_note(window_manager_find_managed_window(&g_window_manager,window),window);
     if (whole_app && hwm_close_target) {
         struct window *anchor=window_manager_find_window(&g_window_manager,hwm_close_target);
         if(anchor && anchor->application!=window->application) return;
@@ -1718,7 +1695,6 @@ static void hwm_action(int action)
     if (action == HWM_PAUSE) {
         horizontal_overview_done();
         hwm_cancel_closing();
-        hwm_cancel_pops();
         hwm_paused = !hwm_paused;
         if(hwm_paused) {
             hwm_plane_abort_interaction(NULL,HWM_PLANE_INTERRUPT_PAUSE); hwm_plane_reset_all_transforms(); hwm_visibility_restore_all();
@@ -1745,11 +1721,15 @@ static void hwm_action(int action)
         hwm_layout(view,true); return;
     }
     if (!window) return;
+    if((!window->ref || window->application->firefox_ax_unavailable) &&
+       (action==HWM_CLOSE || action==HWM_FLOAT || action==HWM_FULL)) {
+        hwm_hud(@"Firefox Accessibility is unavailable · use the app’s window controls");
+        return;
+    }
     if(action==HWM_CLOSE) {
         if(node && !window->strip_close_pending && !window->strip_close_ghost) {
             // Give up the window's place now: its neighbours close in while it
             // fades, instead of waiting for the application to finish closing.
-            hwm_hole_note(view,window);
             window->strip_close_ghost=true; window->strip_ghost_time=hwm_now();
             hwm_layout(view,true);
         }
@@ -1760,7 +1740,6 @@ static void hwm_action(int action)
         if (should_float) {
             CGRect bounds = hwm_bounds(view);
             if(!hwm_plane_reset_transform(window)) return;
-            hwm_hole_note(view,window);
             window_manager_make_window_floating(&g_space_manager,&g_window_manager,window,true,true);
             double width = fmin(window->strip_width > 0 ? window->strip_width : 800,bounds.size.width*.8);
             CGRect target=CGRectMake(bounds.origin.x+(bounds.size.width-width)/2,bounds.origin.y+bounds.size.height*.12,width,bounds.size.height*.76);
@@ -1808,7 +1787,7 @@ static void hwm_action(int action)
         struct window *base=hwm_nav_base(view);
         struct window *next=base && view_find_window_node(view,base->id) ? hwm_neighbor_column(view,base,action==HWM_LEFT?-1:1) : NULL;
         if (next) hwm_nav_to(view,next);
-        else if (base && view_find_window_node(view,base->id)) { hwm_feedback_navigation(true); hwm_scroll(view,hwm_center_target(view,base),true); }
+        else if (base && view_find_window_node(view,base->id)) hwm_scroll(view,hwm_center_target(view,base),true);
     } else if (action == HWM_MOVE_LEFT || action == HWM_MOVE_RIGHT || action == HWM_MOVE_FIRST || action == HWM_MOVE_LAST) {
         double step=fmax(80,view->window_gap+80);
         if(action==HWM_MOVE_LEFT) window->strip_world_x-=step;
@@ -1858,6 +1837,15 @@ static void hwm_drag_decline_docking(void);
 static bool horizontal_event(CGEventType type, CGEventRef event)
 {
     if (!hwm_ready) return false;
+    if(type==kCGEventMouseMoved && atomic_load(&hwm_input_guard.down) &&
+       !CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState,kCGMouseButtonLeft))
+        hwm_guard_up(&hwm_input_guard,hwm_now()); // macOS sometimes takes the final up of a drag.
+    if(type==kCGEventLeftMouseDown) hwm_guard_down(&hwm_input_guard);
+    if(type==kCGEventLeftMouseDragged) hwm_guard_drag(&hwm_input_guard);
+    if(type==kCGEventLeftMouseUp || type==kCGEventTapDisabledByTimeout || type==kCGEventTapDisabledByUserInput)
+        hwm_guard_up(&hwm_input_guard,hwm_now());
+    if(type==kCGEventKeyDown && !(CGEventGetFlags(event)&(kCGEventFlagMaskCommand|kCGEventFlagMaskControl)))
+        atomic_store(&hwm_input_guard.typed_until,hwm_now()+.42);
     if(type==kCGEventLeftMouseDown) hwm_click_native_pending=0;
     if(type==kCGEventLeftMouseUp && hwm_click_native_pending) {
         hwm_click_interaction(hwm_click_native_pending,hwm_now()); hwm_click_native_pending=0;
@@ -1874,7 +1862,11 @@ static bool horizontal_event(CGEventType type, CGEventRef event)
     if(hwm_plane_interaction_tap_consume_aborted_up(type)) return true;
     if (type == kCGEventKeyUp) {
         int code = (int)CGEventGetIntegerValueField(event,kCGKeyboardEventKeycode);
-        if (code >= 0 && code < 128 && hwm_keys[code]) { hwm_keys[code] = false; return true; }
+        if (code >= 0 && code < 128 && hwm_keys[code]) {
+            hwm_keys[code] = false;
+            if(code==49) event_loop_post(&g_event_loop,HORIZONTAL_INPUT,strdup("drag-overview-end"),HWM_NAMED_ACTION);
+            return true;
+        }
     }
     // Native setup and palette editing must keep ordinary app keyboard/mouse behavior.
     if(NSApp.keyWindow && (NSApp.keyWindow==[TanaSetup shared].window || NSApp.keyWindow==[TanaPalette shared].panel)) {
@@ -1890,7 +1882,6 @@ static bool horizontal_event(CGEventType type, CGEventRef event)
         (void)hwm_plane_interaction_tap_abort();
         event_loop_post(&g_event_loop,HORIZONTAL_INPUT,NULL,HWM_PLANE_INTERRUPT);
         hwm_swiping = false;
-        hwm_vertical_swiping=false;
         if(hwm_overview_active) event_loop_post(&g_event_loop,HORIZONTAL_INPUT,NULL,HWM_OVERVIEW_CANCEL);
         __atomic_store_n(&__pending_gesture,false,__ATOMIC_RELEASE);
         return false;
@@ -1913,11 +1904,30 @@ static bool horizontal_event(CGEventType type, CGEventRef event)
     if((hwm_plane_selecting || atomic_load(&hwm_workspace_browsing)) && !hwm_plane_select_click &&
        (type==kCGEventLeftMouseDown || type==kCGEventLeftMouseUp || type==kCGEventRightMouseDown || type==kCGEventRightMouseUp || type==kCGEventScrollWheel) &&
        !hwm_zoom_workspace_contains(CGEventGetLocation(event))) return false;
-    if(hwm_plane_controls_hit(CGEventGetLocation(event)) && !hwm_plane_select_click &&
-       (type==kCGEventLeftMouseDown || type==kCGEventLeftMouseUp || type==kCGEventMouseMoved)) return false;
     if(atomic_load(&hwm_workspace_browsing) && hwm_plane_resize_event(type,event)) {
         if(type==kCGEventLeftMouseDown) hwm_click_native_pending=0;
         hwm_plane_interaction_tap_note_plane_event(type); return true;
+    }
+    // Shift-click marks only in explicit workspace browsing. Keep its
+    // complete stream separate from the app and from plane dragging.
+    static bool marking;
+    if(type==kCGEventLeftMouseDown) {
+        marking=false;
+        if(atomic_load(&hwm_workspace_browsing) &&
+           (CGEventGetFlags(event)&(kCGEventFlagMaskCommand|kCGEventFlagMaskControl|kCGEventFlagMaskAlternate|kCGEventFlagMaskShift))==kCGEventFlagMaskShift) {
+            marking=true;
+            event_loop_post(&g_event_loop,HORIZONTAL_INPUT,(void *)CFRetain(event),HWM_MARK_CLICK);
+            return true;
+        }
+    }
+    if(marking && (type==kCGEventLeftMouseDragged || type==kCGEventLeftMouseUp)) {
+        if(type==kCGEventLeftMouseUp) marking=false;
+        return true;
+    }
+    if(type==kCGEventKeyDown && CGEventGetIntegerValueField(event,kCGKeyboardEventKeycode)==49 &&
+       hwm_drag_window && (!hwm_drag_native || hwm_drag_native_moved) && !hwm_drag_native_finishing) {
+        if(!hwm_keys[49]) event_loop_post(&g_event_loop,HORIZONTAL_INPUT,strdup("drag-overview"),HWM_NAMED_ACTION);
+        hwm_keys[49]=true; return true;
     }
     if(hwm_plane_pick_event(type,event)) { hwm_plane_interaction_tap_note_plane_event(type); return true; }
     if(hwm_plane_replay_down) {
@@ -1934,8 +1944,11 @@ static bool horizontal_event(CGEventType type, CGEventRef event)
     if(type==kCGEventKeyDown && CGEventGetIntegerValueField(event,kCGKeyboardEventKeycode)==53 && hwm_drag_window && !hwm_drag_native) {
         hwm_keys[53]=true; event_loop_post(&g_event_loop,HORIZONTAL_INPUT,NULL,HWM_CANCEL_DRAG); return true;
     }
+    /* Return or Escape chooses while browsing or selecting; a Return that is
+     * some shortcut (Command-Shift-Return fits to screen) keeps its meaning. */
     if((hwm_plane_selecting || atomic_load(&hwm_workspace_browsing)) && type==kCGEventKeyDown &&
-       (CGEventGetIntegerValueField(event,kCGKeyboardEventKeycode)==53 || CGEventGetIntegerValueField(event,kCGKeyboardEventKeycode)==36)) {
+       (CGEventGetIntegerValueField(event,kCGKeyboardEventKeycode)==53 ||
+        (CGEventGetIntegerValueField(event,kCGKeyboardEventKeycode)==36 && !hwm_shortcut_action(event,36)))) {
         int code=(int)CGEventGetIntegerValueField(event,kCGKeyboardEventKeycode);
         hwm_keys[code]=true;
         event_loop_post(&g_event_loop,HORIZONTAL_INPUT,strdup("actual-size"),HWM_NAMED_ACTION); return true;
@@ -2153,7 +2166,7 @@ static size_t hwm_columns(struct view *view,double **lefts_out,double **widths_o
  * from where the release velocity was already taking the strip. After a swipe
  * it is directional: going a modest share of the way toward the next column
  * commits to it, so changing window takes a short flick, not a long drag. */
-static double hwm_snap_target(struct view *view,double desired,double viewport,bool swipe)
+static double hwm_snap_target(struct view *view,double desired,double viewport)
 {
     if(!hwm_snap) return desired;
     double *lefts,*widths; size_t count=hwm_columns(view,&lefts,&widths);
@@ -2167,8 +2180,7 @@ static double hwm_snap_target(struct view *view,double desired,double viewport,b
                 if(!n || c>rests[n-1]+.5) rests[n++]=c;
             }
             if(isfinite(end) && end>rests[n-1]+.5) rests[n++]=end;
-            result=swipe ? hstrip_snap_directional(hwm_snap_origin,desired,rests,n,hwm_snap_threshold)
-                         : hstrip_snap_directional(desired,desired,rests,n,hwm_snap_threshold);
+            result=hstrip_snap_directional(desired,desired,rests,n,hwm_snap_threshold);
             free(rests);
         }
     } else if(count) {
@@ -2179,25 +2191,18 @@ static double hwm_snap_target(struct view *view,double desired,double viewport,b
     free(lefts); free(widths);
     return result;
 }
-/* While held, the strip leans weakly toward the nearest centred column. */
-static double hwm_magnetize(struct view *view,double raw,double viewport)
-{
-    if(hwm_snap!=2 || !(hwm_magnet>0) || hwm_motion_scale==0) return raw;
-    double *lefts,*widths; size_t count=hwm_columns(view,&lefts,&widths);
-    double rest=count ? hstrip_snap_center(raw,viewport,lefts,widths,count) : raw;
-    free(lefts); free(widths);
-    // A detent each time the fingers carry the strip from one column's pull into the next.
-    static double last_rest;
-    if(count && fabs(rest-last_rest)>1) { if(hwm_swiping_columns) hwm_haptic(0); last_rest=rest; hwm_swiping_columns=true; }
-    return hstrip_magnet(raw,rest,viewport*.16,hwm_magnet);
-}
-
 static void horizontal_input(void *context, int action)
 {
+    if(action==HWM_POPUP_READY) { hwm_hover_popup_ready(context); return; }
     if(action==HWM_TAB_SELECT) {
         NSDictionary *tab=context; struct window *w=window_manager_find_window(&g_window_manager,[tab[@"id"] unsignedIntValue]);
         if(!hwm_plane_pointer_owned() && w && w->application->pid==[tab[@"pid"] intValue]) window_manager_focus_window_with_raise(&w->application->psn,w->id,w->ref);
         [tab release]; return;
+    }
+    if(action==HWM_FIREFOX_UNAVAILABLE) {
+        struct application *app=window_manager_find_application(&g_window_manager,(pid_t)(intptr_t)context);
+        if(app && !strcasecmp(app->name,"Firefox")) app->firefox_ax_unavailable=true;
+        return;
     }
     if(action==HWM_MARK_KEY) { hwm_mark_apply((int)((uintptr_t)context&0xff),(int)((uintptr_t)context>>8)); hwm_wake(); return; }
     if(action==HWM_ATTENTION) { NSArray *pids=context; hwm_attention_apps(pids); [pids release]; return; }
@@ -2244,11 +2249,19 @@ static void horizontal_input(void *context, int action)
         CFRelease(event); return;
     }
     if(action==HWM_OVERVIEW_GESTURE) {
-        if(hwm_vertical_mode && !hwm_overview_active) hwm_shelf_gesture((CGEventRef)context); else hwm_overview_gesture((CGEventRef)context);
+        hwm_overview_gesture((CGEventRef)context);
         CFRelease(context); return;
     }
     if(action==HWM_PLANE_INTERRUPT) { hwm_plane_abort_interaction(NULL,(HWMPlaneInterruptReason)(intptr_t)context); return; }
     if(action==HWM_PLANE_RESIZE) { hwm_plane_resize_input(context); return; }
+    if(action==HWM_MARK_CLICK) {
+        struct view *view=hwm_view();
+        if(view && !hwm_paused && !hwm_suspended) {
+            struct window *w=hwm_plane_window_at(view,CGEventGetLocation(context));
+            if(w && hwm_group_toggle_window(view,w->id)) hwm_wake();
+        }
+        CFRelease(context); return;
+    }
     if(action==HWM_PLANE_PICK) {
         HWMPlanePickInput *input=context;
         if(hwm_paused || hwm_suspended || !hwm_plane_pick_input_prepare(input)) { free(input); return; }
@@ -2320,6 +2333,9 @@ static void horizontal_input(void *context, int action)
             }
             double now=hwm_now(); CGRect bounds=hwm_bounds(view);
             if(sample->count==3 && !hwm_plane_gesture.active) {
+                // Take the painted position now, before the gesture threshold.
+                hwm_plane_camera_stop(view,now);
+                hwm_plane_set_camera(view,hwm_offset(view,now),hwm_plane_camera_y(now),false);
                 // Panning at 100% browses native windows; it never enters
                 // card selection, which would consume Return, Escape and clicks.
                 if(hwm_plane_scale<1) hwm_zoom_workspace=true;
@@ -2332,7 +2348,7 @@ static void horizontal_input(void *context, int action)
             if(hwm_plane_gesture_sample(&hwm_plane_gesture,sample->device,sample->contacts,sample->count,
                                         sample->time,bounds.size.width,sample->aspect,hwm_swipe_gain,camera,&target)) {
                 if(hwm_plane_gesture.active && hwm_plane_gesture.committed) hwm_click_navigation(now);
-                hwm_held_lead=0; hwm_held_count=0; hwm_rubber=0;
+                hwm_rubber=0;
                 hwm_scroll_current_velocity=0; hwm_plane_y_current_velocity=0; hwm_release_velocity=false;
                 /* Lifting: the frame on screen was drawn where the fingers
                  * would be at its vsync, a little ahead of the last report.
@@ -2348,7 +2364,7 @@ static void horizontal_input(void *context, int action)
                  * of the window it would have centered. Then the glide
                  * starts from the last report. */
                 if(!hwm_plane_gesture.active && hwm_pan_raw_valid && hwm_drawn_time>=hwm_pan_raw_handled) { target.x=hwm_rendered_offset; target.y=hwm_rendered_camera_y; }
-                else if(!hwm_plane_gesture.active && hwm_pan_raw_valid) { target.x=hwm_pan_raw_x; target.y=hwm_pan_raw_y; ++hwm_pan_stale_releases; }
+                else if(!hwm_plane_gesture.active && hwm_pan_raw_valid) { target.x=hwm_pan_raw_x; target.y=hwm_pan_raw_y; }
                 hwm_plane_set_camera(view,target.x,target.y,false);
                 if(hwm_plane_gesture.active) {
                     hwm_plane_velocity_add(&hwm_plane_pan_velocity,sample->time,target.x,target.y);
@@ -2483,51 +2499,6 @@ static bool hwm_place(struct view *view,uint32_t source,uint32_t target,HStripPl
 #include "strip_workflow.m"
 #include "strip_extras.m"
 
-/* Choose the drop zone under the pointer and show where the window will land.
- * Neighbours stay where they are until the drop: rearranging live windows
- * mid-drag costs Accessibility resizes and moves the very rectangles the
- * pointer is being tested against, which makes the choice oscillate. */
-static void hwm_drag_update(struct view *view,struct window *window,CGPoint point)
-{
-    CGRect bounds=hwm_bounds(view); double offset=hwm_offset(view,hwm_now());
-    struct window *target=NULL; HStripPlacement placement=HSTRIP_AFTER_COLUMN;
-    CGRect zone=CGRectNull; double nearest=INFINITY;
-    for(struct window_node *n=window_node_find_first_leaf(view->root);n;n=window_node_find_next_leaf(n)) for(int i=0;i<n->window_count;i++) {
-        struct window *w=hwm_tile(n->window_list[i]);
-        if(!w || w==window || hwm_workflow_tab_hidden(w)) continue;
-        CGRect f=CGRectMake(bounds.origin.x+w->strip_world_x-offset,bounds.origin.y+w->strip_world_y,w->strip_width,w->strip_height);
-        if(f.size.width<=0 || f.size.height<=0) continue;
-        double dx=fmax(f.origin.x-point.x,fmax(0,point.x-CGRectGetMaxX(f)));
-        double dy=fmax(f.origin.y-point.y,fmax(0,point.y-CGRectGetMaxY(f)));
-        double distance=hypot(dx,dy);
-        if(distance>=nearest) continue;
-        nearest=distance; target=w; zone=f;
-        double rx=(point.x-f.origin.x)/f.size.width;
-        if(rx<.2) placement=HSTRIP_BEFORE_COLUMN;
-        else if(rx>.8) placement=HSTRIP_AFTER_COLUMN;
-        else placement=point.y<CGRectGetMidY(f)?HSTRIP_ABOVE:HSTRIP_BELOW;
-        if(w->id==hwm_drop_target) {
-            // Hysteresis: a zone, once chosen, is kept slightly past its boundary.
-            double ry=(point.y-f.origin.y)/f.size.height;
-            if((hwm_drop_placement==HSTRIP_BEFORE_COLUMN && rx<.27) ||
-               (hwm_drop_placement==HSTRIP_AFTER_COLUMN && rx>.73) ||
-               (hwm_drop_placement==HSTRIP_ABOVE && rx>.13 && rx<.87 && ry<.58) ||
-               (hwm_drop_placement==HSTRIP_BELOW && rx>.13 && rx<.87 && ry>.42)) placement=hwm_drop_placement;
-        }
-    }
-    if(!target) { hwm_drop_target=0; hwm_preview_hide(); return; }
-    bool changed=hwm_drop_target!=target->id || hwm_drop_placement!=placement;
-    // Validity depends only on the pair and the placement, so test it once per zone.
-    if(changed && !hwm_place(view,window->id,target->id,placement,false,NULL)) { hwm_drop_target=0; hwm_preview_hide(); return; }
-    if(changed) hwm_haptic(0);
-    hwm_drop_target=target->id; hwm_drop_placement=placement;
-    double gap=view->window_gap; CGRect preview;
-    if(placement==HSTRIP_BEFORE_COLUMN) preview=CGRectMake(zone.origin.x-gap*.5-2,bounds.origin.y,4,bounds.size.height);
-    else if(placement==HSTRIP_AFTER_COLUMN) preview=CGRectMake(CGRectGetMaxX(zone)+gap*.5-2,bounds.origin.y,4,bounds.size.height);
-    else preview=CGRectMake(zone.origin.x,placement==HSTRIP_ABOVE?zone.origin.y:CGRectGetMidY(zone),zone.size.width,zone.size.height*.5);
-    preview=CGRectIntegral(preview);
-    hwm_preview_show(preview,CGRectInset(preview,preview.size.width>8?preview.size.width*.08:0,preview.size.height*.08),changed);
-}
 /* A title-bar drag is reported in display points while a zoomed tile lives in
  * world points. Convert through the scale captured at drag start, then add
  * any camera travel caused by edge autoscroll so the tile remains under the
@@ -2543,6 +2514,7 @@ static bool horizontal_owns_native_drag(void)
 }
 #include "plane_motion.m"
 #include "plane_tile_screen.m"
+#include "plane_groups.m"
 static void hwm_cancel_drag(void)
 {
     struct window *w=window_manager_find_window(&g_window_manager,hwm_drag_window);
@@ -2601,6 +2573,19 @@ static void horizontal_command(FILE *rsp, char *message)
 #endif
         return;
     }
+    if(token_equals(command,"windows")) { hwm_agent_list(rsp); return; }
+    if(token_equals(command,"reveal")) {
+        double id;
+        if(!hwm_number(get_token(&message),&id) || id<1 || id>UINT32_MAX || id!=floor(id)) { daemon_fail(rsp,"expected window id\n"); return; }
+        struct window *w=window_manager_find_window(&g_window_manager,(uint32_t)id);
+        if(!w || !w->application || !w->is_root || w->strip_close_ghost) { daemon_fail(rsp,"window unavailable\n"); return; }
+        struct token owner=get_token(&message);
+        double pid=0;
+        if(owner.length && (!hwm_number(owner,&pid) || pid!=w->application->pid)) { daemon_fail(rsp,"window owner changed\n"); return; }
+        if(hwm_paused || hwm_suspended || hwm_plane_pointer_owned() || atomic_load(&hwm_input_guard.down)) { daemon_fail(rsp,"workspace busy or paused\n"); return; }
+        hwm_go_to_window(w->id);
+        fprintf(rsp,"{\"requested\":%u}\n",w->id); return;
+    }
     if(token_equals(command,"zoom-status")) {
         NSData *data=[NSJSONSerialization dataWithJSONObject:hwm_zoom_native_diagnostics() options:0 error:NULL];
         fwrite(data.bytes,1,data.length,rsp);fputc('\n',rsp);return;
@@ -2629,7 +2614,7 @@ static void horizontal_command(FILE *rsp, char *message)
             HWMHoverTiming t=hwm_hover_timings[(hwm_hover_timing_count-count+i)%128];
             [rows addObject:@{@"id":@(t.wid),@"started":@(t.started),@"issued":@(t.issued),@"ms":@((t.issued-t.started)*1000),@"workspace":@(t.workspace)}];
         }
-        NSData *data=[NSJSONSerialization dataWithJSONObject:@{@"samples":rows,@"shield":@(atomic_load(&hwm_zoom_shield_requested)),@"inputWindow":@(hwm_zoom_input_window)} options:0 error:NULL];
+        NSData *data=[NSJSONSerialization dataWithJSONObject:@{@"samples":rows,@"shield":@NO,@"inputWindow":@(hwm_zoom_input_window)} options:0 error:NULL];
         fwrite(data.bytes,1,data.length,rsp);fputc('\n',rsp);return;
     }
     if(token_equals(command,"fixture-hover")) {
@@ -2645,7 +2630,7 @@ static void horizontal_command(FILE *rsp, char *message)
 #endif
     if(token_equals(command,"subscribe")) {
         if(!hwm_ipc_subscribe(rsp)) { daemon_fail(rsp,"too many subscribers\n"); return; }
-        fprintf(rsp,"{\"event\":\"subscribed\",\"version\":\"0.6.5\",\"strip\":%d}\n",hwm_shelf+1); fflush(rsp);
+        fprintf(rsp,"{\"event\":\"subscribed\",\"version\":\"0.7.0\",\"strip\":%d}\n",hwm_shelf+1); fflush(rsp);
         hwm_ipc_layout(hwm_view()); return;
     }
     if(token_equals(command,"mark") || token_equals(command,"jump-mark")) {
@@ -2764,6 +2749,8 @@ static void horizontal_command(FILE *rsp, char *message)
         bool borderValid=borderVisible && hwm_plane_displayed_frame(hwm_plane_border_id,&border);
         if(borderValid) border=hwm_plane_border_frame; // The ring is several strips; report the whole.
         struct view *view=window_manager_find_managed_window(&g_window_manager,w);
+        // Where the preview surface is shown; JSON has no infinity for a null rectangle.
+        CGRect preview=hwm_preview_visible && !CGRectIsNull(hwm_preview_target) ? hwm_preview_target : CGRectZero;
         NSDictionary *state=@{@"id":@(w->id),@"displayedValid":@(displayedValid),@"borderValid":@(borderValid),@"borderVisible":@(borderVisible),
             @"displayedX":@(displayed.origin.x),@"displayedY":@(displayed.origin.y),@"displayedWidth":@(displayed.size.width),@"displayedHeight":@(displayed.size.height),
             @"borderX":@(border.origin.x),@"borderY":@(border.origin.y),@"borderWidth":@(border.size.width),@"borderHeight":@(border.size.height),
@@ -2779,7 +2766,7 @@ static void horizontal_command(FILE *rsp, char *message)
             @"snapEdge":@(hwm_snap_axis*2+hwm_snap_side),@"snapX":@(hwm_snap_point.x),@"snapY":@(hwm_snap_point.y),@"snapContacts":@(hwm_snap_contact_count),
             @"snapEngagements":@(hwm_snap_engagements),@"snapCommits":@(hwm_snap_commits),@"hapticsEnabled":@(hwm_haptics),
             @"snapPreviewVisible":@(hwm_preview_visible && hwm_preview_ordered && !hwm_preview_hiding),@"snapPreviewWindow":@(hwm_preview_id),
-            @"snapSeams":@(hwm_preview_snap_mode?hwm_preview_seam_count:0),@"snapPreviewMargin":@(hwm_preview_snap_mode?hwm_preview_margin(hwm_preview_gutter):0),@"snapFree":@(hwm_snap_free),@"previewDraws":@(hwm_preview_draws),@"previewMoves":@(hwm_preview_moves),
+            @"snapSeams":@(hwm_preview_snap_mode?hwm_preview_seam_count:0),@"snapPreviewFrame":@[@(preview.origin.x),@(preview.origin.y),@(preview.size.width),@(preview.size.height)],@"snapFree":@(hwm_snap_free),@"previewDraws":@(hwm_preview_draws),@"previewMoves":@(hwm_preview_moves),
             @"transformDirty":@(w->strip_transform_dirty),@"scale":@(w->strip_last_plane_scale),@"edge":@(hwm_edge_window==w->id),
             @"drag":@(hwm_drag_window==w->id),@"nativeDrag":@(hwm_drag_window==w->id && hwm_drag_native),@"hiddenTab":@(hwm_workflow_tab_hidden(w)),@"layout":@(view?view->layout:0)};
         NSData *data=[NSJSONSerialization dataWithJSONObject:state options:0 error:NULL];
@@ -2791,9 +2778,9 @@ static void horizontal_command(FILE *rsp, char *message)
         fwrite(json.bytes,1,json.length,rsp); fputc('\n',rsp); [snapshot release]; return;
     }
     if(token_equals(command,"profile") || token_equals(command,"profile-reset")) {
-        fprintf(rsp,"{\"ax_resizes\":%llu,\"ax_resizes_coalesced\":%llu,\"ax_resize_max_ms\":%.3f,\"drag_presentations\":%llu,\"drag_present_avg_ms\":%.3f,\"drag_present_max_ms\":%.3f,\"drag_ms\":%.3f,\"render_ms\":%.3f,\"extras_ms\":%.3f,\"preview_ms\":%.3f,\"feedback_ms\":%.3f,\"tick_while_dragging_ms\":%.3f,\"drag_ticks\":%llu,\"drag_events\":%llu,\"overlay_refreshes\":%llu,\"overlay_refresh_max_ms\":%.3f,\"max_frame_ms\":%.3f,\"border_window\":%u,\"display_hz\":%.2f,\"border_ms\":%.3f,\"release_ms\":%.3f,\"hover_ms\":%.3f,\"border_paint_ms\":%.3f,\"border_shape_ms\":%.3f,\"border_atomic\":%s}\n",
+        fprintf(rsp,"{\"ax_resizes\":%llu,\"ax_resizes_coalesced\":%llu,\"ax_resize_max_ms\":%.3f,\"drag_presentations\":%llu,\"drag_present_avg_ms\":%.3f,\"drag_present_max_ms\":%.3f,\"drag_ms\":%.3f,\"render_ms\":%.3f,\"extras_ms\":%.3f,\"preview_ms\":%.3f,\"feedback_ms\":%.3f,\"tick_while_dragging_ms\":%.3f,\"drag_ticks\":%llu,\"drag_events\":%llu,\"overlay_refreshes\":%llu,\"overlay_refresh_max_ms\":%.3f,\"max_frame_ms\":%.3f,\"border_window\":%u,\"display_hz\":%.2f,\"border_ms\":%.3f,\"release_ms\":%.3f,\"hover_ms\":%.3f,\"border_paint_ms\":%.3f,\"border_shape_ms\":%.3f,\"border_atomic\":%s,\"tick_reason\":\"%s\"}\n",
                 (unsigned long long)hwm_ax_resizes_sent,(unsigned long long)hwm_ax_resizes_coalesced,(double)hwm_ax_resize_max_ms,(unsigned long long)hwm_drag_present_count,hwm_drag_present_count?hwm_drag_present_total_ms/hwm_drag_present_count:0,hwm_drag_present_max_ms,hwm_prof[HWM_PROF_DRAG],hwm_prof[HWM_PROF_RENDER],hwm_prof[HWM_PROF_EXTRAS],hwm_prof[HWM_PROF_PREVIEW],hwm_prof[HWM_PROF_FEEDBACK],hwm_prof[HWM_PROF_TICK_DRAGGING],
-                (unsigned long long)hwm_prof_drag_ticks,(unsigned long long)hwm_prof_drag_events,(unsigned long long)hwm_feedback_shows,(double)hwm_feedback_show_max_ms,hwm_max_frame_ms,hwm_plane_border_id,(double)hwm_display_hz,hwm_prof[HWM_PROF_BORDER],hwm_prof[HWM_PROF_RELEASE],hwm_prof[HWM_PROF_HOVER],hwm_prof[HWM_PROF_BORDER_PAINT],hwm_prof[HWM_PROF_BORDER_SHAPE],hwm_plane_border_atomic()?"true":"false");
+                (unsigned long long)hwm_prof_drag_ticks,(unsigned long long)hwm_prof_drag_events,(unsigned long long)hwm_feedback_shows,(double)hwm_feedback_show_max_ms,hwm_max_frame_ms,hwm_plane_border_id,(double)hwm_display_hz,hwm_prof[HWM_PROF_BORDER],hwm_prof[HWM_PROF_RELEASE],hwm_prof[HWM_PROF_HOVER],hwm_prof[HWM_PROF_BORDER_PAINT],hwm_prof[HWM_PROF_BORDER_SHAPE],hwm_plane_border_atomic()?"true":"false",hwm_tick_reason);
         if(token_equals(command,"profile-reset")) { memset(hwm_prof,0,sizeof(hwm_prof)); hwm_drag_present_count=0; hwm_drag_present_total_ms=hwm_drag_present_max_ms=0; hwm_prof_drag_ticks=0; hwm_prof_drag_events=0; hwm_feedback_shows=0; hwm_feedback_show_max_ms=0; hwm_ax_resizes_sent=0; hwm_ax_resizes_coalesced=0; hwm_ax_resize_max_ms=0; hwm_max_frame_ms=0; hwm_slow_frames=0; hwm_frames=0; }
         return;
     }
@@ -2861,7 +2848,9 @@ static void horizontal_command(FILE *rsp, char *message)
     }
     if (token_equals(command,"status")) {
         CGRect viewport=view?hwm_bounds(view):CGRectZero;
-        fprintf(rsp,"{\"version\":\"0.6.5\",\"zoom_mode\":\"%s\",\"plane\":true,\"ready\":%s,\"paused\":%s,\"backend\":%s,\"space\":%llu,\"camera\":{\"x\":%.3f,\"y\":%.3f,\"scale\":%.5f},\"viewport\":{\"x\":%.2f,\"y\":%.2f,\"width\":%.2f,\"height\":%.2f},\"autofocus\":%s,\"frames\":%llu,\"frames_over_8ms\":%llu,\"max_frame_ms\":%.3f,\"move_failures\":%llu,\"resize_operations\":%llu,\"windows\":[",hwm_zoom_workspace?"workspace":hwm_plane_selecting?"preparing":"native",hwm_ready?"true":"false",hwm_paused?"true":"false",hwm_backend_ok?"true":"false",(unsigned long long)hwm_space,view?view->strip_target_offset:0,hwm_plane_y_target,hwm_plane_scale,viewport.origin.x,viewport.origin.y,viewport.size.width,viewport.size.height,g_window_manager.ffm_mode==FFM_AUTOFOCUS?"true":"false",(unsigned long long)hwm_frames,(unsigned long long)hwm_slow_frames,hwm_max_frame_ms,(unsigned long long)hwm_move_failures,(unsigned long long)hwm_resize_operations);
+        fprintf(rsp,"{\"version\":\"0.7.0\",\"zoom_mode\":\"%s\",\"plane\":true,\"ready\":%s,\"paused\":%s,\"backend\":%s,\"space\":%llu,\"camera\":{\"x\":%.3f,\"y\":%.3f,\"scale\":%.5f},\"viewport\":{\"x\":%.2f,\"y\":%.2f,\"width\":%.2f,\"height\":%.2f},\"autofocus\":%s,\"frames\":%llu,\"frames_over_8ms\":%llu,\"max_frame_ms\":%.3f,\"move_failures\":%llu,\"resize_operations\":%llu,\"drag_takeovers\":%llu,\"housekeeping\":{\"adopt_asks\":%llu,\"adopted_in_place\":%llu,\"alpha_repairs\":%llu,\"reveal_repairs\":%llu,\"alpha_resyncs\":%llu,\"tidy_runs\":%llu,\"find_jumps\":%llu},\"windows\":[",hwm_zoom_workspace?"workspace":hwm_plane_selecting?"preparing":"native",hwm_ready?"true":"false",hwm_paused?"true":"false",hwm_backend_ok?"true":"false",(unsigned long long)hwm_space,view?view->strip_target_offset:0,hwm_plane_y_target,hwm_plane_scale,viewport.origin.x,viewport.origin.y,viewport.size.width,viewport.size.height,g_window_manager.ffm_mode==FFM_AUTOFOCUS?"true":"false",(unsigned long long)hwm_frames,(unsigned long long)hwm_slow_frames,hwm_max_frame_ms,(unsigned long long)hwm_move_failures,(unsigned long long)hwm_resize_operations,(unsigned long long)hwm_drag_takeovers,
+                (unsigned long long)hwm_adopt_asks,(unsigned long long)hwm_adopt_late_placed,(unsigned long long)hwm_alpha_repairs,(unsigned long long)hwm_reveal_repairs,
+                (unsigned long long)hwm_alpha_resyncs,(unsigned long long)hwm_tidy_runs,(unsigned long long)hwm_find_jumps);
         bool comma = false;
         if (view) for (struct window_node *n = window_node_find_first_leaf(view->root); n; n = window_node_find_next_leaf(n)) {
             for (int i=0;i<n->window_count;++i) {
@@ -2919,8 +2908,9 @@ static NSArray *hwm_command_sections(void)
 {
     return @[
       @[@"Workspace",@[@[@"select-window",@"Show workspace"],@[@"actual-size",@"Return to window (100%)"],@[@"home",@"Return to origin"]]],
-      @[@"Navigate",@[@[@"left",@"Focus left"],@[@"right",@"Focus right"],@[@"up",@"Focus above"],@[@"down",@"Focus below"],@[@"previous",@"Previous window"],@[@"center",@"Center window"]]],
-      @[@"Arrange",@[@[@"move-left",@"Move left"],@[@"move-right",@"Move right"],@[@"move-up",@"Move up"],@[@"move-down",@"Move down"],@[@"tile-screen",@"Tile windows on screen"],@[@"arrange-grid",@"Arrange in grid"],@[@"preset-width",@"Cycle window width"],@[@"undo",@"Undo arrangement"]]],
+      @[@"Navigate",@[@[@"find-window",@"Find window…"],@[@"view-back",@"Back to previous view"],@[@"view-forward",@"Forward to next view"],@[@"save-view",@"Save named view…"],@[@"recall-view",@"Recall named view…"],@[@"return-window",@"Return summoned window"],@[@"left",@"Focus left"],@[@"right",@"Focus right"],@[@"up",@"Focus above"],@[@"down",@"Focus below"],@[@"previous",@"Previous window"],@[@"center",@"Center window"]]],
+      @[@"Selection",@[@[@"mark-window",@"Select or deselect window"],@[@"group-windows",@"Group or ungroup windows"],@[@"clear-marks",@"Clear selection"],@[@"tile-marked",@"Tile selected windows"]]],
+      @[@"Arrange",@[@[@"move-left",@"Move left"],@[@"move-right",@"Move right"],@[@"move-up",@"Move up"],@[@"move-down",@"Move down"],@[@"tile-screen",@"Tile windows on screen"],@[@"tidy",@"Tidy up windows"],@[@"arrange-grid",@"Arrange in grid"],@[@"preset-width",@"Cycle window width"],@[@"undo",@"Undo arrangement"]]],
       @[@"Window",@[@[@"fullscreen",@"Enter / exit full screen"],@[@"maximize",@"Fill screen at 100%"],@[@"float",@"Float / tile"],@[@"pinch-app",@"Two-finger pinch: this app / the workspace"],@[@"close",@"Close window"],@[@"terminal",@"New terminal"],@[@"browser",@"Open browser"]]],
       @[@"Tana2D",@[@[@"setup",@"Setup & Settings…"],@[@"reload-config",@"Reload config file"],@[@"pause",@"Pause / resume"]]]];
 }
@@ -3063,7 +3053,7 @@ static void hwm_menu_begin(void)
 static void hwm_alpha_sync(bool restore)
 {
     table_for(struct window *w,g_window_manager.window, {
-        if(!w->is_root || w->strip_pop || w->strip_close_pending || !window_manager_is_window_eligible(w) || !window_manager_is_plane_window(w)) continue;
+        if(!w->is_root || w->strip_close_pending || !window_manager_is_window_eligible(w) || !window_manager_is_plane_window(w)) continue;
         float current=w->strip_alpha>0 ? w->strip_alpha : 1;
         float target=restore ? 1 : hwm_window_alpha(w);
         if(fabsf(current-target)<.001f) continue;
@@ -3085,6 +3075,7 @@ static long long hwm_boot_time(void)
     sysctlbyname("kern.boottime",&boot,&length,NULL,0);
     return boot.tv_sec;
 }
+#include "plane_late_restore.m"
 static void hwm_save_state_now(bool wait)
 {
     struct view *view = hwm_view(); if (!view || hwm_resume_load_state) return;
@@ -3092,14 +3083,35 @@ static void hwm_save_state_now(bool wait)
     for (struct window_node *n=window_node_find_first_leaf(view->root);n;n=window_node_find_next_leaf(n))
         for (int i=0;i<n->window_count;++i) [order addObject:@(n->window_list[i])];
     NSMutableArray *windows = [NSMutableArray array];
+    /* With several planes, each window's plane, by display. Quitting puts
+     * every window back on the desktop it had before Tana2D, so the desktop a
+     * window is on when Tana2D starts again does not say which plane it was
+     * on; its world position means something only on that plane. */
+    NSMutableDictionary *plane_uuids=nil;
+    if(hwm_planes.count>1) {
+        plane_uuids=[NSMutableDictionary dictionary];
+        for(int i=0;i<hwm_planes.count;i++) {
+            CFStringRef uuid=display_uuid(hwm_planes.plane[i].display);
+            if(uuid) { plane_uuids[@(hwm_planes.plane[i].display)]=(__bridge NSString *)uuid; CFRelease(uuid); }
+        }
+    }
     /* The plane-window test without its live level read: that was a
      * WindowServer round trip per window, on the frame thread, at the end of
      * every animation (6 ms measured). Loading checks the level itself. */
     table_for (struct window *w,g_window_manager.window, {
         if (!window_manager_is_window_eligible(w) || !w->is_root || !window_can_move(w) ||
             window_manager_is_secondary_window(w) || window_manager_is_transient_window(w)) continue;
-        [windows addObject:(@{@"id":@(w->id),@"pid":@(w->application->pid),@"x":@(w->strip_world_x),@"y":@(w->strip_world_y),@"width":@(w->strip_width),@"height":@(w->strip_height),@"restore_width":@(w->strip_saved_width),@"floating":@(window_check_flag(w,WINDOW_FLOAT)),@"sticky":@(w->strip_sticky)})];
+        NSDictionary *entry=(@{@"id":@(w->id),@"pid":@(w->application->pid),@"x":@(w->strip_world_x),@"y":@(w->strip_world_y),@"width":@(w->strip_width),@"height":@(w->strip_height),@"restore_width":@(w->strip_saved_width),@"floating":@(window_check_flag(w,WINDOW_FLOAT)),@"sticky":@(w->strip_sticky)});
+        struct view *home=plane_uuids ? window_manager_find_managed_window(&g_window_manager,w) : NULL;
+        NSString *display=home && home->layout==VIEW_STRIP ? plane_uuids[@(hwm_planes_display_of(home->sid))] : nil;
+        if(display) { NSMutableDictionary *with=[[entry mutableCopy] autorelease]; with[@"display"]=display; entry=with; }
+        [windows addObject:entry];
     })
+    if(hwm_late_tiles.count && hwm_now()<=hwm_late_deadline) {
+        for(NSNumber *wid in hwm_late_tiles)
+            if(!window_manager_find_window(&g_window_manager,wid.unsignedIntValue))
+                [windows addObject:hwm_late_tiles[wid]];
+    }
     NSMutableArray *offsets=[NSMutableArray array]; NSMutableDictionary *marks=[NSMutableDictionary dictionary];
     for(int i=0;i<HWM_SHELVES;i++) [offsets addObject:@(i==hwm_shelf ? view->strip_target_offset : hwm_shelf_offsets[i])];
     for(int i=0;i<128;i++) if(hwm_workflow_live(hwm_marks[i])) marks[@(i).stringValue]=@{@"id":@(hwm_marks[i].id),@"pid":@(hwm_marks[i].pid)};
@@ -3116,7 +3128,7 @@ static void hwm_save_state_now(bool wait)
             CFRelease(uuid);
         }
     }
-    NSDictionary *state=@{@"version":@3,@"boot":@(hwm_boot_time()),@"camera":@{@"x":@(view->strip_target_offset),@"y":@(hwm_plane_y_target),@"scale":@(hwm_plane_scale)},@"planes":planes,@"order":order,@"windows":windows,@"marks":marks};
+    NSDictionary *state=@{@"version":@3,@"boot":@(hwm_boot_time()),@"camera":@{@"x":@(view->strip_target_offset),@"y":@(hwm_plane_y_target),@"scale":@(hwm_plane_scale)},@"planes":planes,@"order":order,@"windows":windows,@"marks":marks,@"groups":hwm_group_export()};
     NSString *path=hwm_state_path();
     NSData *data=[NSJSONSerialization dataWithJSONObject:state options:0 error:NULL];
     if(!data) { warn("Tana2D: layout could not be saved.\n"); return; }
@@ -3143,11 +3155,19 @@ static bool hwm_load_state(void)
     id state=[NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
     if (![state isKindOfClass:[NSDictionary class]] || ![state[@"version"] isKindOfClass:[NSNumber class]] || ![state[@"boot"] isKindOfClass:[NSNumber class]] || ([state[@"version"] intValue]!=2 && [state[@"version"] intValue]!=3) || [state[@"boot"] longLongValue]!=hwm_boot_time()) return false;
     if (![state[@"windows"] isKindOfClass:[NSArray class]] || ![state[@"order"] isKindOfClass:[NSArray class]]) return false;
+    hwm_late_reset(hwm_now());
     NSMutableSet *matched=[NSMutableSet set];
+    NSMutableArray *homes=[NSMutableArray array]; // [window id, display UUID] for windows saved on a plane.
     for (id entry in state[@"windows"]) {
         if (![entry isKindOfClass:[NSDictionary class]] || ![entry[@"id"] isKindOfClass:[NSNumber class]] || ![entry[@"pid"] isKindOfClass:[NSNumber class]]) continue;
         struct window *w=window_manager_find_window(&g_window_manager,[entry[@"id"] unsignedIntValue]);
+        if(!w && [state[@"version"] intValue]==3) {
+            int cid=0; pid_t owner=0;
+            if(SLSGetWindowOwner(g_connection,[entry[@"id"] unsignedIntValue],&cid)==kCGErrorSuccess &&
+               SLSConnectionGetPID(cid,&owner)==kCGErrorSuccess) hwm_late_remember(entry,owner);
+        }
         if (!w || w->application->pid != [entry[@"pid"] intValue] || !window_manager_is_plane_window(w)) continue;
+        if ([entry[@"display"] isKindOfClass:[NSString class]]) [homes addObject:@[entry[@"id"],entry[@"display"]]];
         double width=[entry[@"width"] isKindOfClass:[NSNumber class]] ? [entry[@"width"] doubleValue] : 0;
         if ([state[@"version"] intValue]>=3 && isfinite(width) && width>=160 && width<=20000) w->strip_width=width;
         double height=[entry[@"height"] isKindOfClass:[NSNumber class]] ? [entry[@"height"] doubleValue] : 0;
@@ -3206,8 +3226,26 @@ static bool hwm_load_state(void)
     double y=[camera[@"y"] isKindOfClass:[NSNumber class]] ? [camera[@"y"] doubleValue] : 0;
     double scale=[camera[@"scale"] isKindOfClass:[NSNumber class]] ? [camera[@"scale"] doubleValue] : 1;
     if(isfinite(scale) && scale>0) { hwm_plane_scale=hwm_plane_zoom_clamp(scale); hwm_plane_fit_active=fabs(hwm_plane_scale-1)>.001; }
+    if([state[@"groups"] isKindOfClass:[NSArray class]]) hwm_group_restore(state[@"groups"]);
     hwm_zoom_workspace=hwm_plane_scale<1; hwm_plane_selecting=false;
     hwm_plane_set_camera(view,isfinite(x)?x:0,isfinite(y)?y:0,false);
+    /* Each window back on the plane it was saved on. Started from the desktop
+     * that quitting gave back to it, a window could take another display's
+     * plane with its own world position and be drawn far out of sight there
+     * (2026-11-28). A window whose display is gone joins the plane it is on
+     * now, from where it is on screen. Floating windows are left as they are. */
+    for(NSArray *home in homes) {
+        struct window *w=window_manager_find_window(&g_window_manager,[home[0] unsignedIntValue]);
+        struct view *from=w ? window_manager_find_managed_window(&g_window_manager,w) : NULL;
+        if(!from || from->layout!=VIEW_STRIP) continue;
+        int index=hwm_planes_for_display_uuid(home[1]);
+        if(index<0) { hwm_planes_rehome(w); continue; }
+        if(hwm_planes.plane[index].space==from->sid) continue;
+        struct view *dest=space_manager_find_view(&g_space_manager,hwm_planes.plane[index].space);
+        if(!dest || dest->layout!=VIEW_STRIP) continue;
+        debug("tana2d: %u back on its plane on display %u\n",w->id,hwm_planes.plane[index].display);
+        hwm_planes_place(w,dest,(HWMPlanePoint){w->strip_world_x,w->strip_world_y});
+    }
     /* Windows the file does not know (opened since it was saved) are
      * already somewhere: they take their place from where they are on
      * screen at the restored camera, clear of the restored windows. Left
@@ -3251,6 +3289,7 @@ static void horizontal_window_settled_float(struct window *window)
 }
 static void horizontal_window_added(struct window *window)
 {
+    hwm_snap_index_invalidate();
     if (!window->is_root || !window_manager_is_window_eligible(window)) return;
     hwm_remember(window);
     if (!hwm_ready) return;
@@ -3259,7 +3298,8 @@ static void horizontal_window_added(struct window *window)
     hwm_apply_app_rule(window);
     if (window_check_flag(window,WINDOW_FLOAT)) scripting_addition_set_layer(window->id,LAYER_ABOVE);
 }
-/* Added as if new, but seen since it appeared (strip_added). */
+/* Added as if new, but seen since it appeared: if it then joins the plane
+ * (horizontal_window_joins), it is placed where it has been shown. */
 static void horizontal_window_identified(struct window *window,double shown)
 {
     horizontal_window_added(window);
@@ -3276,13 +3316,10 @@ static void hwm_shutdown(void)
     hwm_preview_hide_immediately();
     hwm_feedback_hide();
     hwm_cancel_closing();
-    hwm_cancel_pops();
     hwm_underlap_release_all(); // Every window leaves with its document tag.
     hwm_plane_reset_all_transforms();
     hwm_visibility_restore_all();
     hwm_alpha_sync(true);
-    hwm_plane_controls_update(false,1);
-    hwm_zoom_shield_update(false);
     hwm_save_state_now(true); // On disk before the process goes away.
     window_manager_set_menubar_opacity(&g_window_manager,1.0f);
     hwm_ready = false;
@@ -3351,7 +3388,10 @@ static void horizontal_begin(void)
         if(!([[NSFileManager defaultManager] fileExistsAtPath:hwm_state_path()] && hwm_load_state())) { hwm_layout(hwm_view(),false); hwm_plane_arrange_grid(hwm_view()); }
     }
     hwm_layout(hwm_view(),true);
-    hwm_planes_follow_cursor(true); // The display under the pointer is the live plane.
+    /* Every display's plane is drawn once, then the one under the pointer is
+     * live (hwm_planes_paint_step). With one plane, that one at once. */
+    hwm_planes_paint_begin();
+    if(!hwm_planes_painting()) hwm_planes_follow_cursor(true);
     hwm_external_borders_refresh();
     hwm_alpha_focus=hwm_feedback_focus_id=g_window_manager.focused_window_id;
     hwm_alpha_sync(false);
@@ -3361,8 +3401,6 @@ static void horizontal_begin(void)
         static id activity;
         if(!activity) activity=[[[NSProcessInfo processInfo] beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep reason:@"Window management must respond to input without delay"] retain];
         hwm_menu_begin();
-        hwm_plane_controls_begin();
-        hwm_plane_controls_update(false,hwm_plane_scale); // No camera panel is shown; showing it blocked clicks there until the first frame.
         [[HorizontalWindowOverview sharedOverview] prepareForScreenFrame:CGDisplayBounds(CGMainDisplayID())];
     });
 }
@@ -3379,7 +3417,7 @@ static void horizontal_resume(void)
     dispatch_async(dispatch_get_main_queue(),^{ hwm_mt_refresh(true); });
     table_for(struct process *process,g_process_manager.process, {
         if (!window_manager_find_application(&g_window_manager,process->pid) && workspace_application_is_observable(process))
-            EVENT_HANDLER_APPLICATION_LAUNCHED(process,0);
+            EVENT_HANDLER_APPLICATION_LAUNCHED(process,hwm_resume_load_state);
     })
     space_manager_refresh_application_windows(&g_space_manager);
     table_for(struct window *w,g_window_manager.window, {
@@ -3459,24 +3497,93 @@ static void horizontal_ordered_as(struct window *w,bool ordered)
     } else if(ordered && w->strip_ordered_out) {
         w->strip_ordered_out=false;
         if(window_manager_should_manage_window(w) && !view) {
-            view=space_manager_tile_window_on_space(&g_space_manager,w,hwm_space);
+            /* Its own display's plane, not the live one: tiled there, it was
+             * pinned to the live display at its old plane's coordinates,
+             * usually out of sight, and never went back. */
+            uint64_t sid=window_space(w->id);
+            if(!hwm_planes_is_plane_space(sid)) {
+                int plane=hwm_display_planes_for_display(&hwm_planes,w->strip_plane_display);
+                sid=plane>=0 ? hwm_planes.plane[plane].space : hwm_space;
+            }
+            view=space_manager_tile_window_on_space(&g_space_manager,w,sid ? sid : hwm_space);
             window_manager_add_managed_window(&g_window_manager,w,view);
         }
     }
+}
+/* All bookkeeping stays on the event thread. The worker owns only a window
+ * ID and a retained AX identity; it never reads the window manager. */
+struct hwm_order_query {
+    uint32_t wid;
+    AXUIElementRef identity;
+    uint64_t generation, submitted;
+    uint8_t ordered;
+    bool superseded; /* A newer complete window listing already answered. */
+    CGError result;
+    struct hwm_order_query *next;
+};
+static struct hwm_order_query *hwm_order_queries;
+static dispatch_queue_t hwm_order_queue;
+static void hwm_order_submit(struct hwm_order_query *query)
+{
+    query->submitted=query->generation;
+    if(!hwm_order_queue) hwm_order_queue=dispatch_queue_create("org.tana.order-query", DISPATCH_QUEUE_SERIAL);
+    dispatch_async(hwm_order_queue, ^{
+        query->result=SLSWindowIsOrderedIn(g_connection,query->wid,&query->ordered);
+        event_loop_post(&g_event_loop,HORIZONTAL_ORDER_RESULT,query,0);
+    });
+}
+static void horizontal_order_result(void *context)
+{
+    struct hwm_order_query *query=context;
+    struct window *w=window_manager_find_window(&g_window_manager,query->wid);
+    enum hwm_order_action action=hwm_order_decide(query->submitted,query->generation,
+        w && w->ref==query->identity,hwm_ready && !hwm_suspended,
+        w && window_check_flag(w,WINDOW_FULLSCREEN),query->result==kCGErrorSuccess,query->superseded);
+    if(action==HWM_ORDER_RETRY) { hwm_order_submit(query); return; }
+    if(action==HWM_ORDER_APPLY) {
+        horizontal_event_settle();
+        EVENT_SECTION("order_apply", horizontal_ordered_as(w,query->ordered));
+    }
+    struct hwm_order_query **link=&hwm_order_queries;
+    while(*link && *link!=query) link=&(*link)->next;
+    if(*link) *link=query->next;
+    CFRelease(query->identity);
+    free(query);
 }
 static void horizontal_ordered(uint32_t wid)
 {
     if(!hwm_ready || hwm_suspended) return;
     EVENT_SECTION("order_labels", hwm_plane_labels_ordered(wid));
     struct window *w=window_manager_find_window(&g_window_manager,wid);
-    if(!w || window_check_flag(w,WINDOW_FULLSCREEN)) return;
-    uint8_t ordered=0;
-    CGError result;
-    EVENT_SECTION("order_query", result=SLSWindowIsOrderedIn(g_connection,wid,&ordered));
-    if(result!=kCGErrorSuccess) return;
-    EVENT_SECTION("order_apply", horizontal_ordered_as(w,ordered));
+    if(!w || !w->ref || window_check_flag(w,WINDOW_FULLSCREEN)) return;
+    for(struct hwm_order_query *q=hwm_order_queries;q;q=q->next) {
+        if(q->wid==wid && q->identity==w->ref) { q->superseded=false; ++q->generation; return; }
+    }
+    struct hwm_order_query *query=calloc(1,sizeof(*query));
+    if(!query) return;
+    query->wid=wid; query->identity=(AXUIElementRef)CFRetain(w->ref); query->generation=1;
+    query->next=hwm_order_queries; hwm_order_queries=query;
+    hwm_order_submit(query);
 }
 
+/* An application's window-created notification can be lost, or arrive before
+ * the window answers Accessibility (Chrome, opening a window while busy). Such
+ * a window is never tracked, so it stays where it opened while the plane moves
+ * past it. WindowServer still lists it: ask its application again.
+ *
+ * Such a window is in plain sight, pinned to the screen while everything else
+ * pans, so it is asked for again within a quarter of a second and then every
+ * couple of seconds for its first half minute. The commonest case is a window
+ * whose subrole was still AXUnknown when it was announced (the engine drops
+ * those) and that settles moments later. Doubling from half a second to a
+ * minute, as this did, left such windows pinned for 7, 15 or 31 seconds.
+ * Only windows that never resolve (helper surfaces with no Accessibility)
+ * back off further, to once a minute. */
+static bool hwm_adopt_in_flight;
+enum { HWM_ADOPT_LATE=16, HWM_ADOPT_URGENT=8 };
+#define HWM_ADOPT_FIRST .25
+#define HWM_ADOPT_STEADY 2.0
+#define HWM_ADOPT_PATIENCE 30.0
 /* An application that takes longer than this to list its windows is still
  * busy: adopted now, the frames would wait for it in window_create and
  * window_observe (up to WINDOW_CREATE_TIMEOUT each, every time the sweep
@@ -3485,6 +3592,41 @@ static void horizontal_ordered(uint32_t wid)
  * a process asks one. */
 #define HWM_ADOPT_BUSY_MS 50.0
 #define HWM_ADOPT_BUSY_PATIENCE 10.0
+/* Windows the sweep asked for: they were on screen before they joined the
+ * plane, so they join it where they are (hwm_place_new). */
+static struct { uint32_t wid; double time; } hwm_adopt_late[HWM_ADOPT_LATE];
+static int hwm_adopt_late_next;
+/* Windows a focus report named before they were tracked: asked for at once. */
+static _Atomic uint32_t hwm_adopt_urgent[HWM_ADOPT_URGENT];
+static void hwm_adopt_note_late(uint32_t wid,double now)
+{
+    for(int i=0;i<HWM_ADOPT_LATE;i++) if(hwm_adopt_late[i].wid==wid) { hwm_adopt_late[i].time=now; return; }
+    hwm_adopt_late[hwm_adopt_late_next].wid=wid; hwm_adopt_late[hwm_adopt_late_next].time=now;
+    hwm_adopt_late_next=(hwm_adopt_late_next+1)%HWM_ADOPT_LATE;
+}
+static bool hwm_adopt_was_late(uint32_t wid,double now)
+{
+    for(int i=0;i<HWM_ADOPT_LATE;i++) if(hwm_adopt_late[i].wid==wid && now-hwm_adopt_late[i].time<10) return true;
+    return false;
+}
+/* WINDOW_FOCUSED named a window the engine does not track. Any thread. */
+static void horizontal_window_unknown(uint32_t wid)
+{
+    if(!wid) return;
+    for(int i=0;i<HWM_ADOPT_URGENT;i++) {
+        uint32_t expected=0;
+        if(atomic_load(&hwm_adopt_urgent[i])==wid) return;
+        if(atomic_compare_exchange_strong(&hwm_adopt_urgent[i],&expected,wid)) return;
+    }
+}
+static bool hwm_adopt_take_urgent(uint32_t wid)
+{
+    for(int i=0;i<HWM_ADOPT_URGENT;i++) {
+        uint32_t expected=wid;
+        if(atomic_compare_exchange_strong(&hwm_adopt_urgent[i],&expected,0)) return true;
+    }
+    return false;
+}
 /* A window on a plane whose application the engine does not track at all.
  * Launch handling can lose an application for good: it gives up after 32
  * passes in a second (a menu-bar app flipping its activation policy at
@@ -3535,13 +3677,11 @@ static void hwm_adopt_application(pid_t pid,double now)
         event_loop_post(&g_event_loop,APPLICATION_LAUNCHED,process,0);
     });
 }
-/* An application's window-created notification can be lost, or arrive before
- * the window answers Accessibility (Chrome, opening a window while busy). Such
- * a window is never tracked, so it stays where it opened while the plane moves
- * past it. WindowServer still lists it: ask its application again, backing off
- * for windows that never resolve (helper surfaces with no Accessibility). */
-static bool hwm_adopt_in_flight;
-static void hwm_adopt_missed_windows(double now,const uint32_t *list,int count)
+/* `light`: called while frames are being drawn. Only windows missed in the
+ * last few seconds, or named by a focus report, are asked for then: an answer
+ * makes the frame thread create the window (a few Accessibility reads), and a
+ * window the engine keeps declining must not cost a pan that repeatedly. */
+static void hwm_adopt_missed_windows(double now,const uint32_t *list,int count,bool light)
 {
     enum { MISSED = 64 };
     static struct { uint32_t wid; double first, next, delay; } missed[MISSED];
@@ -3552,6 +3692,12 @@ static void hwm_adopt_missed_windows(double now,const uint32_t *list,int count)
         for(int i=0;i<count && !listed;++i) listed=list[i]==missed[j].wid;
         if(!listed) missed[j].wid=0;
     }
+    for(int i=0;i<HWM_ADOPT_URGENT;i++) {
+        // An urgent window that is no longer listed, or is tracked now, is done.
+        uint32_t wid=atomic_load(&hwm_adopt_urgent[i]); bool listed=false;
+        for(int k=0;wid && k<count && !listed;++k) listed=list[k]==wid;
+        if(wid && (!listed || window_manager_find_window(&g_window_manager,wid))) hwm_adopt_take_urgent(wid);
+    }
     for(int i=0;i<count;++i) {
         uint32_t wid=list[i];
         if(window_manager_find_window(&g_window_manager,wid)) continue;
@@ -3560,22 +3706,50 @@ static void hwm_adopt_missed_windows(double now,const uint32_t *list,int count)
             if(missed[j].wid==wid) { slot=j; break; }
             if(free_slot<0 && (!missed[j].wid || window_manager_find_window(&g_window_manager,missed[j].wid))) free_slot=j;
         }
+        bool urgent=false;
+        for(int k=0;k<HWM_ADOPT_URGENT && !urgent;k++) urgent=atomic_load(&hwm_adopt_urgent[k])==wid;
         if(slot<0) {
             if(free_slot<0) continue;
-            slot=free_slot; missed[slot].wid=wid; missed[slot].first=now; missed[slot].delay=.5; missed[slot].next=now+.5; continue;
+            slot=free_slot; missed[slot].wid=wid; missed[slot].first=now;
+            missed[slot].delay=HWM_ADOPT_FIRST; missed[slot].next=now+HWM_ADOPT_FIRST;
+            if(!urgent) continue;
         }
-        if(now<missed[slot].next) continue;
-        missed[slot].delay=fmin(missed[slot].delay*2,60); missed[slot].next=now+missed[slot].delay;
+        if(now<missed[slot].next && !urgent) continue;
+        if(light && !urgent && now-missed[slot].first>4) continue;
+        /* One question at a time. A window that waits for it keeps its turn:
+         * backing off windows that were never asked starved them. */
+        if(__atomic_load_n(&hwm_adopt_in_flight,__ATOMIC_ACQUIRE)) break;
         int connection=0; pid_t pid=0;
         if(SLSGetWindowOwner(g_connection,wid,&connection)!=kCGErrorSuccess || SLSConnectionGetPID(connection,&pid)!=kCGErrorSuccess) continue;
-        if(!window_manager_find_application(&g_window_manager,pid)) { hwm_adopt_application(pid,now); continue; }
+        struct application *app=window_manager_find_application(&g_window_manager,pid);
+        if(!app) { hwm_adopt_application(pid,now); continue; }
+        if(app->firefox_ax_unavailable) {
+            missed[slot].next=now+1;
+            if(light && !urgent) continue;
+            if(urgent) hwm_adopt_take_urgent(wid);
+            struct window *w=window_manager_recover_firefox(&g_window_manager,app,wid);
+            if(w && window_manager_should_manage_window(w)) {
+                uint64_t sid=window_space(wid);
+                struct view *v=space_manager_tile_window_on_space(&g_space_manager,w,hwm_planes_is_plane_space(sid)?sid:hwm_space);
+                window_manager_add_managed_window(&g_window_manager,w,v);
+                hwm_layout(v,true); hwm_wake();
+            }
+            continue;
+        }
+        double age=now-missed[slot].first;
+        missed[slot].delay=age<HWM_ADOPT_PATIENCE ? fmin(missed[slot].delay*1.5,HWM_ADOPT_STEADY) : fmin(missed[slot].delay*2,60);
+        missed[slot].next=now+missed[slot].delay;
+        if(urgent) hwm_adopt_take_urgent(wid);
         /* The busy application this targets can hold an Accessibility query
          * for the full global timeout. Ask it off the event loop, which also
          * runs the frames, with a short timeout of its own. The slot keeps its
          * backoff: a window yabai then declines to manage is asked again
          * only at the backed-off pace, and the slot is reused once tracked. */
-        if(__atomic_exchange_n(&hwm_adopt_in_flight,true,__ATOMIC_ACQ_REL)) continue;
-        bool patient=now-missed[slot].first<HWM_ADOPT_BUSY_PATIENCE;
+        if(__atomic_exchange_n(&hwm_adopt_in_flight,true,__ATOMIC_ACQ_REL)) break;
+        ++hwm_adopt_asks;
+        hwm_adopt_note_late(wid,now);
+        bool patient=age<HWM_ADOPT_BUSY_PATIENCE;
+        bool firefox=!strcasecmp(app->name,"Firefox");
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{
             AXUIElementRef app=AXUIElementCreateApplication(pid);
             CFTypeRef windows=NULL;
@@ -3583,7 +3757,9 @@ static void hwm_adopt_missed_windows(double now,const uint32_t *list,int count)
             if(app) {
                 AXUIElementSetMessagingTimeout(app,.25f);
                 uint64_t began=read_os_timer();
-                AXUIElementCopyAttributeValue(app,kAXWindowsAttribute,&windows);
+                AXError result=AXUIElementCopyAttributeValue(app,kAXWindowsAttribute,&windows);
+                if(firefox && result==kAXErrorAPIDisabled)
+                    event_loop_post(&g_event_loop,HORIZONTAL_INPUT,(void *)(intptr_t)pid,HWM_FIREFOX_UNAVAILABLE);
                 ms=(double)(read_os_timer()-began)*1000.0/(double)read_os_freq();
                 CFRelease(app);
             }
@@ -3603,14 +3779,66 @@ static void hwm_adopt_missed_windows(double now,const uint32_t *list,int count)
 }
 
 extern CGRect SLSWindowIteratorGetBounds(CFTypeRef iterator);
+extern float SLSWindowIteratorGetAlpha(CFTypeRef iterator);
+/* The windows on the planes' desktops (one per display). WindowServer lists a
+ * window there only while it is ordered in. */
+enum { HWM_LISTED_MAX=1024 };
+static uint32_t hwm_listed[HWM_LISTED_MAX]; static uint64_t hwm_listed_space[HWM_LISTED_MAX];
+static int hwm_list_plane_windows(void)
+{
+    int listed_count=0;
+    for(int p=0;p<(hwm_planes.count ? hwm_planes.count : 1);p++) {
+        uint64_t sid=hwm_planes.count ? hwm_planes.plane[p].space : hwm_space;
+        int n=0; uint32_t *list=space_window_list(sid,&n,false);
+        for(int i=0;list && i<n && listed_count<HWM_LISTED_MAX;i++) { hwm_listed[listed_count]=list[i]; hwm_listed_space[listed_count++]=sid; }
+    }
+    return listed_count;
+}
+/* A tile that should be seen but has been left fully transparent: an alpha
+ * record that never landed (a failed or dropped helper batch), or a fade
+ * whose restore was lost. Nothing redraws a window at rest, so without this
+ * it stayed invisible, an empty space where the window was, until something
+ * happened to move it. Opening, closing and hidden-tab fades are left alone. */
+static bool hwm_alpha_should_show(struct view *view,struct window *w,float alpha)
+{
+    if(!view || !w || alpha>.02f || w->strip_offscreen || w->strip_close_pending || w->strip_close_ghost ||
+       w->strip_close_restore_at>0 || w->strip_ordered_out || hwm_workflow_tab_hidden(w) || window_check_flag(w,WINDOW_MINIMIZE) ||
+       window_check_flag(w,WINDOW_FULLSCREEN) || w->application->is_hidden || CGRectIsNull(w->strip_last_frame)) return false;
+    double scale=w->strip_last_plane_scale>0 ? w->strip_last_plane_scale : 1;
+    CGRect shown=w->strip_last_frame; shown.size.width*=scale; shown.size.height*=scale;
+    return hwm_window_alpha(w)>.05f && CGRectIntersectsRect(shown,hwm_screen(view));
+}
+/* Marked hidden, though the live camera puts it on screen and nothing else
+ * should hide it. Not from its last drawn frame: a hidden window keeps the
+ * one it had when it was last shown. Inset 2 points for the renderer's
+ * rounding at the screen's edges. */
+static double hwm_reveal_last;
+static bool hwm_reveal_due(struct view *view,struct window *w,double now)
+{
+    if(!view || !w || !w->strip_offscreen || !w->strip_initialized || !hwm_view_live(view) || hwm_view_in_motion(view,now) ||
+       hwm_plane_fit_active || w->strip_close_pending || w->strip_close_ghost || w->strip_ordered_out ||
+       hwm_workflow_tab_hidden(w) || window_check_flag(w,WINDOW_MINIMIZE) || window_check_flag(w,WINDOW_FULLSCREEN) ||
+       w->strip_fullscreen_away || w->application->is_hidden || w->id==hwm_drag_window || w->id==hwm_edge_window ||
+       now-w->strip_start<hwm_duration+.1) return false;
+    double scale=hwm_plane_scale>0 ? hwm_plane_scale : 1;
+    CGRect bounds=hwm_bounds(view);
+    CGRect should=CGRectMake(bounds.origin.x+(w->strip_world_x-hwm_offset(view,now))*scale,
+                             bounds.origin.y+(w->strip_world_y-hwm_plane_camera_y(now))*scale,
+                             w->strip_width*scale,w->strip_height*scale);
+    return CGRectIntersectsRect(CGRectInset(should,2,2),hwm_screen(view));
+}
 /* A window floated by default as it appeared is a main window after all
  * (WINDOW_ADMISSION_JOIN): what it had as a floating window is let go, and
- * it is placed like any new window. */
+ * it is placed like any new window. Seen floating for a while already, it
+ * joins the plane where it is shown, as a window the engine missed does,
+ * rather than flying off beside the focused window. */
 static void horizontal_window_joins(struct window *window)
 {
     if(!hwm_ready || !window) return;
     window->strip_float_homed=false; window->strip_float_animating=false;
     hwm_satellite_release(window);
+    double now=hwm_now();
+    if(window->strip_added>0 && now-window->strip_added>.25) hwm_adopt_note_late(window->id,now);
 }
 /* Windows floated by default as they appeared (admit_float) are looked at
  * again for their first WINDOW_ADMIT_FLOAT_MS: an application can keep a new
@@ -3645,38 +3873,44 @@ static void hwm_admit_floats_again(void)
 static void horizontal_reconcile(void)
 {
     __atomic_store_n(&hwm_reconcile_pending,false,__ATOMIC_RELEASE);
+    /* Keep FIFO event ordering, but let already queued input reach the head
+     * before the expensive sweep. Continuous input cannot postpone it forever. */
+    static double reconcile_deferred_since;
+    if(hwm_budget_defer(hwm_now(),&reconcile_deferred_since,event_loop_has_urgent_input(),.25)) return;
     if(hwm_ready && !hwm_suspended) { hwm_config_poll(); hwm_helper_tick(hwm_now()); hwm_attention_poll(hwm_now()); hwm_underlap_rest(hwm_now()); }
     if(!hwm_ready || hwm_suspended || hwm_paused || hwm_overview_active || mission_control_is_active()) return;
     // A switch of plane that waited for the live one to come to rest.
     hwm_planes_follow_cursor(false);
     double now=hwm_now();
+    static double last_sweep,last_adopt;
     // This sweep asks WindowServer about every window. It waits while frames
     // are being drawn: the round trips come out of the same thread's time, and
     // WindowServer reports ordering changes as they happen in any case.
-    if(now-hwm_drawn_time<.2) return;
+    if(now-hwm_drawn_time<.2) {
+        /* Except for windows the engine missed: one listing a second. They
+         * are what stays pinned to the screen while the plane pans, so a pan
+         * (or anything else animating) must not put them off until it ends. */
+        if(now-last_adopt>=1 && !hwm_drag_window && !hwm_plane_pointer_owned()) {
+            last_adopt=now;
+            hwm_adopt_missed_windows(now,hwm_listed,hwm_list_plane_windows(),true);
+        }
+        return;
+    }
     // Promptly for a second after anything moved, which is when a correction
     // can be needed; twice a second while the desktop is at rest.
-    static double last_sweep;
     if(now-hwm_drawn_time>1 && now-last_sweep<.5) return;
-    last_sweep=now;
+    last_sweep=last_adopt=now;
     horizontal_event_settle(); // Everything drawn has landed before WindowServer is asked.
     hwm_fullscreen_sweep();
     table_for(struct window *w,g_window_manager.window, {
         if(!w->strip_owner && hwm_satellite_valid(w)) hwm_satellite_adopt(w);
     })
     hwm_admit_floats_again();
-    /* The windows on the planes' desktops (one per display). WindowServer
-     * lists a window there only while it is ordered in, so those listed need
-     * not be asked again below, one window and two round trips at a time. */
-    enum { HWM_LISTED_MAX=1024 };
-    static uint32_t listed[HWM_LISTED_MAX]; static uint64_t listed_space[HWM_LISTED_MAX];
-    int listed_count=0;
-    for(int p=0;p<(hwm_planes.count ? hwm_planes.count : 1);p++) {
-        uint64_t sid=hwm_planes.count ? hwm_planes.plane[p].space : hwm_space;
-        int n=0; uint32_t *list=space_window_list(sid,&n,false);
-        for(int i=0;list && i<n && listed_count<HWM_LISTED_MAX;i++) { listed[listed_count]=list[i]; listed_space[listed_count++]=sid; }
-    }
-    hwm_adopt_missed_windows(now,listed,listed_count);
+    /* Those listed need not be asked again below, one window and two round
+     * trips at a time. */
+    uint32_t *listed=hwm_listed; uint64_t *listed_space=hwm_listed_space;
+    int listed_count=hwm_list_plane_windows();
+    hwm_adopt_missed_windows(now,listed,listed_count,false);
     if(hwm_borders_external) hwm_visibility_prepare(hwm_view(),now);
     /* Settled tiles whose native frame is compared below. Their bounds come
      * from one WindowServer query rather than a round trip per window, which
@@ -3694,9 +3928,37 @@ static void horizontal_reconcile(void)
         }
         int at=-1;
         for(int k=0;k<listed_count && at<0;k++) if(listed[k]==w->id) at=k;
+        if(w->application && (!w->ref || w->application->firefox_ax_unavailable)) {
+            struct application *app=w->application;
+            if(!w->ref && at<0) {
+                int cid=0; pid_t pid=0;
+                if(SLSGetWindowOwner(g_connection,w->id,&cid)!=kCGErrorSuccess ||
+                   SLSConnectionGetPID(cid,&pid)!=kCGErrorSuccess || pid!=app->pid) {
+                    if(__sync_bool_compare_and_swap(&w->id_ptr,&w->id,NULL))
+                        event_loop_post(&g_event_loop,WINDOW_DESTROYED,w,0);
+                    continue;
+                }
+                if(!w->strip_ordered_out) horizontal_ordered_as(w,false);
+            }
+            if(now>=app->firefox_next_probe) {
+                app->firefox_next_probe=now+3;
+                pid_t pid=app->pid;
+                dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{ firefox_discovery_scan(pid); });
+            }
+        }
         if(w->strip_initialized || w->strip_ordered_out) {
+            // A later complete listing supersedes an outstanding older query.
+            if(at>=0) for(struct hwm_order_query *q=hwm_order_queries;q;q=q->next)
+                if(q->wid==w->id && q->identity==w->ref) q->superseded=true;
             // Listed, it is ordered in: only a window coming back has anything to do.
-            if(at<0) horizontal_ordered(w->id);
+            if(at<0) {
+                /* A periodic sweep is not a new ordering notification. Do
+                 * not invalidate an in-flight query every sweep. */
+                bool pending=false;
+                for(struct hwm_order_query *q=hwm_order_queries;q;q=q->next)
+                    if(q->wid==w->id && q->identity==w->ref) { pending=true; break; }
+                if(!pending) horizontal_ordered(w->id);
+            }
             else if(w->strip_ordered_out && !window_check_flag(w,WINDOW_FULLSCREEN)) horizontal_ordered_as(w,true);
         }
         struct view *view=window_manager_find_managed_window(&g_window_manager,w);
@@ -3707,6 +3969,15 @@ static void horizontal_reconcile(void)
         else if(at>=0 && view && view->layout==VIEW_STRIP) hwm_planes_pin(w,view,listed_space[at]);
         if(w->strip_offscreen && (!view || view->layout!=VIEW_STRIP) && !w->strip_float_homed)
             hwm_visibility_set(w,false,CGRectNull);
+        /* Off the plane but still drawn through a plane transform (floated by
+         * a rule or a workflow): it is shown where the plane last put it, out
+         * of reach. Only satellites, which follow an owner, keep theirs; a
+         * hidden or minimized window keeps its own until it returns. */
+        if(!view && w->strip_plane_scaled && !w->strip_owner && w->is_root && !w->strip_ordered_out &&
+           !w->application->is_hidden && !window_check_flag(w,WINDOW_MINIMIZE) && !window_check_flag(w,WINDOW_FULLSCREEN) &&
+           !w->strip_fullscreen_away && !w->strip_float_animating && !w->strip_close_pending && !w->strip_close_ghost &&
+           w->id!=hwm_drag_window && g_mouse_state.window!=w)
+            (void)hwm_plane_reset_transform(w);
         if(view && view->layout==VIEW_STRIP && w->strip_initialized &&
            !w->strip_ordered_out && !hwm_workflow_tab_hidden(w) && w->id!=hwm_drag_window && g_mouse_state.window!=w &&
            !hwm_view_in_motion(view,now) && !w->strip_size_pending &&
@@ -3724,6 +3995,34 @@ static void horizontal_reconcile(void)
     while(iterator && SLSWindowIteratorAdvance(iterator)) {
         struct window *w=window_manager_find_window(&g_window_manager,SLSWindowIteratorGetWindowID(iterator));
         if(!w) continue;
+        struct view *home=window_manager_find_managed_window(&g_window_manager,w);
+        if(home && home->layout==VIEW_STRIP) {
+            /* Transparent where it should show, on two sweeps in a row (so no
+             * fade in progress is cut short): give it its opacity back. */
+            if(hwm_alpha_should_show(home,w,SLSWindowIteratorGetAlpha(iterator))) {
+                if(!(w->strip_alpha_suspect_at>0)) w->strip_alpha_suspect_at=now;
+                else if(now-w->strip_alpha_suspect_at>=.4) {
+                    w->strip_alpha_suspect_at=0;
+                    if(scripting_addition_set_opacity(w->id,hwm_window_alpha(w),.12f)) {
+                        ++hwm_alpha_repairs;
+                        debug("tana2d: %d was transparent on screen; opacity restored\n",w->id);
+                    }
+                }
+            } else w->strip_alpha_suspect_at=0;
+            /* Marked hidden where the camera now shows it, on two sweeps in a
+             * row: the renderer reveals it on its next frame, which nothing
+             * at rest would otherwise ask for. At most one such wake every
+             * 2 s, so a window the renderer keeps hidden for a reason of its
+             * own cannot keep the frames running. */
+            if(hwm_reveal_due(home,w,now)) {
+                if(!(w->strip_reveal_suspect_at>0)) w->strip_reveal_suspect_at=now;
+                else if(now-w->strip_reveal_suspect_at>=.4 && now-hwm_reveal_last>=2) {
+                    w->strip_reveal_suspect_at=0; hwm_reveal_last=now;
+                    w->strip_transform_dirty=true; ++hwm_reveal_repairs; hwm_wake();
+                    debug("tana2d: %d was marked hidden on screen; revealing\n",w->id);
+                }
+            } else w->strip_reveal_suspect_at=0;
+        }
         // AppKit can constrain an off-screen window after our final move.
         // A delayed notification may have been suppressed during animation;
         // compare settled WindowServer positions instead of trusting the cache.
@@ -3738,6 +4037,9 @@ static void horizontal_reconcile(void)
         if(parent && !w->is_child) { hwm_satellite_refresh_parent(w,parent); continue; }
         // A fullscreen frame is never the tile's new size.
         if((resized || hwm_frame_covers_display(actual)) && hwm_fullscreen_began(w,window_manager_find_managed_window(&g_window_manager,w))) continue;
+        // Until a saved offscreen size has been placed, the native frame
+        // can still be the application's pre-manager size.
+        if(resized && w->strip_offscreen && hwm_zoom_size_restoring(w->id)) continue;
         if(resized || fabs(actual.origin.x-w->frame.origin.x)>.5 || fabs(actual.origin.y-w->frame.origin.y)>.5) {
             // Apps do not always emit AX resize notifications. Reconcile
             // the final native size as well as its independent anchor.
@@ -3778,6 +4080,7 @@ static void horizontal_focus_transition(struct window *previous,struct window *n
     if(!hwm_paused) hwm_feedback_focus(previous,next);
     else if(next) hwm_feedback_focus_id=next->id;
     if(next) {
+        hwm_focus_history_note(next->id);
         hwm_alpha_focus=next->id; if(hwm_inactive_alpha<1 && !hwm_paused) hwm_alpha_sync(false);
         hwm_attention_seen(next);
         if(hwm_ipc_count) hwm_ipc_send(@{@"event":@"focus",@"id":@(next->id),@"pid":@(next->application->pid),
@@ -3794,4 +4097,6 @@ static void horizontal_focus_transition(struct window *previous,struct window *n
     if(!requested) horizontal_ordered(previous->id);
 }
 
+#include "plane_find.m"
+#include "plane_navigation.m"
 #include "strip_config_runtime.m"

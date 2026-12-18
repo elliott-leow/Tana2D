@@ -175,33 +175,40 @@ static void hwm_visibility_prepare(struct view *view,double now)
 
 }
 
-static void hwm_visibility_attached(struct window *w,CGRect parent)
+/* Records the companions of `w` not yet recorded. Local checks come before
+ * WindowServer round trips, and the parent's bounds are read only once a
+ * companion is found: most windows have none. */
+static void hwm_visibility_attached(struct window *w)
 {
     if(!hwm_visibility_companions) hwm_visibility_companions=[NSMutableDictionary new];
     CFArrayRef list=SLSCopyAssociatedWindows(g_connection,w->id);
+    CGRect parent=CGRectNull; bool measured=false;
     for(NSNumber *wid in (NSArray *)list) {
-        if(wid.unsignedIntValue==w->id || !hwm_visibility_owned(wid.unsignedIntValue,w->application->pid)) continue;
-        struct window *other=window_manager_find_window(&g_window_manager,wid.unsignedIntValue);
+        uint32_t id=wid.unsignedIntValue;
+        if(id==w->id || hwm_visibility_companions[wid]) continue;
+        struct window *other=window_manager_find_window(&g_window_manager,id);
         if(other && window_manager_find_managed_window(&g_window_manager,other)) continue;
+        if(!hwm_visibility_owned(id,w->application->pid)) continue;
+        if(!measured) {
+            measured=true;
+            if(SLSGetWindowBounds(g_connection,w->id,&parent)!=kCGErrorSuccess) break;
+        }
         CGRect frame=CGRectNull;
-        if(SLSGetWindowBounds(g_connection,wid.unsignedIntValue,&frame)==kCGErrorSuccess)
-            hwm_visibility_record(w,wid.unsignedIntValue,w->application->pid,frame,parent);
+        if(SLSGetWindowBounds(g_connection,id,&frame)==kCGErrorSuccess)
+            hwm_visibility_record(w,id,w->application->pid,frame,parent);
     }
     if(list) CFRelease(list);
 }
 
 static void hwm_visibility_set(struct window *w,bool hidden,CGRect frame)
 {
-    if(hidden && !w->strip_offscreen) {
-        CGRect actual=CGRectNull;
-        if(SLSGetWindowBounds(g_connection,w->id,&actual)==kCGErrorSuccess) hwm_visibility_attached(w,actual);
-    }
+    if(hidden && !w->strip_offscreen) hwm_visibility_attached(w);
     if(w->strip_offscreen!=hidden) {
         bool old=w->strip_offscreen; w->strip_offscreen=hidden;
         // An alpha record is part of the frame's own transaction; only an
         // ordinary helper command needs screen updates held around it.
         if(!scripting_addition_plane_alpha_supported()) hwm_batch_require_updates();
-        if(!scripting_addition_set_opacity(w->id,hidden || w->strip_pop==1 || w->strip_close_pending ? 0 : hwm_window_alpha(w),0)) {
+        if(!scripting_addition_set_opacity(w->id,hidden || w->strip_close_pending ? 0 : hwm_window_alpha(w),0)) {
             w->strip_offscreen=old; ++hwm_move_failures; hwm_backend_ok=false;
             // The primary did not change state, so neither may a companion.
             // Otherwise a failed hide leaves a visible app without its border,
@@ -258,7 +265,7 @@ static void hwm_visibility_flush_reveals(void)
         struct window *w=window_manager_find_window(&g_window_manager,hwm_visibility_reveals[i]);
         // Hidden again, or taken over by an opening or closing animation.
         if(!w || w->strip_offscreen) continue;
-        if(!scripting_addition_set_opacity(w->id,w->strip_pop==1 || w->strip_close_pending ? 0 : hwm_window_alpha(w),0)) {
+        if(!scripting_addition_set_opacity(w->id,w->strip_close_pending ? 0 : hwm_window_alpha(w),0)) {
             w->strip_offscreen=true; ++hwm_move_failures; hwm_backend_ok=false;
         }
     }

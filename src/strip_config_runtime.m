@@ -37,19 +37,13 @@ static bool hwm_config_reload(bool announce)
     hwm_overview_duration=fmax(.001,[snapshot numberAt:@"animations.overview.duration" fallback:.34 minimum:.05 maximum:1.5]*hwm_motion_scale);
     // "open" and "close" are a style, or true/false for the default style and none.
     NSString *opening=[[snapshot stringAt:@"animations.open" fallback:nil] lowercaseString], *closing=[[snapshot stringAt:@"animations.close" fallback:nil] lowercaseString];
-    hwm_open_animation=opening ? ![opening isEqual:@"none"] : [snapshot boolAt:@"animations.open" fallback:YES];
-    hwm_open_style=[opening isEqual:@"slide"] ? 1 : [opening isEqual:@"fade"] ? 2 : 0;
     if(opening && ![@[@"popin",@"slide",@"fade",@"none"] containsObject:opening]) [problems addObject:@"settings.animations.open must be popin, slide, fade, none, true or false"];
-    hwm_close_shrink=closing ? [closing isEqual:@"shrink"] : [snapshot boolAt:@"animations.close" fallback:YES];
     hwm_close_style=[closing isEqual:@"slide"] ? 1 : 0;
     if(closing && ![@[@"shrink",@"slide",@"fade",@"none"] containsObject:closing]) [problems addObject:@"settings.animations.close must be shrink, slide, fade, none, true or false"];
     hwm_close_fade=![closing isEqual:@"none"];
-    hwm_pop_duration=fmax(.001,.22*hwm_motion_scale);
-    hwm_show_map=snapshot.showStripMap;
     NSString *snap=[[snapshot stringAt:@"snap" fallback:@"center"] lowercaseString];
     hwm_snap=0; // The plane never snaps the camera to strip columns.
     if(![@[@"center",@"column",@"none"] containsObject:snap]) [problems addObject:@"settings.snap must be center, column or none"];
-    hwm_magnet=[snapshot numberAt:@"snapMagnet" fallback:.1 minimum:0 maximum:.6];
     hwm_snap_threshold=[snapshot numberAt:@"snapThreshold" fallback:.15 minimum:.02 maximum:.6];
     hwm_magnetic_centering=[snapshot boolAt:@"magneticCentering" fallback:NO];
     hwm_auto_center=[snapshot boolAt:@"autoCenter" fallback:YES];
@@ -68,7 +62,6 @@ static bool hwm_config_reload(bool announce)
     if(pinchApps && ![pinchApps isKindOfClass:[NSArray class]]) { [problems addObject:@"settings.pinchApps must be a list of bundle identifiers"]; pinchApps=nil; }
     hwm_pinch_apps_set(pinchApps ?: hwm_pinch_default_apps());
     NSString *placement=[[snapshot stringAt:@"newWindowPlacement" fallback:@"center-gap"] lowercaseString];
-    hwm_new_placement=[placement isEqual:@"end"] ? 2 : [placement isEqual:@"beside-focused"] ? 1 : 0;
     if(![@[@"center-gap",@"beside-focused",@"end"] containsObject:placement]) [problems addObject:@"settings.newWindowPlacement must be center-gap, beside-focused or end"];
     NSString *follow=[[snapshot stringAt:@"focusAfterScroll" fallback:@"none"] lowercaseString];
     hwm_focus_follow=[follow isEqual:@"none"] ? 0 : [follow isEqual:@"center"] ? 1 : 2;
@@ -76,7 +69,6 @@ static bool hwm_config_reload(bool announce)
     hwm_hud_enabled=[snapshot boolAt:@"hud" fallback:YES];
     hwm_haptics=[snapshot boolAt:@"haptics" fallback:YES];
     hwm_auto_pip=[snapshot boolAt:@"autoPip" fallback:YES];
-    hwm_vertical_mode=0;
     [hwm_shelf_names release]; hwm_shelf_names=[@[] copy];
     NSString *attention=[[snapshot stringAt:@"attention" fallback:@"badge"] lowercaseString];
     hwm_attention_mode=[attention isEqual:@"off"] ? 0 : [attention isEqual:@"title"] ? 2 : [attention isEqual:@"both"] ? 3 : 1;
@@ -174,28 +166,6 @@ static NSString *hwm_bundle(struct window *w)
 {
     return [[NSRunningApplication runningApplicationWithProcessIdentifier:w->application->pid] bundleIdentifier];
 }
-/* Insert a new tile at the column boundary nearest the middle of the screen,
- * so it opens where the user is looking instead of at the far end. */
-static bool hwm_place_center_gap(struct view *view,struct window *w,CGRect bounds)
-{
-    size_t capacity=0,count=0; uint64_t last=0;
-    for(struct window_node *n=window_node_find_first_leaf(view->root);n;n=window_node_find_next_leaf(n)) capacity+=n->window_count;
-    double *lefts=calloc(capacity?capacity:1,sizeof(double)),*widths=calloc(capacity?capacity:1,sizeof(double));
-    uint32_t *firsts=calloc(capacity?capacity:1,sizeof(uint32_t));
-    if(lefts && widths && firsts) for(struct window_node *n=window_node_find_first_leaf(view->root);n;n=window_node_find_next_leaf(n)) for(int i=0;i<n->window_count;i++) {
-        struct window *other=hwm_tile(n->window_list[i]);
-        if(!other || other==w || other->strip_close_ghost || !other->strip_initialized || (count && hwm_column_of(other)==last)) continue;
-        last=hwm_column_of(other); lefts[count]=other->strip_world_x; widths[count]=other->strip_width; firsts[count++]=other->id;
-    }
-    bool placed=false;
-    if(count) {
-        size_t gap=hstrip_nearest_gap(view->strip_target_offset+bounds.size.width*.5,lefts,widths,count,view->window_gap);
-        placed=gap<count ? hwm_place(view,w->id,firsts[gap],HSTRIP_BEFORE_COLUMN,true,NULL)
-                         : hwm_place(view,w->id,firsts[count-1],HSTRIP_AFTER_COLUMN,true,NULL);
-    }
-    free(lefts); free(widths); free(firsts);
-    return placed;
-}
 /* A browser's detached video: floated, pinned to every strip, tucked into a corner. */
 static bool hwm_title_is_pip(NSString *title)
 {
@@ -269,6 +239,41 @@ static void hwm_place_new(struct view *view,struct window *w,NSDictionary *rule)
                   native.size.width>=160 && native.size.height>=100;
     double width=measured?native.size.width:(w->frame.size.width>0?w->frame.size.width:fmax(160,w->strip_width));
     double height=measured?native.size.height:(w->frame.size.height>0?w->frame.size.height:fmax(100,w->strip_height));
+    NSDictionary *saved=hwm_late_take(w->id,w->application->pid,hwm_now());
+    if(saved) {
+        NSString *display=saved[@"display"];
+        int index=[display isKindOfClass:NSString.class] ? hwm_planes_for_display_uuid(display) : -1;
+        if(index<0 || hwm_planes.plane[index].space==view->sid) {
+            w->strip_world_x=[saved[@"x"] doubleValue];
+            w->strip_world_y=[saved[@"y"] doubleValue];
+            w->strip_width=window_can_resize(w) ? [saved[@"width"] doubleValue] : width;
+            w->strip_height=window_can_resize(w) ? [saved[@"height"] doubleValue] : height;
+            if(!hwm_zoom_restore_sizes) hwm_zoom_restore_sizes=[NSMutableSet new];
+            [hwm_zoom_restore_sizes addObject:@(w->id)];
+            hwm_layout(view,false);
+            return;
+        }
+    }
+    /* A window the engine missed when it opened (hwm_adopt_missed_windows)
+     * has been in sight, pinned to the screen, for a while already. It joins
+     * the plane where it is shown, at the nearest free place, and the camera
+     * stays put unless that place is out of view: flying it off beside the
+     * focused window and taking the camera after it read as the window
+     * snapping away long after it had appeared. */
+    double now=hwm_now();
+    if(measured && hwm_adopt_was_late(w->id,now) && CGRectIntersectsRect(native,bounds)) {
+        double scale=hwm_plane_scale>0 ? hwm_plane_scale : 1;
+        double x=hwm_offset(view,now)+(CGRectGetMidX(native)-bounds.origin.x)/scale-width*.5;
+        double y=hwm_plane_camera_y(now)+(CGRectGetMidY(native)-bounds.origin.y)/scale-height*.5;
+        hwm_plane_free_near(view,w,&x,&y,width,height);
+        w->strip_world_x=x; w->strip_world_y=y; w->strip_width=width; w->strip_height=height;
+        ++hwm_adopt_late_placed;
+        hwm_layout(view,true);
+        CGRect seen=CGRectMake(bounds.origin.x+(x-hwm_offset(view,now))*scale,bounds.origin.y+(y-hwm_plane_camera_y(now))*scale,width*scale,height*scale);
+        if(!CGRectContainsRect(CGRectInset(bounds,-1,-1),seen))
+            hwm_plane_set_camera(view,x-(bounds.size.width/scale-width)*.5,y-fmax(0,(bounds.size.height/scale-height)*.5),true);
+        return;
+    }
     struct window *anchor=w->strip_rule_anchor!=w->id ? hwm_tile(w->strip_rule_anchor) : NULL;
     if(!anchor) anchor=window_manager_find_window(&g_window_manager,g_window_manager.focused_window_id);
     if(anchor && anchor!=w && view_find_window_node(view,anchor->id)) {
@@ -278,40 +283,12 @@ static void hwm_place_new(struct view *view,struct window *w,NSDictionary *rule)
         w->strip_world_x=view->strip_target_offset+(bounds.size.width/hwm_plane_scale-width)*.5;
         w->strip_world_y=hwm_plane_y_target+(bounds.size.height/hwm_plane_scale-height)*.5;
     }
-    hwm_plane_find_free(view,w,&w->strip_world_x,&w->strip_world_y,width,height);
+    /* The free place nearest that spot, as for windows a new split group
+     * covers: it fills holes near the window in use instead of stepping out
+     * past the edge of the arrangement, which spread windows out over time. */
+    hwm_plane_free_near(view,w,&w->strip_world_x,&w->strip_world_y,width,height);
     w->strip_width=width; w->strip_height=height;
     hwm_layout(view,true); hwm_plane_set_camera(view,w->strip_world_x-(bounds.size.width/hwm_plane_scale-width)*.5,w->strip_world_y-(bounds.size.height/hwm_plane_scale-height)*.5,true);
-    return;
-#if 0
-    bool here=hwm_shelf_of(w)==hwm_shelf, fresh=hwm_now()-w->strip_added<2.5;
-    w->strip_placed=true;
-    if(here) {
-        int mode=[rule[@"openBesideCurrent"] boolValue] ? 1 : hwm_new_placement;
-        struct window *anchor=w->strip_rule_anchor!=w->id ? hwm_tile(w->strip_rule_anchor) : NULL;
-        if(anchor && (!view_find_window_node(view,anchor->id) || anchor->strip_close_ghost)) anchor=NULL;
-        bool placed=false;
-        if([rule[@"tabbed"] boolValue] && anchor) {
-            placed=hwm_place(view,w->id,anchor->id,HSTRIP_BELOW,true,NULL);
-            if(placed) hwm_workflow_set_tab(hwm_workflow_column(anchor),hwm_workflow_identity(w));
-        } else if(rule[@"column"]) {
-            hwm_layout(view,false);
-            placed=hwm_move_column(view,w,[rule[@"column"] isEqual:@"start"] ? -2 : 2) || true;
-        } else if(mode==1 && anchor) placed=hwm_place(view,w->id,anchor->id,HSTRIP_AFTER_COLUMN,true,NULL);
-        if(!placed && mode!=2) hwm_place_center_gap(view,w,bounds);
-    }
-    hwm_layout(view,true);
-    if(!here) return;
-    if(fresh && hwm_open_animation && hwm_duration>.01) {
-        // The tile appears in its slot and grows in; neighbours slide apart around it.
-        w->strip_from_x=w->strip_world_x; w->strip_from_y=w->strip_world_y;
-        w->strip_from_width=w->strip_width; w->strip_from_height=w->strip_height;
-        w->strip_vel_x=w->strip_vel_y=w->strip_vel_width=w->strip_vel_height=0;
-        w->strip_start=hwm_now()-hwm_duration;
-        hwm_pop_open(w);
-    }
-    hwm_preserve_focus_window=w->id; hwm_preserve_focus_until=hwm_now()+.6;
-    hwm_scroll(view,hwm_center_target(view,w),true);
-#endif
 }
 /* `full` is false while the engine is in the middle of tiling the window:
  * everything but floating it can be done there, and the rest follows at once. */
@@ -349,6 +326,10 @@ static void hwm_apply_rule(struct window *w,bool full,bool late)
          * and tiling it here would skip that: late-raised, late-attached
          * and late-modal windows of every app with a saved rule tiled. */
         if(full && rule[@"floating"] && (wants_float || window_check_flag(w,WINDOW_FLOAT))) {
+            /* A tile leaving the plane gives up its plane transform first, as
+             * Float does; kept, it drew the floating window wherever the plane
+             * last put it, often off screen. The sweep retries a failed reset. */
+            if(wants_float) (void)hwm_plane_reset_transform(w);
             window_manager_make_window_floating(&g_space_manager,&g_window_manager,w,wants_float,true);
             if(wants_float) {
                 CGRect current=w->frame; SLSGetWindowBounds(g_connection,w->id,&current);
@@ -461,26 +442,39 @@ static bool hwm_plane_direction_action(const char *name)
     if(hwm_paused || hwm_suspended || !view || !window || !view_find_window_node(view,window->id)) return true;
     if(moving) {
         hwm_undo_capture();
+        hwm_group_drag_begin(view,window);
         double was_x=window->strip_world_x,was_y=window->strip_world_y;
         window->strip_world_x+=dx*(window->strip_width+view->window_gap);
         window->strip_world_y+=dy*(window->strip_height+view->window_gap);
-        /* A window moved onto its neighbour trades places with it, as in a
-         * row or grid; it used to land exactly on top of it. One it only
-         * grazes moves aside to the nearest free place instead. */
-        struct window *under=NULL; double most=0;
-        for(struct window_node *n=window_node_find_first_leaf(view->root);n;n=window_node_find_next_leaf(n)) for(int i=0;i<n->window_count;i++) {
-            struct window *other=hwm_tile(n->window_list[i]);
-            if(!other || other==window || other->strip_close_ghost || hwm_workflow_tab_hidden(other)) continue;
-            double ow=fmin(window->strip_world_x+window->strip_width,other->strip_world_x+other->strip_width)-fmax(window->strip_world_x,other->strip_world_x);
-            double oh=fmin(window->strip_world_y+window->strip_height,other->strip_world_y+other->strip_height)-fmax(window->strip_world_y,other->strip_world_y);
-            if(ow>0 && oh>0 && ow*oh>most) { most=ow*oh; under=other; }
-        }
-        if(under && most>.5*fmin(window->strip_width*window->strip_height,under->strip_width*under->strip_height)) {
-            under->strip_world_x=was_x; under->strip_world_y=was_y;
-        } else if(under) {
-            double x=window->strip_world_x,y=window->strip_world_y;
-            hwm_plane_find_free(view,window,&x,&y,window->strip_width,window->strip_height);
-            window->strip_world_x=x; window->strip_world_y=y;
+        if(hwm_group_drag_active()) {
+            // Translate the group rigidly. A lone window retains its swap behavior.
+            for(size_t i=0;i<hwm_group_drag_count;i++) {
+                struct window *peer=hwm_tile(hwm_group_drag[i].id);
+                if(peer) {
+                    peer->strip_world_x+=window->strip_world_x-was_x;
+                    peer->strip_world_y+=window->strip_world_y-was_y;
+                }
+            }
+            hwm_group_drag_count=0;
+        } else {
+            /* A window moved onto its neighbour trades places with it, as in a
+             * row or grid; it used to land exactly on top of it. One it only
+             * grazes moves aside to the nearest free place instead. */
+            struct window *under=NULL; double most=0;
+            for(struct window_node *n=window_node_find_first_leaf(view->root);n;n=window_node_find_next_leaf(n)) for(int i=0;i<n->window_count;i++) {
+                struct window *other=hwm_tile(n->window_list[i]);
+                if(!other || other==window || other->strip_close_ghost || hwm_workflow_tab_hidden(other)) continue;
+                double ow=fmin(window->strip_world_x+window->strip_width,other->strip_world_x+other->strip_width)-fmax(window->strip_world_x,other->strip_world_x);
+                double oh=fmin(window->strip_world_y+window->strip_height,other->strip_world_y+other->strip_height)-fmax(window->strip_world_y,other->strip_world_y);
+                if(ow>0 && oh>0 && ow*oh>most) { most=ow*oh; under=other; }
+            }
+            if(under && most>.5*fmin(window->strip_width*window->strip_height,under->strip_width*under->strip_height)) {
+                under->strip_world_x=was_x; under->strip_world_y=was_y;
+            } else if(under) {
+                double x=window->strip_world_x,y=window->strip_world_y;
+                hwm_plane_find_free(view,window,&x,&y,window->strip_width,window->strip_height);
+                window->strip_world_x=x; window->strip_world_y=y;
+            }
         }
         hwm_layout(view,true);
         CGRect bounds=hwm_bounds(view);
@@ -513,6 +507,7 @@ static bool hwm_plane_direction_action(const char *name)
 static bool hwm_named_action_requires_navigation_flush(const char *name)
 {
     if(!name) return false;
+    if(hwm_navigation_command(name)) return true;
     if(!strcmp(name,"reload-config") || !strcmp(name,"arrange-grid") || !strcmp(name,"tile-screen") || !strcmp(name,"maximize") ||
        !strcmp(name,"select-window") || !strcmp(name,"select-window-alt") || !strcmp(name,"fit-all") ||
        !strcmp(name,"fit-focused") || !strcmp(name,"actual-size") || !strcmp(name,"quit") ||
@@ -523,8 +518,8 @@ static bool hwm_named_action_requires_navigation_flush(const char *name)
        !strcmp(name,"swap-left") || !strcmp(name,"swap-right") || !strcmp(name,"float-alt") || !strcmp(name,"full-alt") || !strcmp(name,"terminal-keypad") ||
        !strcmp(name,"full-keypad") || !strcmp(name,"undo") || !strcmp(name,"preset-width") ||
        !strcmp(name,"previous") || !strcmp(name,"utility-mark") || !strcmp(name,"utility") ||
-       !strcmp(name,"mark") || !strcmp(name,"jump-mark")) return true;
-    return !strncmp(name,"exec:",5) || !strncmp(name,"jump:",5) ||
+       !strcmp(name,"mark") || !strcmp(name,"jump-mark") || !strcmp(name,"find-window") || !strcmp(name,"tidy")) return true;
+    return !strncmp(name,"exec:",5) || !strncmp(name,"jump:",5) || !strncmp(name,"goto:",5) ||
            !strncmp(name,"layout-load:",12) || !strncmp(name,"layout-save:",12);
 }
 
@@ -534,6 +529,10 @@ static bool hwm_named_action(const char *name)
 #ifdef HWM_NATIVE_ZOOM
     if(!strcmp(name,"hover-settle")) { hwm_hover_settle(); return true; }
 #endif
+    if(!strcmp(name,"drag-overview") || !strcmp(name,"drag-overview-end")) {
+        if(!hwm_paused && !hwm_suspended) hwm_drag_overview(hwm_view(),!strcmp(name,"drag-overview"));
+        return true;
+    }
     if(hwm_plane_direction_action(name)) return true;
     // Old strip and repacking commands have no meaning on the plane.
     if(!strncmp(name,"strip-",6) || !strncmp(name,"send-strip-",11) ||
@@ -551,11 +550,29 @@ static bool hwm_named_action(const char *name)
     if(!hwm_named_action_requires_navigation_flush(name)) return false;
     if(hwm_plane_pointer_owned() && strcmp(name,"pause") && strcmp(name,"quit") && strcmp(name,"close")) return true;
     hwm_nav_flush();
+    if(hwm_navigation_command(name)) { hwm_navigation_action(hwm_view(),name); return true; }
     if(strcmp(name,"reload-config")==0) { hwm_config_reload(true); return true; }
     if(strcmp(name,"arrange-grid")==0) { hwm_plane_arrange_grid(hwm_view()); return true; }
     if(strcmp(name,"tile-screen")==0) { hwm_plane_tile_screen(hwm_view()); return true; }
+    if(strcmp(name,"tidy")==0) { if(!hwm_paused && !hwm_suspended) hwm_plane_tidy_windows(hwm_view()); return true; }
+    if(strcmp(name,"find-window")==0) { if(!hwm_paused && !hwm_suspended) hwm_find_window_open(); return true; }
+    if(strncmp(name,"goto:",5)==0) {
+        char *end=NULL; unsigned long wid=strtoul(name+5,&end,10);
+        if(!hwm_paused && !hwm_suspended && end && end!=name+5 && !*end && wid && wid<=UINT32_MAX) hwm_go_to_window((uint32_t)wid);
+        return true;
+    }
     if(strcmp(name,"pinch-app")==0) { hwm_pinch_app_toggle(); return true; }
-    if(strcmp(name,"maximize")==0) { hwm_plane_maximize(hwm_view()); return true; }
+    if(strcmp(name,"maximize")==0) {
+        struct window *w=hwm_action_window();
+        if(w && hwm_workflow_undo.maximized==w->id && hwm_undo_restore()) {
+            hwm_hud(@"Restored previous layout"); return true;
+        }
+        if(w && !hwm_paused && !hwm_suspended) {
+            hwm_plane_maximize(hwm_view());
+            if(hwm_workflow_undo.valid) hwm_workflow_undo.maximized=w->id;
+        }
+        return true;
+    }
     if((strcmp(name,"select-window")==0 || strcmp(name,"select-window-alt")==0)) {
         if(hwm_paused || hwm_suspended) return true;
         hwm_plane_pointer_finish(false);

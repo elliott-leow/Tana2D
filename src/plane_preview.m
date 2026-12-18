@@ -4,7 +4,14 @@
  * window-sized Retina paint waits for WindowServer to take it, and on the
  * frame thread that stalled the first frames of every drag beside a
  * neighbour. Until it lands, the surface on screen is stretched to the new
- * proposal, as it already is while the proposal springs into place. */
+ * proposal, as it already is while the proposal springs into place.
+ *
+ * Docking seams take a surface only as large as the seams themselves. A
+ * window sliding along a neighbour it only partly shares an edge with
+ * changes the seam's length every frame; on a window-sized surface each of
+ * those was a full Retina repaint plus WindowServer taking the surface, one
+ * after another for as long as the slide lasted. A seam's own strip is a
+ * few percent of that. */
 #include <stdatomic.h>
 #include "plane_tile_geometry.h"
 #define HWM_PREVIEW_LABEL 48
@@ -18,6 +25,8 @@ static dispatch_queue_t hwm_preview_queue(void)
     return queue;
 }
 #endif
+/* One seam: a line between two canvas points, top-down. */
+typedef struct { double x1,y1,x2,y2; } HWMPreviewSegment;
 /* What a surface shows. Snap mode draws only docking seams; the held window
  * already sits at its landing, so tinting it would only muddy the
  * application's content. */
@@ -26,9 +35,9 @@ typedef struct {
     CGRect slots[HWM_PLANE_SPLIT_MAX];  // Split columns, relative to the surface's top-left.
     size_t slot_count,moving_slot;
     char labels[HWM_PLANE_SPLIT_MAX][HWM_PREVIEW_LABEL];
-    HWMPlaneSnapSeam seams[HWM_PLANE_SNAP_SEAMS];
-    size_t seam_count;
-    double gutter,color[4];
+    HWMPreviewSegment segments[HWM_PLANE_SNAP_SEAMS]; // Relative to the surface's top-left.
+    size_t segment_count;
+    double line,color[4];
 } HWMPreviewContent;
 typedef struct {
     uint32_t id;
@@ -56,9 +65,9 @@ static bool hwm_preview_ahead_set;
 static CGRect hwm_preview_split_slots[HWM_PLANE_SPLIT_MAX];
 static size_t hwm_preview_split_count,hwm_preview_split_moving;
 static char hwm_preview_split_labels[HWM_PLANE_SPLIT_MAX][HWM_PREVIEW_LABEL];
-static HWMPlaneSnapSeam hwm_preview_seams[HWM_PLANE_SNAP_SEAMS];
+static HWMPreviewSegment hwm_preview_segments[HWM_PLANE_SNAP_SEAMS];
 static size_t hwm_preview_seam_count;
-static double hwm_preview_gutter;
+static double hwm_preview_line;
 static _Atomic uint64_t hwm_preview_draws;
 static uint64_t hwm_preview_moves;
 static bool hwm_preview_busy(int s) { return atomic_load_explicit(&hwm_preview_painting,memory_order_acquire)==s; }
@@ -83,40 +92,55 @@ static void hwm_preview_hide_immediately(void)
 /* A seam sits in the gutter between the two windows and spans exactly the
  * edge they share. A soft halo keeps it legible on light and dark content. */
 static double hwm_preview_seam_width(double gutter) { return fmin(4,fmax(2.5,gutter*.45)); }
+/* How far a seam's halo and antialiasing reach past its line. */
+static double hwm_preview_seam_reach(double line) { return (line+6)*.5+1; }
 static double hwm_preview_margin(double gutter)
 {
-    return ceil(gutter*.5+(hwm_preview_seam_width(gutter)+6)*.5+1);
+    return ceil(gutter*.5+hwm_preview_seam_reach(hwm_preview_seam_width(gutter)));
 }
-static void hwm_preview_stroke_seams(CGContextRef context,CGSize size,const HWMPlaneSnapSeam *seams,size_t count,double gutter,const double c[4])
+/* Each seam as a line in the docked window's own top-down points: the middle
+ * of the gutter beside the edge, inset a little from the ends of the span. */
+static size_t hwm_preview_seam_segments(CGSize window,const HWMPlaneSnapSeam *seams,size_t count,double gutter,HWMPreviewSegment *out)
 {
-    double margin=hwm_preview_margin(gutter),width=hwm_preview_seam_width(gutter);
-    double inner_w=size.width-2*margin,inner_h=size.height-2*margin;
+    size_t n=0;
+    for(size_t i=0;seams && i<count && n<HWM_PLANE_SNAP_SEAMS;i++) {
+        double length=seams[i].to-seams[i].from;
+        if(!(length>0) || !isfinite(length)) continue;
+        double inset=fmin(8,length*.15),from=seams[i].from+inset,to=seams[i].to-inset;
+        if(seams[i].edge<2) {
+            double x=seams[i].edge==0 ? window.width+gutter*.5 : -gutter*.5;
+            out[n++]=(HWMPreviewSegment){x,from,x,to};
+        } else {
+            double y=seams[i].edge==2 ? window.height+gutter*.5 : -gutter*.5;
+            out[n++]=(HWMPreviewSegment){from,y,to,y};
+        }
+    }
+    return n;
+}
+static void hwm_preview_stroke_segments(CGContextRef context,CGSize size,const HWMPreviewSegment *segments,size_t count,double line,const double c[4])
+{
     CGContextSetLineCap(context,kCGLineCapRound);
     for(int pass=0;pass<2;pass++) {
-        if(pass==0) { CGContextSetRGBStrokeColor(context,c[0],c[1],c[2],.28); CGContextSetLineWidth(context,width+6); }
-        else { CGContextSetRGBStrokeColor(context,c[0],c[1],c[2],1); CGContextSetLineWidth(context,width); }
-        for(size_t i=0;i<count;i++) {
-            double length=seams[i].to-seams[i].from;
-            if(!(length>0)) continue;
-            double inset=fmin(8,length*.15),from=seams[i].from+inset,to=seams[i].to-inset;
-            CGPoint a,b; // Seam spans are top-down; CGContext is bottom-up.
-            if(seams[i].edge<2) {
-                double x=seams[i].edge==0 ? margin+inner_w+gutter*.5 : margin-gutter*.5;
-                a=CGPointMake(x,margin+inner_h-from); b=CGPointMake(x,margin+inner_h-to);
-            } else {
-                double y=seams[i].edge==2 ? margin-gutter*.5 : margin+inner_h+gutter*.5;
-                a=CGPointMake(margin+from,y); b=CGPointMake(margin+to,y);
-            }
-            CGContextMoveToPoint(context,a.x,a.y); CGContextAddLineToPoint(context,b.x,b.y);
+        if(pass==0) { CGContextSetRGBStrokeColor(context,c[0],c[1],c[2],.28); CGContextSetLineWidth(context,line+6); }
+        else { CGContextSetRGBStrokeColor(context,c[0],c[1],c[2],1); CGContextSetLineWidth(context,line); }
+        for(size_t i=0;i<count;i++) { // Top-down points; CGContext is bottom-up.
+            CGContextMoveToPoint(context,segments[i].x1,size.height-segments[i].y1);
+            CGContextAddLineToPoint(context,segments[i].x2,size.height-segments[i].y2);
         }
         CGContextStrokePath(context);
     }
 }
+/* The seams of a docked window drawn around it, `size` being the window plus
+ * hwm_preview_margin on every side. */
 static void hwm_preview_draw_seams(CGContextRef context,CGSize size,const HWMPlaneSnapSeam *seams,size_t count,double gutter,bool full)
 {
     (void)full; // Each paint is a whole surface the painter owns.
     CGContextClearRect(context,CGRectMake(0,0,size.width,size.height));
-    hwm_preview_stroke_seams(context,size,seams,count,gutter,hwm_border_active);
+    double margin=hwm_preview_margin(gutter);
+    HWMPreviewSegment segments[HWM_PLANE_SNAP_SEAMS];
+    size_t n=hwm_preview_seam_segments(CGSizeMake(size.width-2*margin,size.height-2*margin),seams,count,gutter,segments);
+    for(size_t i=0;i<n;i++) { segments[i].x1+=margin; segments[i].x2+=margin; segments[i].y1+=margin; segments[i].y2+=margin; }
+    hwm_preview_stroke_segments(context,size,segments,n,hwm_preview_seam_width(gutter),hwm_border_active);
 }
 static void hwm_preview_draw(CGContextRef context,CGSize size)
 {
@@ -217,8 +241,8 @@ static HWMPreviewContent hwm_preview_wanted(void)
         memcpy(c.slots,hwm_preview_split_slots,sizeof(c.slots)); memcpy(c.labels,hwm_preview_split_labels,sizeof(c.labels));
     }
     if(c.snap) {
-        c.seam_count=hwm_preview_seam_count; c.gutter=hwm_preview_gutter;
-        memcpy(c.seams,hwm_preview_seams,sizeof(c.seams)); memcpy(c.color,hwm_border_active,sizeof(c.color));
+        c.segment_count=hwm_preview_seam_count; c.line=hwm_preview_line;
+        memcpy(c.segments,hwm_preview_segments,sizeof(c.segments)); memcpy(c.color,hwm_border_active,sizeof(c.color));
     }
     return c;
 }
@@ -232,9 +256,10 @@ static bool hwm_preview_same(const HWMPreviewContent *a,const HWMPreviewContent 
         return true;
     }
     if(!a->snap) return true;
-    if(a->gutter!=b->gutter || a->seam_count!=b->seam_count || memcmp(a->color,b->color,sizeof(a->color))) return false;
-    for(size_t i=0;i<a->seam_count;i++)
-        if(a->seams[i].edge!=b->seams[i].edge || a->seams[i].from!=b->seams[i].from || a->seams[i].to!=b->seams[i].to) return false;
+    if(a->line!=b->line || a->segment_count!=b->segment_count || memcmp(a->color,b->color,sizeof(a->color))) return false;
+    for(size_t i=0;i<a->segment_count;i++)
+        if(a->segments[i].x1!=b->segments[i].x1 || a->segments[i].y1!=b->segments[i].y1 ||
+           a->segments[i].x2!=b->segments[i].x2 || a->segments[i].y2!=b->segments[i].y2) return false;
     return true;
 }
 static bool hwm_preview_fits(const HWMPreviewSurface *s,CGSize canvas,const HWMPreviewContent *content)
@@ -284,7 +309,7 @@ static bool hwm_preview_paint(const HWMPreviewPaint *job)
     CGContextSaveGState(context);
     CGContextClearRect(context,CGRectMake(0,0,room.width,room.height));
     CGContextTranslateCTM(context,0,room.height-canvas.height);
-    if(job->content.snap) hwm_preview_stroke_seams(context,canvas,job->content.seams,job->content.seam_count,job->content.gutter,job->content.color);
+    if(job->content.snap) hwm_preview_stroke_segments(context,canvas,job->content.segments,job->content.segment_count,job->content.line,job->content.color);
     else if(job->content.split) hwm_preview_draw_split(context,canvas,job->content.slots,job->content.slot_count,job->content.moving_slot,job->content.labels);
     else if(job->content.tile) hwm_preview_draw_tile(context,canvas);
     else hwm_preview_draw(context,canvas);
@@ -332,6 +357,10 @@ static bool hwm_preview_set_alpha(HWMPreviewSurface *s,double alpha)
     if(ok) s->alpha_sent=alpha;
     return ok;
 }
+/* While the wanted arrangement is on screen, the arrangement the pointer may
+ * choose next is painted into the other surface, so that choosing it is an
+ * alpha swap in the frame's own transaction rather than a full-screen paint
+ * that WindowServer must first take. */
 static void hwm_preview_paint_ahead(void)
 {
     if(!hwm_preview_ahead_set || !hwm_preview_split_mode || hwm_preview_hiding || hwm_preview_front<0) return;
@@ -419,16 +448,29 @@ static void hwm_preview_show(CGRect target,CGRect start,bool animate)
     hwm_preview_target=target; hwm_preview_start=animate?now:now-1;
     hwm_preview_visible=true; hwm_wake();
 }
-/* frame is the docked window. The surface extends past it by the gutter so
- * each seam can sit between the two windows rather than over either. */
+/* frame is the docked window. The surface covers the seams only, each in the
+ * gutter between the two windows rather than over either. Its content is
+ * relative to the seams, so a landing that only moves paints nothing. */
 static void hwm_preview_snap_show(CGRect frame,const HWMPlaneSnapSeam *seams,size_t count,double gutter)
 {
     if(!isfinite(gutter) || gutter<0) gutter=0;
-    count=seams ? (count<HWM_PLANE_SNAP_SEAMS ? count : HWM_PLANE_SNAP_SEAMS) : 0;
-    double margin=hwm_preview_margin(gutter);
-    hwm_preview_show(CGRectInset(frame,-margin,-margin),frame,false);
-    hwm_preview_snap_mode=true; hwm_preview_gutter=gutter; hwm_preview_seam_count=count;
-    if(count) memcpy(hwm_preview_seams,seams,count*sizeof(*seams));
+    double line=hwm_preview_seam_width(gutter),reach=hwm_preview_seam_reach(line);
+    HWMPreviewSegment segments[HWM_PLANE_SNAP_SEAMS];
+    size_t n=hwm_preview_seam_segments(frame.size,seams,count,gutter,segments);
+    CGRect box=CGRectNull;
+    for(size_t i=0;i<n;i++)
+        box=CGRectUnion(box,CGRectMake(fmin(segments[i].x1,segments[i].x2)-reach,fmin(segments[i].y1,segments[i].y2)-reach,
+                                       fabs(segments[i].x2-segments[i].x1)+2*reach,fabs(segments[i].y2-segments[i].y1)+2*reach));
+    if(!n || CGRectIsNull(box)) { hwm_preview_hide(); return; }
+    box=CGRectIntegral(box);
+    for(size_t i=0;i<n;i++) {
+        segments[i].x1-=box.origin.x; segments[i].x2-=box.origin.x;
+        segments[i].y1-=box.origin.y; segments[i].y2-=box.origin.y;
+    }
+    CGRect target=CGRectOffset(box,frame.origin.x,frame.origin.y);
+    hwm_preview_show(target,target,false);
+    hwm_preview_snap_mode=true; hwm_preview_line=line; hwm_preview_seam_count=n;
+    memcpy(hwm_preview_segments,segments,n*sizeof(*segments));
     // Present alongside the accepted pointer sample, without waiting a tick.
     hwm_preview_render(hwm_now());
 }

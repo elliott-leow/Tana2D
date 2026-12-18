@@ -509,7 +509,7 @@ function mountPlane(id, opts, init) {
    Screens. Each one: a scene, one sentence of purpose, at most two buttons.
    ====================================================================== */
 const GROUP = {move:"install", accessibility:"permission", recovery:"security", bootArgs:"security", restart:"security", helper:"helper",
-  spaces:"system", otherManager:"system", display:"system", fullscreen:"system", locked:"system", style:"style", login:"login", tour:"tour", done:"done"};
+  spaces:"system", otherManager:"system", fullscreen:"system", locked:"system", style:"style", login:"login", tour:"tour", done:"done"};
 const isAS = () => arch() === "arm64";
 const recSteps = () => isAS() ? [
   {scene:"rec1", title:"Shut down, then hold the power button", body:"After your Mac is fully off, press and <b>keep holding</b> the power button (Touch ID) until you see <b>Loading startup options</b>."},
@@ -579,9 +579,6 @@ function screens() {
     otherManager: () => ({scene:"otherManager", eyebrow:"One at a time",
       title:`Quit ${esc(s.otherManager || "the other window manager")}`, body:"Only one app can arrange your windows at a time.",
       primary:{label:`Quit ${esc(s.otherManager || "It")}`, act:"quitOther"}, wait:"Checking"}),
-    display: () => ({scene:"display", eyebrow:"Displays",
-      title:"Use one display for now", body:"This version of Tana2D works with one screen. Disconnect the other display, or close your laptop's lid if you use an external one.",
-      wait:"Checking automatically"}),
     fullscreen: () => ({scene:"fullscreen", eyebrow:"Desktop",
       title:"Leave full screen", body:"Switch to a regular desktop. Click the green button on the full-screen app, or press <kbd>Fn</kbd> <kbd>F</kbd>.",
       wait:"Checking automatically"}),
@@ -818,8 +815,8 @@ const mock = {
   init() {
     const kind = new URLSearchParams(location.search).get("mock") || "fresh";
     const base = {accessibility:false, security:false, backend:false, sip:false, arm64e:false, bootArgsPending:false, inApplications:false, helperInstalled:false,
-      sessionUnlocked:true, separateSpaces:true, otherManagerPID:0, normalDesktop:true, singleDisplay:true, startup:true, preview:false, busy:false, message:"",
-      arch:"arm64", otherManager:"", loginEnabled:false, loginNeedsApproval:false, resumed:false, completed:false, keyboardMode:false, version:"0.6.5"};
+      sessionUnlocked:true, separateSpaces:true, otherManagerPID:0, normalDesktop:true, startup:true, preview:false, busy:false, message:"",
+      arch:"arm64", otherManager:"", loginEnabled:false, loginNeedsApproval:false, resumed:false, completed:false, keyboardMode:false, version:"0.7.0"};
     if (kind === "intel") base.arch = "x86_64";
     if (kind === "ready" || kind === "settings") Object.assign(base, {accessibility:true, security:true, backend:true, sip:true, arm64e:true, inApplications:true, helperInstalled:true});
     if (kind === "settings") base.startup = false;
@@ -830,7 +827,7 @@ const mock = {
     const m = [];
     if (!s.inApplications) m.push("move"); if (!s.accessibility) m.push("accessibility");
     if (!s.backend) { if (!s.sip) m.push("recovery"); if (!s.arm64e) m.push(s.bootArgsPending ? "restart" : "bootArgs"); m.push("helper"); }
-    if (!s.separateSpaces) m.push("spaces"); if (s.otherManagerPID) m.push("otherManager"); if (!s.singleDisplay) m.push("display");
+    if (!s.separateSpaces) m.push("spaces"); if (s.otherManagerPID) m.push("otherManager");
     if (!s.normalDesktop) m.push("fullscreen"); return m;
   },
   push() { const s = this.s; s.missing = this.missing(s); s.step = s.missing[0] || "ready"; s.canStart = !s.missing.filter(x => x !== "move").length; window.tanaUpdate(JSON.parse(JSON.stringify(s))); },

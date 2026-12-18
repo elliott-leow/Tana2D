@@ -47,6 +47,7 @@ char g_sa_socket_file[MAXLEN];
 char g_socket_file[MAXLEN];
 char g_config_file[4096];
 char g_lock_file[MAXLEN];
+static int g_lock_fd = -1;
 
 mach_port_t g_bs_port;
 int g_connection;
@@ -176,9 +177,56 @@ static inline bool configure_settings_and_acquire_lock(void)
         .l_whence = SEEK_SET
     };
 
-    return fcntl(handle, F_SETLK, &lockfd) != -1;
+    if (fcntl(handle, F_SETLK, &lockfd) == -1) return false;
+    g_lock_fd = handle;
+    return true;
 }
 #pragma clang diagnostic pop
+
+/* macOS's nightly tmp_cleaner deletes regular files in /tmp that nothing has
+ * touched for three days, and the lock is one: on 2026-11-28 it was gone
+ * after five days of running. The lock is held on the open file, so deleting
+ * the name frees it, and a second window manager (another Tana2D, or yabai,
+ * which uses the same name) could then start and drive the same windows. So
+ * the lock is touched every few hours, and if its name goes anyway it is
+ * taken again. Runs on the message loop's thread (message_loop_keep). */
+#define LOCK_FILE_TOUCH_NS (6ull * 3600 * 1000000000ull)
+static void lock_file_keep(void)
+{
+    static uint64_t touched_ns;
+    static bool warned;
+    if (g_lock_fd < 0) return;
+    uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+    struct stat named, held;
+    /* Closing any descriptor of a file drops this process's lock on it, so
+     * the old one is closed below only once it is known to be another file. */
+    if (fstat(g_lock_fd, &held) != 0) return;
+    if (stat(g_lock_file, &named) == 0) {
+        if (named.st_dev == held.st_dev && named.st_ino == held.st_ino) {
+            if (!touched_ns || now - touched_ns > LOCK_FILE_TOUCH_NS) { futimens(g_lock_fd, NULL); touched_ns = now; }
+            return;
+        }
+    } else if (errno != ENOENT) {
+        return;
+    }
+
+    // The name is gone, or names another file: take it again.
+    int handle = open(g_lock_file, O_CREAT | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (handle == -1) return;
+    struct flock lock = { .l_start = 0, .l_len = 0, .l_pid = g_pid, .l_type = F_WRLCK, .l_whence = SEEK_SET };
+    if (fcntl(handle, F_SETLK, &lock) == -1) {
+        close(handle);
+        if (!warned) warn("tana2d: another window manager has taken the lock %s.\n", g_lock_file);
+        warned = true;
+        return;
+    }
+    // The old file is a different one, so closing it releases nothing held on this one.
+    close(g_lock_fd);
+    g_lock_fd = handle;
+    touched_ns = now;
+    warned = false;
+    warn("tana2d: the lock %s had been removed; taken again.\n", g_lock_file);
+}
 
 static void parse_arguments(int argc, char **argv)
 {
@@ -198,7 +246,9 @@ static void parse_arguments(int argc, char **argv)
         char version[256] = {0}; uint32_t attributes = 0;
         if (user) snprintf(g_sa_socket_file, sizeof(g_sa_socket_file), SA_SOCKET_PATH_FMT, user->pw_name);
         bool ready = user && scripting_addition_request_handshake(version,sizeof(version),&attributes) && OSAX_VERSION_COMPATIBLE(version);
-        fprintf(stdout,"{\"backend\":%s,\"attributes\":%u}\n",ready ? "true" : "false",attributes);
+        // Orphaned: Dock holds the helper's socket, but its name has gone from /tmp.
+        bool orphaned = !ready && tana_helper_orphaned();
+        fprintf(stdout,"{\"backend\":%s,\"attributes\":%u,\"version\":\"%s\",\"orphaned\":%s}\n",ready ? "true" : "false",attributes,ready ? version : "",orphaned ? "true" : "false");
         exit(ready ? EXIT_SUCCESS : EXIT_FAILURE);
     }
     if (string_equals(argv[1], "--check-permissions")) {

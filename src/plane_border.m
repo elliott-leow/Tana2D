@@ -107,17 +107,6 @@ static CGRect hwm_pixel_rect(CGRect r)
     return CGRectMake(x0,y0,x1-x0,y1-y0);
 }
 static unsigned hwm_surface_scale_generation;
-/* A surface made at another backing scale gets the new one and a fresh
- * context, then redraws. Returns true when the caller must redraw. */
-static bool hwm_surface_rescale(uint32_t id,CGContextRef *context,unsigned *generation)
-{
-    if(*generation==hwm_surface_scale_generation) return false;
-    *generation=hwm_surface_scale_generation;
-    if(!id) return false;
-    SLSSetWindowResolution(g_connection,id,hwm_surface_scale);
-    if(*context) { CGContextRelease(*context); *context=NULL; }
-    return true;
-}
 /* Whether rings swap by alpha inside the helper's transaction. */
 static bool hwm_plane_border_atomic(void) { return scripting_addition_plane_alpha_supported(); }
 /* The painter's ring, which nothing else touches until it is collected. */

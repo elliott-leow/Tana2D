@@ -1,5 +1,7 @@
 # Tana2D
 
+[Watch the 68-second illustrated tour](docs/video/tana2d-tour.mp4) · [Captions](docs/video/tana2d-tour.vtt) · [Keyboard shortcuts](#controls) · [Computer use](docs/COMPUTER_USE.md)
+
 A macOS window manager with an unbounded two-dimensional workspace. Derived from
 [Tana](https://github.com/elliott-leow/Tana), and inspired by DriftWM. The name comes from the Japanese word for shelf (棚 (たな))
 
@@ -142,6 +144,39 @@ require testing on the target Mac.
 
 ## Controls
 
+**Mod** means **Control + Option + Command**. These are the defaults.
+To recover a window outside the current view, press **Mod + W**, type the
+app name or title, select it and press **Return**. For keyboard-only and
+shell-based workflows see [Computer use](docs/COMPUTER_USE.md).
+
+| Input | Action |
+| --- | --- |
+| Mod + B or Mod + N | Go back or forward through the settled views on this display |
+| Mod + D | Name and save the current view, including its zoom |
+| Mod + J | Choose a saved view. Return visits it and Option + Return removes it |
+| Option + Return in Find | Bring a second resizable window on this display beside the active one |
+| Mod + U | Return the borrowed window and restore the original pair and view |
+| Mod + M | Select or deselect the focused window |
+| Shift-click in Show workspace | Add or remove a window from the selection |
+| Mod + G | Group or ungroup the selection. Drag one member to move the group |
+| Mod + Shift + M | Clear the selection. Groups stay together |
+| Mod + Shift + E | Tile only the selected windows |
+| Hold Space during a title-bar drag | Zoom out for a longer move. Release the mouse at the destination |
+| Drag a shared edge and release | Resize adjacent ungrouped tiles together. Grouped windows resize as a set |
+
+To drag a downloaded file into another app, put both windows in view and
+drag the file from the Downloads panel. Tana2D holds hover focus steady
+through the drop. It also pauses hover switching during typing. Move quickly
+past an edge to skip a snap, or slow down beside a window to dock.
+
+If Firefox stops responding to macOS Accessibility, Tana2D keeps eligible
+document windows on the plane using their WindowServer identities. They
+keep their native size. Use Firefox's own controls for operations such as
+resizing or closing while this lasts. The manager periodically retries
+Accessibility and reconnects to the same tiles when possible.
+
+### Workspace and window controls
+
 | Input | Action |
 | --- | --- |
 | Tana2D menu → Show workspace | Enter one-handed workspace browsing; choose again to return |
@@ -149,7 +184,7 @@ require testing on the target Mac.
 | Click a window in workspace mode | Enter the window at 100% and resume native app gestures |
 | Right-click in workspace mode | Return to the focused window and resume native app gestures |
 | F11 (Fn + F11 on a laptop) | Enter or leave native fullscreen for the focused window |
-| Control + Option + Command + M | Reset zoom to 100% and resize the active window to fill the usable screen |
+| Command + Shift + Return | Maximize at 100% and move obstructing windows aside. Press again to restore the arrangement |
 | Three-finger swipe | Browse the workspace in any direction, including diagonals |
 | Three-finger pinch | Zoom the plane out, or back up to 100%, anywhere |
 | Two-finger pinch | The same, except over the content of an application that takes a pinch itself (`pinchApps`: Maps, Preview and the like), where it is that application's |
@@ -165,6 +200,8 @@ require testing on the target Mac.
 | Drag a window over another and pause | Tile them side by side so they fill the screen at 100%; the half of the other window the pointer is over is where the dragged one goes. Release to accept; move off, press Escape or hold Command to cancel |
 | Drag a window to the edge of the screen | The camera moves that way, so the window can be carried anywhere on the plane; slowly just inside the edge, quickly at it |
 | Control + Option + Command + E | Tile the windows on screen into equal columns that fill it |
+| Control + Option + Command + A | Tidy up: close the empty space between scattered windows and uncover any window mostly hidden behind another. Windows keep their places relative to each other and the focused window stays put; Undo reverses it |
+| Control + Option + Command + W | Find a window: type part of its app or title, press Return to fly to it at 100% (or bring it back if minimized or hidden). The list starts with the windows you used most recently, and says where each one is ("On screen", "→ 2 screens") |
 | Hold Command while dragging | Place the window freely, without docking |
 | Drag a window edge or corner | Resize in plane coordinates, preserving the opposite edge |
 | Control + Option + Command + F | Return to the focused window at native size |
@@ -175,16 +212,18 @@ require testing on the target Mac.
 Workspace mode shows a hand in the menu bar. Within it, drag a title bar to
 rearrange a window or drag its side/bottom edge to resize it. Ordinary
 scrolls and rotations stay with macOS and the app;
-Option-click/drag, Control-click, Shift-click, and Command-click retain their
-app meanings. Set `settings.gestureActivation` to `"unmodified"` (the default) for
+Shift-click selects a window while browsing. Outside workspace mode, modified clicks retain their app meanings. Set `settings.gestureActivation` to `"unmodified"` (the default) for
 one-handed global workspace gestures, or `"fn"` to opt into requiring Fn
 outside workspace mode. Existing custom keyboard shortcuts remain configured as
 written; remove an override to adopt its new default.
 
 On first launch, windows start in a grid. Later launches in the same login session restore the saved plane for surviving windows.
 **Arrange in grid** in the menu or palette resets the arrangement; it does not
-create boundaries. New windows find a nearby free position without repacking
-existing windows. Movable, normal-level main windows join the workspace at their native size,
+create boundaries. New windows take the free place nearest the window in use,
+filling gaps rather than extending the arrangement, without repacking existing
+windows. A window Tana2D misses when it opens (some apps announce their
+windows late) is picked up within about a second, sooner if it is clicked,
+and joins the plane where it is shown rather than flying away. Movable, normal-level main windows join the workspace at their native size,
 including fixed-size windows and applications with custom accessibility roles
 such as Adobe Audition. Windows that belong to another window are never tiles:
 dialogs and alerts, inspectors and utility panels, windows attached to a parent
@@ -243,8 +282,23 @@ covered by unit tests, but it has not yet been tried on a second physical
 display.
 
 Camera commands animate position and zoom together. Zoom preserves native
-window dimensions. Control + Option + Command + M explicitly resizes the active
-window to fill the screen. macOS Reduce Motion disables camera transitions.
+window dimensions. Command + Shift + Return (fit to screen) explicitly resizes
+the active window to fill the screen. A window on screen at 100% fills exactly
+the screen in view, so the camera stays put; one partly off it fills the
+nearest screen that holds it; zoomed out, it grows along its row toward the
+more open side. macOS Reduce Motion disables camera transitions.
+
+Windows in the way of a window filling the screen, or of a new tiled group,
+are pushed aside the way solid blocks would be, never lifted off to some free
+place elsewhere. Each goes straight away from the edge that reaches it (one
+beside the growing window goes sideways, one below it goes down) and only
+until it is a window gap clear; a window that was already underneath leaves
+by the shortest way out, sideways rather than vertically when the two are
+close. A pushed window pushes whatever is in its path in turn, but only once
+the space between them is used up, so a row shifts along as a row, windows
+keep their order, and windows that overlapped move together. A tiled group is
+pushed as one block. Everything moves together on one curve, so nothing
+passes through anything on the way, and Undo puts it all back.
 
 Pan speed follows the zoom: quick among full-size windows, gentler and easier
 to aim across a zoomed-out plane. A three-finger pan moves the plane 1.55 times
@@ -348,8 +402,8 @@ group is the screen being looked at. Zoomed out, it forms where the other
 window was, and showing either window at 100% (clicking it, Control + Option
 + Command + 0, the four-finger swipe, Command-Tab, keyboard navigation, or a
 pan or pinch that comes to rest near it) frames the whole group, so both
-windows fill the screen. Windows the new group would cover move to the
-nearest free place, as a new window would. Zoom never changes.
+windows fill the screen. Windows the new group would cover are pushed aside
+out of its way, as for fit to screen. Zoom never changes.
 
 Drag a third window over a group to add it as a column: the columns become
 equal thirds, and the pointer chooses which boundary it joins at (up to four

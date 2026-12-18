@@ -163,16 +163,18 @@ def positive_case(label,peers,target,scale,mode,source_sign=(1,1),contacts=2,par
     metric_preview=next((p for p in reversed(preview) if '_previewMetrics' in p),None)
     if metric_preview:
         p=metric_preview; m=p['_previewMetrics']; px,py=projected(p,p['snapX'],p['snapY'])
+        # The seam surface covers only the seams: in the gutter around the landing.
+        f=p['snapPreviewFrame']; side=round(300*scale); reach=14
         preview_public={'x':m['public_display_x'],'y':m['public_display_y'],'w':m['public_display_width'],'h':m['public_display_height'],
-                        'expected':(px-p['snapPreviewMargin'],py-p['snapPreviewMargin'],
-                                    round(300*scale)+2*p['snapPreviewMargin'],round(300*scale)+2*p['snapPreviewMargin']),
+                        'expected':tuple(f),
+                        'inside':f[0]>=px-reach and f[1]>=py-reach and f[0]+f[2]<=px+side+reach and f[1]+f[3]<=py+side+reach,
                         'seams':p.get('snapSeams')}
     surface=metrics(moving)
     border=metrics(final['borderWindow'])
     landed=near(final['worldX'],target[0],.35) and near(final['worldY'],target[1],.35)
     size_ok=near(final['worldWidth'],300,.01) and near(final['worldHeight'],300,.01)
     preview_ok=bool(preview) and max_contacts>=contacts
-    public_ok=preview_public is not None and all(near(a,b,1.1) for a,b in zip(
+    public_ok=preview_public is not None and preview_public['inside'] and all(near(a,b,1.1) for a,b in zip(
         (preview_public['x'],preview_public['y'],preview_public['w'],preview_public['h']),preview_public['expected']))
     pad=final['borderPad']
     border_ok=final.get('borderVisible') and all(near(actual,expected,1.5) for actual,expected in zip(

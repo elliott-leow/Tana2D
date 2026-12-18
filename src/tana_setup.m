@@ -1,6 +1,7 @@
 /* Standalone setup. No window management runs until every required check passes. */
 #import <ServiceManagement/ServiceManagement.h>
 #import <CommonCrypto/CommonDigest.h>
+#include <libproc.h>
 #import <WebKit/WebKit.h>
 
 #define TANA2D_HELPER_PATH "/Library/PrivilegedHelperTools/dev.tana2d.window-helper"
@@ -64,6 +65,50 @@ static int tana_run(NSString *path,NSArray *arguments)
     while(task.running && deadline.timeIntervalSinceNow>0) [NSThread sleepForTimeInterval:.05];
     if(task.running) { [task terminate]; return 124; }
     return task.terminationStatus;
+}
+
+/* A payload already in Dock is not loaded twice, so once its socket's name
+ * has gone from /tmp, running the loader changes nothing and the manager can
+ * never connect again: on 2026-11-28 the helper stayed "disconnected" after
+ * every attempt. Helpers from 0.5.13 listen under the name again by
+ * themselves; an older one can be reached only by restarting Dock, which
+ * loads a fresh helper. Orphaned means exactly that case: the name is gone,
+ * and Dock still holds a socket bound to it. */
+static pid_t tana_dock_pid(void)
+{ return [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.apple.dock"].firstObject.processIdentifier; }
+static BOOL tana_helper_orphaned(void)
+{
+    struct passwd *pw=getpwuid(getuid()); if(!pw) return NO;
+    char path[sizeof(g_sa_socket_file)]; snprintf(path,sizeof(path),SA_SOCKET_PATH_FMT,pw->pw_name);
+    struct stat info;
+    if(lstat(path,&info)==0 || errno!=ENOENT) return NO;
+    pid_t dock=tana_dock_pid(); if(dock<=0) return NO;
+    int size=proc_pidinfo(dock,PROC_PIDLISTFDS,0,NULL,0); if(size<=0) return NO;
+    struct proc_fdinfo *fds=malloc((size_t)size); if(!fds) return NO;
+    size=proc_pidinfo(dock,PROC_PIDLISTFDS,0,fds,size);
+    BOOL orphaned=NO;
+    for(int i=0;i<size/(int)sizeof(*fds) && !orphaned;i++) {
+        if(fds[i].proc_fdtype!=PROX_FDTYPE_SOCKET) continue;
+        struct socket_fdinfo socket;
+        if(proc_pidfdinfo(dock,fds[i].proc_fd,PROC_PIDFDSOCKETINFO,&socket,sizeof(socket))!=(int)sizeof(socket)) continue;
+        if(socket.psi.soi_family!=AF_UNIX) continue;
+        const struct sockaddr_un *bound=&socket.psi.soi_proto.pri_un.unsi_addr.ua_sun;
+        orphaned=!strncmp(bound->sun_path,path,sizeof(bound->sun_path));
+    }
+    free(fds);
+    return orphaned;
+}
+/* Restarts Dock and loads the helper into the new one. Blocks for a few
+ * seconds. The running manager does not call this: it only restarts Dock,
+ * and its own Dock-restart handling (DOCK_DID_RESTART) loads the helper. */
+static void tana_helper_restart_dock(void)
+{
+    pid_t old=tana_dock_pid();
+    NSLog(@"Tana2D: the window helper in Dock lost its socket; restarting Dock to load it again");
+    tana_run(@"/usr/bin/killall",@[@"Dock"]);
+    for(int i=0;i<100;i++) { pid_t now=tana_dock_pid(); if(now>0 && now!=old) break; usleep(100000); }
+    usleep(1500000); // As after any Dock restart: let it finish launching first.
+    tana_run(@"/usr/bin/sudo",@[@"-n",TanaHelperPath,@"--load-sa"]);
 }
 
 static BOOL tana_protected_directory(const char *path)
@@ -186,7 +231,7 @@ static BOOL tana_in_applications(NSString *bundle_path)
     return [bundle_path hasPrefix:@"/Applications/"] || [bundle_path hasPrefix:user];
 }
 
-static NSDictionary *tana_setup_status_with_screens(NSUInteger screens)
+static NSDictionary *tana_setup_status(void)
 {
     BOOL unlocked=tana_session_unlocked();
     int connection=SLSMainConnectionID();
@@ -206,14 +251,13 @@ static NSDictionary *tana_setup_status_with_screens(NSUInteger screens)
         @"sip":@(sip),@"arm64e":@(arm64e),@"bootArgsPending":@(pending),@"inApplications":@(tana_in_applications(NSBundle.mainBundle.bundlePath)),
         @"helperInstalled":@([[NSFileManager defaultManager] isExecutableFileAtPath:TanaHelperPath]),
         @"sessionUnlocked":@(unlocked),@"separateSpaces":@(separate),@"otherManagerPID":@(tana_other_manager()),
-        @"normalDesktop":@(normal),@"singleDisplay":@(screens==1)};
+        @"normalDesktop":@(normal)};
 }
-static NSDictionary *tana_setup_status(void) { return tana_setup_status_with_screens([NSScreen screens].count); }
 
 static BOOL tana_setup_can_start(NSDictionary *status)
 {
     return [status[@"accessibility"] boolValue] && [status[@"backend"] boolValue] && [status[@"sessionUnlocked"] boolValue] &&
-           [status[@"separateSpaces"] boolValue] && [status[@"singleDisplay"] boolValue] && [status[@"normalDesktop"] boolValue] && ![status[@"otherManagerPID"] intValue];
+           [status[@"separateSpaces"] boolValue] && [status[@"normalDesktop"] boolValue] && ![status[@"otherManagerPID"] intValue];
 }
 
 /* Remaining setup steps in the order a person completes them. Each step can
@@ -231,7 +275,6 @@ static NSArray *tana_setup_missing(NSDictionary *s)
     }
     if(![s[@"separateSpaces"] boolValue]) [missing addObject:@"spaces"];
     if([s[@"otherManagerPID"] intValue]) [missing addObject:@"otherManager"];
-    if(![s[@"singleDisplay"] boolValue]) [missing addObject:@"display"];
     if(![s[@"normalDesktop"] boolValue]) [missing addObject:@"fullscreen"];
     if(![s[@"sessionUnlocked"] boolValue]) [missing addObject:@"locked"];
     return missing;
@@ -425,11 +468,10 @@ static NSString *tana_other_manager_name(NSDictionary *s)
     BOOL force=sender==self;
     if(self.gathering) { if(force) self.refreshAgain=YES; return; }
     self.gathering=YES;
-    NSUInteger screens=[NSScreen screens].count;
     [self retain];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
         @autoreleasepool {
-            NSDictionary *s=[tana_setup_status_with_screens(screens) retain];
+            NSDictionary *s=[tana_setup_status() retain];
             SMAppServiceStatus login=SMAppService.mainAppService.status;
             NSDictionary *config=[tana_read_configuration() retain];
             NSString *other=[tana_other_manager_name(s) retain];
@@ -602,6 +644,11 @@ static NSString *tana_other_manager_name(NSDictionary *s)
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
             @autoreleasepool { tana_run(@"/usr/bin/sudo",@[@"-n",TanaHelperPath,@"--load-sa"]); }
             BOOL ready=tana_backend_probe();
+            if(!ready && tana_helper_orphaned()) {
+                dispatch_async(dispatch_get_main_queue(),^{ [self say:@"Restarting Dock to reconnect the window helper…"]; });
+                @autoreleasepool { tana_helper_restart_dock(); }
+                ready=tana_backend_probe();
+            }
             dispatch_async(dispatch_get_main_queue(),^{
                 self.busy=NO;
                 /* An app update leaves the older helper pinned; the next press replaces it. */
@@ -710,6 +757,7 @@ static BOOL tana_prepare_startup(BOOL force,BOOL preview)
                 tana_run(@"/usr/bin/sudo",@[@"-n",TanaHelperPath,@"--load-sa"]);
                 if(!tana_backend_ready()) [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1]];
             }
+            if(!tana_backend_ready() && tana_helper_orphaned()) tana_helper_restart_dock();
         }
     }
     NSDictionary *status=tana_setup_status();

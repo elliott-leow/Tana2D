@@ -313,10 +313,84 @@ static void hwm_underlap_set(struct window *w,bool documented,bool *batched)
     hwm_underlap_count+=documented ? -1 : 1;
 }
 
+/* Only the event loop touches windows and sends tag changes. The worker
+ * gets a fixed list of ids and owns the result until the release store.
+ * There is at most one query outstanding, even if WindowServer stalls. */
+typedef struct {
+    uint32_t id;
+    pid_t pid;
+    uint64_t tags;
+    bool seen, normal, overlaps;
+} HWMUnderlapWindow;
+typedef struct {
+    CGRect bar;
+    uint64_t space;
+    double started;
+    int count;
+    bool watch, valid;
+    HWMUnderlapWindow windows[HWM_UNDERLAP_MAX];
+} HWMUnderlapQuery;
+static HWMUnderlapQuery hwm_underlap_query;
+static bool hwm_underlap_pending, hwm_underlap_discard;
+static _Atomic bool hwm_underlap_done;
+
+static void hwm_underlap_read(HWMUnderlapQuery *q)
+{
+    CFNumberRef numbers[HWM_UNDERLAP_MAX];
+    for(int i=0;i<q->count;i++) numbers[i]=CFNumberCreate(NULL,kCFNumberSInt32Type,&q->windows[i].id);
+    CFArrayRef list=CFArrayCreate(NULL,(const void **)numbers,q->count,&kCFTypeArrayCallBacks);
+    for(int i=0;i<q->count;i++) CFRelease(numbers[i]);
+    CFTypeRef query=list ? SLSWindowQueryWindows(g_connection,list,q->count) : NULL;
+    CFTypeRef iterator=query ? SLSWindowQueryResultCopyWindows(query) : NULL;
+    q->valid=iterator!=NULL;
+    while(iterator && SLSWindowIteratorAdvance(iterator)) {
+        uint32_t wid=SLSWindowIteratorGetWindowID(iterator);
+        for(int i=0;i<q->count;i++) {
+            HWMUnderlapWindow *r=&q->windows[i];
+            if(r->id!=wid) continue;
+            CGRect overlap=CGRectIntersection(SLSWindowIteratorGetScreenRect(iterator),q->bar);
+            r->seen=true;
+            r->overlaps=!CGRectIsNull(overlap) && overlap.size.width>.5 && overlap.size.height>.5;
+            r->tags=SLSWindowIteratorGetTags(iterator);
+            r->normal=SLSWindowIteratorGetLevel(iterator)==0;
+            break;
+        }
+    }
+    if(iterator) CFRelease(iterator);
+    if(query) CFRelease(query);
+    if(list) CFRelease(list);
+    atomic_store_explicit(&hwm_underlap_done,true,memory_order_release);
+}
+
+static void hwm_underlap_apply(HWMUnderlapQuery *q)
+{
+    bool under_any=false,batched=false;
+    for(int i=0;i<q->count;i++) {
+        HWMUnderlapWindow *r=&q->windows[i];
+        struct window *w=window_manager_find_window(&g_window_manager,r->id);
+        if(!w || w->application->pid!=r->pid) continue;
+        bool candidate=hwm_underlap_candidate(w);
+        // Recover a tag left behind by a previous run only on a live tile.
+        if(r->seen && candidate && !hwm_underlap_recovered && !w->strip_undocumented &&
+           w->strip_initialized && w->is_root && !(r->tags&3) && r->normal) {
+            w->strip_undocumented=true; ++hwm_underlap_count;
+        }
+        if(r->seen && r->overlaps && candidate) {
+            under_any=true;
+            if(r->tags&1) hwm_underlap_set(w,false,&batched);
+        } else if(w->strip_undocumented) hwm_underlap_set(w,true,&batched);
+    }
+    if(batched) hwm_batch_end();
+    hwm_underlap_recovered=true;
+    if(!q->watch) hwm_underlap_blur(under_any,q->bar);
+}
+
 /* Gives back every tag Tana2D holds and hides the backdrop: on pause, quit,
  * or once the menu bar is hidden. The batch is presented before returning. */
 static void hwm_underlap_release_all(void)
 {
+    hwm_underlap_discard=true;
+    hwm_underlap_checked=-10;
     bool batched=false;
     if(hwm_underlap_count>0 && scripting_addition_plane_document_supported()) {
         table_for(struct window *w,g_window_manager.window, {
@@ -340,64 +414,31 @@ static void hwm_underlap_sync(struct view *view,double now,bool frame)
     CGRect bar;
     EVENT_SECTION("underlap_bar", bar=hwm_underlap_bar(view,now,!frame));
     if(g_window_manager.menubar_opacity<=0 || CGRectIsNull(bar)) {
-        if(hwm_underlap_count>0) EVENT_SECTION("underlap_release", hwm_underlap_release_all());
-        else hwm_underlap_blur(false,CGRectNull);
+        hwm_underlap_release_all();
         return;
     }
+    HWMUnderlapQuery *q=&hwm_underlap_query;
+    if(hwm_underlap_pending) {
+        if(!atomic_load_explicit(&hwm_underlap_done,memory_order_acquire)) return;
+        hwm_underlap_pending=false;
+        if(hwm_underlap_discard || !q->valid || q->space!=view->sid || !CGRectEqualToRect(bar,q->bar) ||
+           (frame && now-q->started>.25)) hwm_underlap_checked=-10;
+        else EVENT_SECTION("underlap_apply",hwm_underlap_apply(q));
+    }
     if(now-hwm_underlap_checked<(frame ? .1 : .25)) return;
-    /* Nothing drawn since the last look: no window can have moved, and only
-     * the windows whose tag Tana2D holds need watching. */
     bool watch=!frame && hwm_drawn_time<hwm_underlap_checked && hwm_underlap_recovered;
     if(watch && hwm_underlap_count==0) return;
     hwm_underlap_checked=now;
-    uint64_t phase=event_section_begin();
-    uint32_t ids[HWM_UNDERLAP_MAX]; int count=0;
+    q->bar=bar; q->space=view->sid; q->started=now; q->watch=watch; q->count=0;
     table_for(struct window *w,g_window_manager.window, {
-        if(count<HWM_UNDERLAP_MAX && (w->strip_undocumented || (!watch && hwm_underlap_candidate(w)))) ids[count++]=w->id;
-    })
-    bool seen[HWM_UNDERLAP_MAX]={false}, under_any=false, batched=false;
-    if(count) {
-        CFNumberRef numbers[HWM_UNDERLAP_MAX];
-        for(int i=0;i<count;i++) numbers[i]=CFNumberCreate(NULL,kCFNumberSInt32Type,&ids[i]);
-        CFArrayRef list=CFArrayCreate(NULL,(const void **)numbers,count,&kCFTypeArrayCallBacks);
-        for(int i=0;i<count;i++) CFRelease(numbers[i]);
-        event_section_end("underlap_collect",phase);
-        phase=event_section_begin();
-        CFTypeRef query=list ? SLSWindowQueryWindows(g_connection,list,count) : NULL;
-        CFTypeRef iterator=query ? SLSWindowQueryResultCopyWindows(query) : NULL;
-        event_section_end("underlap_query",phase);
-        phase=event_section_begin();
-        while(iterator && SLSWindowIteratorAdvance(iterator)) {
-            uint32_t wid=SLSWindowIteratorGetWindowID(iterator);
-            struct window *w=window_manager_find_window(&g_window_manager,wid);
-            if(!w) continue;
-            for(int i=0;i<count;i++) if(ids[i]==wid) { seen[i]=true; break; }
-            uint64_t tags=SLSWindowIteratorGetTags(iterator);
-            CGRect drawn=SLSWindowIteratorGetScreenRect(iterator), overlap=CGRectIntersection(drawn,bar);
-            bool under=hwm_underlap_candidate(w) && !CGRectIsNull(overlap) && overlap.size.width>.5 && overlap.size.height>.5;
-            /* A tile with neither the document nor the floating tag lost its
-             * document tag to a run of Tana2D that ended without giving it
-             * back: hold it as this run's, to be returned as usual. */
-            if(!hwm_underlap_recovered && !w->strip_undocumented && w->strip_initialized && w->is_root &&
-               !(tags&3) && SLSWindowIteratorGetLevel(iterator)==0) { w->strip_undocumented=true; ++hwm_underlap_count; }
-            if(under) {
-                under_any=true;
-                if(tags&1) hwm_underlap_set(w,false,&batched);
-            } else if(w->strip_undocumented) hwm_underlap_set(w,true,&batched);
+        if(q->count<HWM_UNDERLAP_MAX && (w->strip_undocumented || (!watch && hwm_underlap_candidate(w)))) {
+            q->windows[q->count++]=((HWMUnderlapWindow){.id=w->id,.pid=w->application->pid});
         }
-        if(iterator) CFRelease(iterator);
-        if(query) CFRelease(query);
-        if(list) CFRelease(list);
-        hwm_underlap_recovered=true;
-    }
-    // Not listed: most likely closed, when WindowServer ignores the change.
-    for(int i=0;i<count;i++) {
-        struct window *w=seen[i] ? NULL : window_manager_find_window(&g_window_manager,ids[i]);
-        if(w && w->strip_undocumented) hwm_underlap_set(w,true,&batched);
-    }
-    if(batched) hwm_batch_end();
-    if(!watch) hwm_underlap_blur(under_any,bar);
-    event_section_end("underlap_apply",phase);
+    })
+    if(!q->count) { hwm_underlap_blur(false,bar); return; }
+    hwm_underlap_pending=true; hwm_underlap_discard=false;
+    atomic_store_explicit(&hwm_underlap_done,false,memory_order_relaxed);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{ hwm_underlap_read(q); });
 }
 
 /* The housekeeping sweep's part: pausing gives every tag back, and at rest
@@ -406,7 +447,7 @@ static void hwm_underlap_sync(struct view *view,double now,bool frame)
 static void hwm_underlap_rest(double now)
 {
     if(!hwm_ready || hwm_suspended) return;
-    if(hwm_paused) { if(hwm_underlap_count>0) hwm_underlap_release_all(); else hwm_underlap_blur(false,CGRectNull); return; }
+    if(hwm_paused) { hwm_underlap_release_all(); return; }
     if(hwm_overview_active || mission_control_is_active() || now-hwm_drawn_time<.2) return;
     struct view *view=hwm_view();
     if(view && hwm_view_space_visible(view,now)) hwm_underlap_sync(view,now,false);

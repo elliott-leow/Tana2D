@@ -52,16 +52,6 @@ static inline bool hwm_sa_wait(int fd, short events, long long deadline)
     }
 }
 
-/* Whether a reply (or the helper closing the socket) is waiting to be read. */
-static inline bool hwm_sa_ready(int fd)
-{
-    struct pollfd descriptor;
-    descriptor.fd = fd;
-    descriptor.events = POLLIN | POLLHUP;
-    descriptor.revents = 0;
-    return poll(&descriptor, 1, 0) > 0;
-}
-
 /* Read one byte that has already arrived, without waiting: 1 when it was
  * read, 0 at end of file or on an error, -1 when nothing has arrived yet.
  * One syscall where checking readiness first and then reading takes three. */

@@ -1268,6 +1268,50 @@ static void serve_connection(void)
     close(sockfd);
 }
 
+/* The socket's name in /tmp is the manager's only way in, and something can
+ * remove it while Dock runs (on 2026-11-28 both of Tana2D's sockets were
+ * found gone after five days). Nothing here noticed: kept-open connections
+ * went on working, so frames still drew, but every new connection was
+ * refused, and loading the helper again could not help, because a payload
+ * already in Dock is not loaded twice. So this thread looks for the name
+ * every couple of seconds and, once it has gone, listens under it again.
+ * Only a missing name is taken back; anything else found there is left
+ * alone. */
+#ifndef DAEMON_PATH_CHECK_MS
+#define DAEMON_PATH_CHECK_MS 2000
+#endif
+static char daemon_socket_path[104];
+static uint64_t daemon_path_checked_ns;
+static unsigned daemon_path_rebinds;
+
+static int daemon_listen(const char *path)
+{
+    struct sockaddr_un address = { .sun_family = AF_UNIX };
+    size_t length = strlen(path);
+    if (length == 0 || length >= sizeof(address.sun_path)) return -1;
+    memcpy(address.sun_path, path, length + 1);
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd == -1) return -1;
+    if (bind(fd, (struct sockaddr *) &address, sizeof(address)) == -1) { close(fd); return -1; }
+    if (chmod(path, 0600) != 0 || listen(fd, SOMAXCONN) == -1) { close(fd); unlink(path); return -1; }
+    return fd;
+}
+
+static void daemon_path_keep(void)
+{
+    if (!daemon_socket_path[0]) return;
+    uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+    if (daemon_path_checked_ns && now - daemon_path_checked_ns < DAEMON_PATH_CHECK_MS * 1000000ull) return;
+    daemon_path_checked_ns = now;
+    struct stat info;
+    if (lstat(daemon_socket_path, &info) == 0 || errno != ENOENT) return;
+    int fd = daemon_listen(daemon_socket_path);
+    if (fd == -1) return; // Tried again at the next check.
+    close(daemon_sockfd);
+    daemon_sockfd = fd;
+    ++daemon_path_rebinds;
+}
+
 static void *handle_connection(void *unused)
 {
     /* Every frame the manager draws is applied here, and the manager keeps
@@ -1275,11 +1319,12 @@ static void *handle_connection(void *unused)
      * priority a busy CPU ran it late, and the frames queued behind it. */
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
     for (;;) {
+        daemon_path_keep();
         struct pollfd descriptors[PLANE_STREAM_MAX + 1];
         int count = plane_stream_count;
         for (int index = 0; index < count; ++index) descriptors[index] = (struct pollfd) { plane_stream_fds[index], POLLIN, 0 };
         descriptors[count] = (struct pollfd) { daemon_sockfd, POLLIN, 0 };
-        if (poll(descriptors, (nfds_t) count + 1, -1) <= 0) continue;
+        if (poll(descriptors, (nfds_t) count + 1, DAEMON_PATH_CHECK_MS) <= 0) continue;
 
         /* Packets already on a kept-open connection go before any connection
          * made after them, as connections are served in the order they were
@@ -1309,26 +1354,11 @@ static TABLE_COMPARE_FUNC(compare_wid)
 
 static bool start_daemon(char *socket_path)
 {
-    struct sockaddr_un socket_address;
-    socket_address.sun_family = AF_UNIX;
-    snprintf(socket_address.sun_path, sizeof(socket_address.sun_path), "%s", socket_path);
     unlink(socket_path);
-
-    if ((daemon_sockfd = socket(AF_UNIX, SOCK_STREAM, 0)) == -1) {
+    if ((daemon_sockfd = daemon_listen(socket_path)) == -1) {
         return false;
     }
-
-    if (bind(daemon_sockfd, (struct sockaddr *) &socket_address, sizeof(socket_address)) == -1) {
-        return false;
-    }
-
-    if (chmod(socket_path, 0600) != 0) {
-        return false;
-    }
-
-    if (listen(daemon_sockfd, SOMAXCONN) == -1) {
-        return false;
-    }
+    snprintf(daemon_socket_path, sizeof(daemon_socket_path), "%s", socket_path);
 
     init_instances();
     pthread_mutex_init(&window_fade_lock, NULL);

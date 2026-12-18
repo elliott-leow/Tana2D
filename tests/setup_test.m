@@ -41,9 +41,9 @@ int main(void)
         assert(getuid()!=0); // This test never runs privileged installation.
         assert(tana_install_helper("501")==1);
         assert([tana_shell_quote(@"a'b $HOME `pwd`") isEqual:@"'a'\\''b $HOME `pwd`'"]);
-        NSMutableDictionary *ready=[@{@"accessibility":@YES,@"backend":@YES,@"sessionUnlocked":@YES,@"separateSpaces":@YES,@"singleDisplay":@YES,@"normalDesktop":@YES,@"otherManagerPID":@0} mutableCopy];
+        NSMutableDictionary *ready=[@{@"accessibility":@YES,@"backend":@YES,@"sessionUnlocked":@YES,@"separateSpaces":@YES,@"normalDesktop":@YES,@"otherManagerPID":@0} mutableCopy];
         assert(tana_setup_can_start(ready));
-        for(NSString *key in @[@"accessibility",@"backend",@"sessionUnlocked",@"separateSpaces",@"singleDisplay",@"normalDesktop"]) {
+        for(NSString *key in @[@"accessibility",@"backend",@"sessionUnlocked",@"separateSpaces",@"normalDesktop"]) {
             ready[key]=@NO; assert(!tana_setup_can_start(ready)); ready[key]=@YES;
         }
         ready[@"otherManagerPID"]=@123; assert(!tana_setup_can_start(ready)); [ready release];
@@ -75,7 +75,7 @@ int main(void)
         assert(snapshot.shortcutConflicts.count==0); [snapshot release];
         [NSFileManager.defaultManager removeItemAtPath:folder error:NULL];
         NSMutableDictionary *fresh=[@{@"inApplications":@NO,@"accessibility":@NO,@"backend":@NO,@"sip":@NO,@"arm64e":@NO,@"bootArgsPending":@NO,
-            @"separateSpaces":@YES,@"otherManagerPID":@0,@"singleDisplay":@YES,@"normalDesktop":@YES,@"sessionUnlocked":@YES} mutableCopy];
+            @"separateSpaces":@YES,@"otherManagerPID":@0,@"normalDesktop":@YES,@"sessionUnlocked":@YES} mutableCopy];
         assert([tana_setup_missing(fresh) isEqual:(@[@"move",@"accessibility",@"recovery",@"bootArgs",@"helper"])]);
         fresh[@"inApplications"]=@YES; fresh[@"accessibility"]=@YES; fresh[@"sip"]=@YES; fresh[@"bootArgsPending"]=@YES;
         assert([tana_setup_missing(fresh) isEqual:(@[@"restart",@"helper"])]);

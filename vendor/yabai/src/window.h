@@ -122,6 +122,8 @@ struct window
     double strip_close_start;
     float strip_close_alpha;
     double strip_close_restore_at; /* when a close request still unanswered gets its opacity back */
+    double strip_reveal_suspect_at; /* when the sweep first found it marked hidden where the camera shows it; 0 for never */
+    double strip_alpha_suspect_at; /* when the sweep first found it transparent while it should show; 0 for never */
     bool strip_close_pending;
     bool strip_float_full,strip_ordered_out;
     /* In native fullscreen on a Space of its own. Its tile left the plane and
@@ -156,9 +158,7 @@ struct window
     int strip_original_layer;
     bool strip_remembered;
     double strip_vel_x, strip_vel_y, strip_vel_width, strip_vel_height;
-    double strip_pop_start;
-    int strip_pop; /* 0 none, 1 opening */
-    bool strip_pop_scaled, strip_close_scaled, strip_plane_scaled, strip_placed;
+    bool strip_plane_scaled, strip_placed;
     bool strip_close_ghost; /* vacated its place in the strip while it fades out */
     double strip_ghost_time;
     float strip_alpha; /* opacity Tana last requested; 0 means untouched */
@@ -170,6 +170,8 @@ struct window
     bool strip_no_border, strip_sticky, strip_attention, strip_ruled;
     CGRect strip_float_home;  /* resting place of a float carried off with its strip */
     bool strip_float_homed;
+    double strip_native_verified_at;
+    uint64_t strip_native_verified_epoch;
     CGPoint strip_server_moved; /* last WindowServer move past AppKit's menu-bar clamp */
     int strip_native_failures; /* native placements that failed since the camera last moved */
     bool strip_native_riding;  /* at 100% in motion: the native frame itself follows the camera */

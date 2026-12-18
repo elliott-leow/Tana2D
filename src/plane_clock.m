@@ -35,7 +35,6 @@ static bool hwm_ca_paused;
         hwm_ca_link=[[screen displayLinkWithTarget:self selector:@selector(frame:)] retain];
         if(!hwm_ca_link) { hwm_ca_runloop=NULL; return; }
         float rate=fmax(1,screen.maximumFramesPerSecond);
-        hwm_display_max_hz=screen.maximumFramesPerSecond;
         // Ask for the panel's full rate while moving, but let a ProMotion
         // display settle lower when the system needs to.
         hwm_ca_link.preferredFrameRateRange=CAFrameRateRangeMake(fmin(rate,60),rate,rate);

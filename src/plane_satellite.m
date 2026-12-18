@@ -75,6 +75,7 @@ static void hwm_satellite_adopt(struct window *w)
     struct window *owner=hwm_satellite_owner_for(w,view,native);
     if(!owner || owner==w) return;
     double scale; CGPoint base=hwm_satellite_base(view,owner,hwm_now(),&scale);
+    w->frame=native;
     w->strip_owner=owner->id;
     w->strip_owner_delta=CGPointMake((native.origin.x-base.x)/scale,(native.origin.y-base.y)/scale);
     w->strip_sat_shown=native.origin; w->strip_sat_scale=scale;
@@ -126,8 +127,22 @@ static bool hwm_render_satellites(struct view *view,double now)
            !owner->strip_initialized || owner->strip_close_ghost) { hwm_satellite_release(w); continue; }
         // The user dragging it, or a rule animating it, owns its position.
         if(g_mouse_state.window==w || w->strip_float_animating) { w->strip_sat_synced=true; w->strip_sat_moved=now; continue; }
-        CGRect native=CGRectNull;
-        if(SLSGetWindowBounds(g_connection,w->id,&native)!=kCGErrorSuccess || CGRectIsNull(native)) continue;
+        // A hidden owner hides its entire family regardless of panel bounds.
+        if(owner->strip_offscreen) {
+            if(!w->strip_offscreen) {
+                if(!batched) { hwm_batch_begin_plane(); batched=true; }
+                hwm_visibility_set(w,true,CGRectNull);
+                w->strip_sat_shown=CGPointMake(NAN,NAN); w->strip_sat_synced=true;
+            }
+            continue;
+        }
+        // During travel only size matters. Adoption and resize notifications
+        // supply it. Refresh on reveal and at rest to detect app-side moves.
+        CGRect native=w->frame;
+        if(resting || w->strip_offscreen || CGRectIsEmpty(native)) {
+            if(SLSGetWindowBounds(g_connection,w->id,&native)!=kCGErrorSuccess || CGRectIsNull(native)) continue;
+            w->frame=native;
+        }
         double scale; CGPoint base=hwm_satellite_base(view,owner,now,&scale);
         bool owner_moving=hwm_drag_window==owner->id || now-owner->strip_start<hwm_duration;
         /* Moved natively since it was last placed and settled (dragged, or
@@ -140,7 +155,7 @@ static bool hwm_render_satellites(struct view *view,double now)
         }
         CGPoint to=CGPointMake(round(base.x+w->strip_owner_delta.x*scale),round(base.y+w->strip_owner_delta.y*scale));
         CGRect frame=CGRectMake(to.x,to.y,native.size.width*scale,native.size.height*scale);
-        bool hidden=owner->strip_offscreen || !CGRectIntersectsRect(frame,screen);
+        bool hidden=!CGRectIntersectsRect(frame,screen);
         // Above the menu bar AppKit would push a native frame back down.
         bool ride=scale==1 && !hidden && to.y>=screen.origin.y-.5 && scripting_addition_plane_native_supported();
         bool moved=!CGPointEqualToPoint(to,w->strip_sat_shown) || w->strip_sat_scale!=scale;
@@ -159,7 +174,9 @@ static bool hwm_render_satellites(struct view *view,double now)
             hwm_visibility_set(w,hidden,frame);
             if(hidden) { w->strip_sat_shown=CGPointMake(NAN,NAN); w->strip_sat_synced=true; }
         }
-        if(hidden || w->strip_sat_synced) continue;
+        // A projected panel has nothing to land until the next actual-size
+        // frame. Waiting here kept the display link alive at every lower zoom.
+        if(hidden || w->strip_sat_synced || hwm_plane_scale!=1) continue;
         if(!resting || owner_moving || now-w->strip_sat_moved<.1) { active=true; continue; }
         // At rest: give AppKit the frame that is shown.
         CGRect accepted=CGRectNull;

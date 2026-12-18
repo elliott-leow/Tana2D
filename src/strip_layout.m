@@ -9,9 +9,6 @@ static float hwm_window_alpha(struct window *w)
     if(w->strip_rule_alpha>0) return w->strip_rule_alpha;
     return hwm_inactive_alpha<1 && w->id!=hwm_alpha_focus ? hwm_inactive_alpha : 1;
 }
-/* World x of the strip's right end. The camera's limit adds the screen inset
- * and shadow clearance so the empty-desktop stop really clears the last tile. */
-static double hwm_content_width;
 /* One compositor transaction for everything a frame changes. Mutators open
  * the batch only when they have something to submit; while a frame holds it,
  * nothing is presented until the frame has finished, so a window that is moved
@@ -39,9 +36,16 @@ static void hwm_batch_begin(void)
 {
     hwm_batch_begin_plane(); hwm_batch_require_updates();
 }
+/* Set when a helper batch failed. Alpha records travel in the same batch as
+ * transforms, and the window's own state (strip_offscreen) was updated when
+ * they were queued, so a dropped batch left a window transparent while the
+ * model said it was shown: nothing sends alpha again until that state next
+ * changes, so it stayed invisible at rest. The next good frame sends every
+ * window's alpha again (hwm_alpha_resync_flush). */
+static bool hwm_alpha_resync;
 static void hwm_batch_failed(void)
 {
-    hwm_backend_ok=false; ++hwm_move_failures;
+    hwm_backend_ok=false; ++hwm_move_failures; hwm_alpha_resync=true;
     hwm_plane_border_batch_failed();
     hwm_plane_labels_batch_failed();
     // Queued commands updated caches before the helper acknowledged them.
@@ -81,35 +85,6 @@ static bool hwm_batch_settle(void)
     }
     return true;
 }
-/* A column about to leave the strip. Once layout has closed the hole the camera
- * follows by hstrip_close_shift, so the neighbours on both sides converge
- * instead of only the right-hand ones sliding left. */
-static struct { uint32_t id; double x, width, time; bool pending; } hwm_hole;
-static void hwm_hole_note(struct view *view,struct window *window)
-{
-    // A window already vacated for an animated close has had its hole closed.
-    if(!view || !window || window->strip_close_ghost || !window->strip_initialized || !view_find_window_node(view,window->id)) return;
-    uint64_t column=window->strip_column ? window->strip_column : window->id;
-    for(struct window_node *n=window_node_find_first_leaf(view->root);n;n=window_node_find_next_leaf(n)) for(int i=0;i<n->window_count;i++) {
-        struct window *other=window_manager_find_window(&g_window_manager,n->window_list[i]);
-        // A row leaving a stack frees height, not strip width.
-        if(other && other!=window && !window->strip_full_width && !other->strip_full_width &&
-           (other->strip_column ? other->strip_column : other->id)==column) return;
-    }
-    hwm_hole.id=window->id; hwm_hole.x=window->strip_world_x; hwm_hole.width=window->strip_width+view->window_gap;
-    hwm_hole.time=hwm_now(); hwm_hole.pending=true;
-}
-static bool hwm_hole_apply(struct view *view,double now)
-{
-    if(!hwm_hole.pending) return false;
-    struct window *leaving=window_manager_find_window(&g_window_manager,hwm_hole.id);
-    if(view_find_window_node(view,hwm_hole.id) && !(leaving && leaving->strip_close_ghost)) { if(now-hwm_hole.time>1) hwm_hole.pending=false; return false; }
-    hwm_hole.pending=false;
-    double offset=hwm_offset(view,now);
-    double shift=hstrip_close_shift(hwm_hole.x,hwm_hole.width,offset,hwm_bounds(view).size.width);
-    if(shift>0) hwm_scroll(view,fmax(0,offset-shift),true);
-    return true;
-}
 /* Damping ratio for tile positions; below 1 overshoots. Sizes never bounce:
  * an overshooting width would ask the application for a size it then undoes. */
 static double hwm_window_zeta=1;
@@ -126,18 +101,16 @@ static double hwm_window_sample(double from,double target,double velocity,double
  * them. Windows of the other strips are simply further down the same desktop. */
 enum { HWM_SHELVES=9 };
 static int hwm_shelf;
-static double hwm_shelf_offsets[HWM_SHELVES], hwm_shelf_content[HWM_SHELVES];
-static double hwm_shelf_from, hwm_shelf_start=-100, hwm_shelf_held;
-static bool hwm_shelf_holding; // A finger has the vertical camera.
+static double hwm_shelf_offsets[HWM_SHELVES];
+static double hwm_shelf_from, hwm_shelf_start=-100;
 /* The same spring as a tile's own position, so a window carried from one
  * strip to another stays exactly where it is while the strips change under it. */
 static double hwm_shelf_camera(double now)
 {
-    if(hwm_shelf_holding) return hwm_shelf_held;
     double unused;
     return hwm_window_sample(hwm_shelf_from,hwm_shelf,0,fmax(0,now-hwm_shelf_start),hwm_window_zeta,&unused);
 }
-static bool hwm_shelf_moving(double now) { return hwm_shelf_holding || now-hwm_shelf_start<hwm_duration; }
+static bool hwm_shelf_moving(double now) { return now-hwm_shelf_start<hwm_duration; }
 /* How far below its own place a strip's windows are drawn. Once the strips
  * are at rest, those above the one in view are kept below it instead: nothing
  * can be seen of them either way, and applications misbehave when resized far
@@ -173,6 +146,9 @@ static __attribute__((unused)) size_t hwm_shelf_items(struct view *view, CGRect 
 }
 static void hwm_layout(struct view *view, bool animate)
 {
+#ifdef HWM_PLANE_GROUPS_H
+    hwm_snap_index_invalidate();
+#endif
     if (!view || view->layout!=VIEW_STRIP || !hwm_ready || hwm_paused) return;
     hwm_state_pending=true;
     CGRect bounds=hwm_bounds(view);
@@ -184,7 +160,6 @@ static void hwm_layout(struct view *view, bool animate)
     /* The former strip/column layout is deliberately no longer consulted here.
      * A managed window owns a point on the plane. Layout only initializes a
      * new point and retargets its animation; it never repacks neighbours. */
-    hwm_content_width=0;
     for (struct window_node *node=window_node_find_first_leaf(view->root);node;node=window_node_find_next_leaf(node)) for(int index=0;index<node->window_count;index++) {
         struct window *w=window_manager_find_window(&g_window_manager,node->window_list[index]);
         if(!w || w->strip_close_ghost) continue;

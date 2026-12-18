@@ -1,10 +1,11 @@
 /* Accepting a split. Every column is assigned at once and animates there;
- * windows the new block would cover move to the nearest free place, as a new
- * window would, so nothing is left hidden behind the group. The transaction
- * then outlives the pointer session while applications settle their sizes:
- * if one cannot become narrow enough, everything returns to where it was
- * before the drag rather than being left overlapping half-done. */
-#define HWM_TILE_RESTORE_MAX 16
+ * windows the new block would cover are pushed aside as solid things would
+ * be (plane_push.h), so nothing is left hidden behind the group. The
+ * transaction then outlives the pointer session while applications settle
+ * their sizes: if one cannot become narrow enough, everything returns to
+ * where it was before the drag rather than being left overlapping half-done. */
+#include "plane_push.h"
+#define HWM_TILE_RESTORE_MAX 96
 typedef struct { uint32_t id; HWMPlaneRect rect; } HWMTileRestore;
 static struct {
     bool active;
@@ -30,27 +31,71 @@ static void hwm_tile_remember(uint32_t id,HWMPlaneRect rect)
     if(hwm_tile_split.restore_count<HWM_TILE_RESTORE_MAX)
         hwm_tile_split.restore[hwm_tile_split.restore_count++]=(HWMTileRestore){id,rect};
 }
-static bool hwm_tile_in_plan(const HWMPlaneTilePlan *plan,uint32_t id)
+/* The smallest rectangle holding both; an invalid one holds nothing. */
+static HWMPlaneRect hwm_tile_union(HWMPlaneRect a,HWMPlaneRect b)
 {
-    for(size_t i=0;i<plan->count;i++) if(plan->ids[i]==id) return true;
-    return false;
+    if(!hwm_plane_rect_valid(a)) return b;
+    if(!hwm_plane_rect_valid(b)) return a;
+    double x=fmin(a.x,b.x),y=fmin(a.y,b.y);
+    return (HWMPlaneRect){x,y,fmax(a.x+a.width,b.x+b.width)-x,fmax(a.y+a.height,b.y+b.height)-y};
 }
-/* Move every other window the block covers to its nearest free place. */
-static void hwm_tile_make_room(struct view *view,const HWMPlaneTilePlan *plan)
+/* Push every window that `to` would cover or crowd out of its way
+ * (hwm_plane_push): `from` is where the pusher was before, the same as `to`
+ * when it simply appears. The windows in `skip` are the pusher itself and are
+ * neither pushed nor in the way. A split group is pushed as one block, so it
+ * still fills a screen after. `remember`, when given, is told where each
+ * window was before it moves. Returns how many windows moved. */
+static size_t hwm_plane_push_aside(struct view *view,HWMPlaneRect from,HWMPlaneRect to,
+                                   const uint32_t *skip,size_t skip_count,void (*remember)(uint32_t,HWMPlaneRect))
 {
-    HWMPlaneRect b=plan->block;
-    for(struct window_node *n=window_node_find_first_leaf(view->root);n;n=window_node_find_next_leaf(n)) for(int i=0;i<n->window_count;i++) {
-        struct window *w=window_manager_find_window(&g_window_manager,n->window_list[i]);
-        if(!w || !w->strip_initialized || w->strip_close_ghost || w->strip_close_pending ||
-           hwm_workflow_tab_hidden(w) || hwm_tile_in_plan(plan,w->id)) continue;
-        double x=fmin(w->strip_world_x+w->strip_width,b.x+b.width)-fmax(w->strip_world_x,b.x);
-        double y=fmin(w->strip_world_y+w->strip_height,b.y+b.height)-fmax(w->strip_world_y,b.y);
-        if(x<=2 || y<=2 || hwm_tile_split.restore_count>=HWM_TILE_RESTORE_MAX) continue;
-        hwm_tile_remember(w->id,hwm_tile_world_rect(w));
-        double fx=w->strip_world_x,fy=w->strip_world_y;
-        hwm_plane_find_free(view,w,&fx,&fy,w->strip_width,w->strip_height);
-        w->strip_world_x=fx; w->strip_world_y=fy; w->strip_transform_dirty=true;
+    size_t count=view ? hwm_plane_split_collect(view,NULL,(HWMPlaneRect){0,0,0,0}) : 0;
+    if(!count) return 0;
+    struct window **windows=calloc(count,sizeof(*windows));
+    HWMPlaneRect *rects=calloc(count,sizeof(*rects)),*blocks=calloc(count,sizeof(*blocks));
+    HWMPlanePoint *to_at=calloc(count,sizeof(*to_at));
+    size_t *block_of=calloc(count,sizeof(*block_of));
+    size_t block_count=0,moved=0;
+    bool ready=windows && rects && blocks && to_at && block_of;
+    if(ready) {
+        memcpy(windows,hwm_plane_split_windows,count*sizeof(*windows));
+        memcpy(rects,hwm_plane_split_rects,count*sizeof(*rects));
+        /* The pusher holds no column: blanked, it can neither be pushed nor
+         * complete a group it is leaving. */
+        for(size_t i=0;i<count;i++) for(size_t k=0;k<skip_count;k++)
+            if(windows[i]->id==skip[k]) hwm_plane_split_rects[i]=(HWMPlaneRect){0,0,0,0};
+        for(size_t i=0;i<count;i++) block_of[i]=SIZE_MAX;
+        for(size_t i=0;i<count;i++) {
+            if(block_of[i]!=SIZE_MAX || !hwm_plane_rect_valid(hwm_plane_split_rects[i])) continue;
+            HWMPlaneSplit split;
+            if(hwm_plane_split_find_collected(view,count,i,&split)) {
+                for(size_t m=0;m<split.count;m++) if(split.members[m]<count && block_of[split.members[m]]==SIZE_MAX) block_of[split.members[m]]=block_count;
+                if(block_of[i]==SIZE_MAX) block_of[i]=block_count;
+                blocks[block_count++]=split.block;
+            } else {
+                block_of[i]=block_count;
+                blocks[block_count++]=rects[i];
+            }
+        }
+        ready=hwm_plane_push(from,to,blocks,block_count,fmax(0,view->window_gap),to_at);
     }
+    for(size_t i=0;ready && i<count;i++) {
+        size_t b=block_of[i];
+        if(b==SIZE_MAX) continue;
+        double dx=to_at[b].x-blocks[b].x,dy=to_at[b].y-blocks[b].y;
+        if(fabs(dx)<=.5 && fabs(dy)<=.5) continue;
+        if(remember) remember(windows[i]->id,rects[i]);
+        windows[i]->strip_world_x=rects[i].x+dx; windows[i]->strip_world_y=rects[i].y+dy;
+        windows[i]->strip_transform_dirty=true;
+        ++moved;
+    }
+    free(windows); free(rects); free(blocks); free(to_at); free(block_of);
+    return moved;
+}
+/* Push aside every window the block covers, remembering each for a refusal.
+ * The group grows out of where its windows were (`from`). */
+static void hwm_tile_make_room(struct view *view,const HWMPlaneTilePlan *plan,HWMPlaneRect from)
+{
+    (void)hwm_plane_push_aside(view,from,plan->block,plan->ids,plan->count,hwm_tile_remember);
 }
 static bool hwm_tile_commit(struct view *view,struct window *moving)
 {
@@ -64,16 +109,18 @@ static bool hwm_tile_commit(struct view *view,struct window *moving)
     }
     memset(&hwm_tile_split,0,sizeof(hwm_tile_split));
     hwm_tile_split.active=true; hwm_tile_split.began=hwm_now(); hwm_tile_split.plan=plan;
+    HWMPlaneRect from={0,0,0,0}; // The block grows out of the window(s) dropped onto.
     for(size_t i=0;i<plan.count;i++) {
         // The held window goes back to where the drag began, as if nothing happened.
         HWMPlaneRect before=members[i]==moving ?
             (HWMPlaneRect){hwm_drag_world_start.x,hwm_drag_world_start.y,moving->strip_width,moving->strip_height} :
             hwm_tile_world_rect(members[i]);
+        if(members[i]!=moving) from=hwm_tile_union(from,before);
         hwm_tile_remember(members[i]->id,before);
         (void)hwm_ax_cancel_resize(members[i]->id);
         hwm_tile_assign(members[i],plan.slots[i]);
     }
-    hwm_tile_make_room(view,&plan);
+    hwm_tile_make_room(view,&plan,from);
     hwm_tile_reason="tiled";
     return true;
 }

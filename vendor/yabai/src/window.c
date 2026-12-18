@@ -12,6 +12,7 @@ extern int g_connection;
  * until the application answers. The rest are not asked. */
 bool window_observe(struct window *window)
 {
+    if (!window->ref) return false;
     bool answered = true;
     AXUIElementSetMessagingTimeout(window->ref, WINDOW_CREATE_TIMEOUT);
     for (int i = 0; i < array_count(ax_window_notification) && answered; ++i) {
@@ -747,6 +748,7 @@ char *window_title_ts(struct window *window)
 
 CFStringRef window_title(struct window *window)
 {
+    if (!window->ref) return NULL;
     CFTypeRef value = NULL;
     AXUIElementCopyAttributeValue(window->ref, kAXTitleAttribute, &value);
     return value;
@@ -754,6 +756,7 @@ CFStringRef window_title(struct window *window)
 
 CGPoint window_ax_origin(struct window *window)
 {
+    if (!window->ref) return window->frame.origin;
     CGPoint origin = {0};
     CFTypeRef position_ref = NULL;
 
@@ -769,6 +772,7 @@ CGPoint window_ax_origin(struct window *window)
 
 CGRect window_ax_frame(struct window *window)
 {
+    if (!window->ref) return window->frame;
     CGRect frame = {0};
     CFTypeRef position_ref = NULL;
     CFTypeRef size_ref = NULL;
@@ -791,6 +795,7 @@ CGRect window_ax_frame(struct window *window)
 
 bool window_ax_can_move(struct window *window)
 {
+    if (!window->ref) return false;
     Boolean result;
     if (AXUIElementIsAttributeSettable(window->ref, kAXPositionAttribute, &result) != kAXErrorSuccess) {
         result = 0;
@@ -805,6 +810,7 @@ bool window_can_move(struct window *window)
 
 bool window_ax_can_resize(struct window *window)
 {
+    if (!window->ref) return false;
     Boolean result;
     if (AXUIElementIsAttributeSettable(window->ref, kAXSizeAttribute, &result) != kAXErrorSuccess) {
         result = 0;
@@ -819,6 +825,7 @@ bool window_can_resize(struct window *window)
 
 bool window_can_minimize(struct window *window)
 {
+    if (!window->ref) return false;
     Boolean result;
     if (AXUIElementIsAttributeSettable(window->ref, kAXMinimizedAttribute, &result) != kAXErrorSuccess) {
         result = 0;
@@ -835,6 +842,7 @@ bool window_is_undersized(struct window *window)
 
 bool window_is_fullscreen(struct window *window)
 {
+    if(!window->ref) return space_is_fullscreen(window_space(window->id));
     Boolean result = 0;
     CFTypeRef value;
 
@@ -990,6 +998,7 @@ err2:
 
 CFStringRef window_ax_role(struct window *window)
 {
+    if (!window->ref) return NULL;
     const void *role = NULL;
     AXUIElementCopyAttributeValue(window->ref, kAXRoleAttribute, &role);
     return role;
@@ -1011,6 +1020,7 @@ char *window_role_ts(struct window *window)
 
 CFStringRef window_ax_subrole(struct window *window)
 {
+    if (!window->ref) return NULL;
     const void *srole = NULL;
     AXUIElementCopyAttributeValue(window->ref, kAXSubroleAttribute, &srole);
     return srole;
@@ -1268,7 +1278,7 @@ void window_destroy(struct window *window)
     if (window->role) CFRelease(window->role);
     if (window->subrole) CFRelease(window->subrole);
     if (window->title) CFRelease(window->title);
-    CFRelease(window->ref);
+    if(window->ref) CFRelease(window->ref);
     free(window);
 }
 
@@ -1288,6 +1298,7 @@ static struct window_parked { struct window *window; AXObserverRef observer; pid
 // False when the application did not answer; the removals still to do stay marked.
 static bool window_unobserve_with(AXObserverRef observer, struct window *window)
 {
+    if(!window->ref) return true;
     AXUIElementSetMessagingTimeout(window->ref, WINDOW_RELEASE_TIMEOUT);
     for (int i = 0; i < array_count(ax_window_notification); ++i) {
         if (!(window->notification & (1 << i))) continue;

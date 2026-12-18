@@ -41,6 +41,7 @@ typedef struct {
     HWMTabColumn *tabs;
     size_t tab_count;
     bool valid;
+    uint32_t maximized;
 } HWMUndoSnapshot;
 
 static HWMUndoSnapshot hwm_workflow_undo;
@@ -265,7 +266,7 @@ static void hwm_undo_capture(void)
             HWMUndoWindow *grown = realloc(captured, (count + 1U) * sizeof(*grown));
             if (!grown) { free(captured); return; }
             captured = grown;
-            CGRect frame = window->frame; (void)SLSGetWindowBounds(g_connection, window->id, &frame);
+            CGRect frame = window->frame; // Tiled undo restores world geometry only.
             captured[count++] = ((HWMUndoWindow){
                 .identity = hwm_workflow_identity(window), .column = window->strip_column,
                 .world_x = window->strip_world_x, .world_y = window->strip_world_y, .height = window->strip_height,
@@ -371,6 +372,7 @@ static bool hwm_undo_restore(void)
         hwm_plane_fit_active = fabs(scale - 1) > .001;
     }
     hwm_workflow_restoring = false;
+    if(restored) hwm_workflow_undo.maximized=0;
     return restored;
 }
 
@@ -528,42 +530,4 @@ static bool hwm_workflow_action(const char *name)
         return true;
     }
     return false;
-}
-
-/* Same-boot, PID-qualified state only; never store window titles. */
-static NSDictionary *hwm_workflow_save(void)
-{
-    NSMutableArray *tabs=[NSMutableArray array],*utilities=[NSMutableArray array];
-    for(size_t i=0;i<hwm_workflow_tab_count;i++) {
-        HWMTabColumn entry=hwm_workflow_tabs[i];
-        if(hwm_workflow_live(entry.active)) [tabs addObject:@{@"column":@(entry.column),@"id":@(entry.active.id),@"pid":@(entry.active.pid)}];
-    }
-    hwm_workflow_prune_utilities();
-    for(size_t i=0;i<hwm_workflow_utility_count;i++) {
-        HWMWorkflowIdentity identity=hwm_workflow_utilities[i].identity;
-        [utilities addObject:@{@"id":@(identity.id),@"pid":@(identity.pid)}];
-    }
-    return @{@"tabs":tabs,@"utilities":utilities};
-}
-static void hwm_workflow_load(id state)
-{
-    if(![state isKindOfClass:[NSDictionary class]]) return;
-    free(hwm_workflow_tabs); hwm_workflow_tabs=NULL; hwm_workflow_tab_count=0;
-    free(hwm_workflow_utilities); hwm_workflow_utilities=NULL; hwm_workflow_utility_count=0; hwm_workflow_utility_cursor=0;
-    for(NSString *key in @[@"tabs",@"utilities"]) {
-        id entries=state[key]; if(![entries isKindOfClass:[NSArray class]]) continue;
-        for(id entry in entries) {
-            if(![entry isKindOfClass:[NSDictionary class]] || ![entry[@"id"] isKindOfClass:[NSNumber class]] || ![entry[@"pid"] isKindOfClass:[NSNumber class]]) continue;
-            HWMWorkflowIdentity identity={[entry[@"id"] unsignedIntValue],[entry[@"pid"] intValue]};
-            struct window *w=hwm_workflow_live(identity); if(!w) continue;
-            if([key isEqual:@"tabs"]) {
-                if(![entry[@"column"] isKindOfClass:[NSNumber class]]) continue;
-                uint64_t column=[entry[@"column"] unsignedLongLongValue];
-                if(hwm_workflow_column(w)==column && hwm_workflow_in_view(hwm_view(),w)) hwm_workflow_set_tab(column,identity);
-            } else if(window_check_flag(w,WINDOW_FLOAT) && !hwm_workflow_utility_index(identity,NULL)) {
-                HWMUtility *grown=realloc(hwm_workflow_utilities,(hwm_workflow_utility_count+1)*sizeof(*grown));
-                if(grown) { hwm_workflow_utilities=grown; hwm_workflow_utilities[hwm_workflow_utility_count++]=(HWMUtility){identity}; }
-            }
-        }
-    }
 }

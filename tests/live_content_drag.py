@@ -51,7 +51,7 @@ try:
     source, target, other = ids
     subprocess.run([str(FX), 'drag-mode'], check=True)
     time.sleep(.2)
-    for scale in (.4, .7):
+    for scale in (1, .4, .7):
         strip('place', source, 10000, 10000, 500, 400)
         strip('place', target, 10600, 10000, 500, 400)
         strip('place', other, 20000, 20000, 500, 400)
@@ -66,6 +66,7 @@ try:
         end = (dest['displayedX'] + dest['displayedWidth'] / 2,
                dest['displayedY'] + dest['displayedHeight'] / 2)
         assert abs(shown['cameraScale'] - scale) < .001
+        assert 10 < point[0] < initial['viewport']['width'] and 10 < end[0] < initial['viewport']['width']
         RECEIVED.unlink(missing_ok=True)
         start_line = len(LOG.read_text().splitlines()) if LOG.exists() else 0
         subprocess.run([str(ROOT / 'build/plane_pointer_probe'), *map(str, point),

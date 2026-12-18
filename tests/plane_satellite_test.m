@@ -14,7 +14,7 @@ struct window {
     uint32_t id; struct application *application; uint8_t flags,rule_flags;
     bool is_root,is_child,is_modal,role,standard,dialog,transient,movable,normal_level,admit_float,admit_unread;
     double strip_world_x,strip_world_y,strip_last_plane_scale,strip_start;
-    CGRect strip_last_frame;
+    CGRect strip_last_frame,frame;
     bool strip_initialized,strip_offscreen,strip_close_ghost,strip_sticky,strip_plane_scaled,strip_native_riding,strip_float_animating;
     uint32_t strip_owner; CGPoint strip_owner_delta,strip_sat_shown; double strip_sat_scale,strip_sat_moved;
     bool strip_sat_synced; uint8_t strip_sat_failures;
@@ -30,7 +30,7 @@ static struct window_node node={2,{1,3},NULL};
 static struct view plane={&node};
 static double clock_now=10,hwm_plane_scale=1,hwm_duration=.3;
 static bool in_motion,hwm_ready=true,job_busy;
-static int job_state=1,ax_moves,reset_calls,rides,transforms,alpha_changes,floated,hwm_move_failures,layer_calls;
+static int native_reads,job_state=1,ax_moves,reset_calls,rides,transforms,alpha_changes,floated,hwm_move_failures,layer_calls;
 static uint32_t hwm_drag_window;
 static struct { struct window *window; } g_mouse_state;
 static struct { uint32_t focused_window_id; int window; } g_window_manager;
@@ -56,7 +56,7 @@ static struct window_node *window_node_find_next_leaf(struct window_node *n) { r
 static bool hwm_workflow_tab_hidden(struct window *w) { (void)w; return false; }
 static uint32_t window_parent(uint32_t id) { return parents[id-1]; }
 static int window_level(uint32_t id) { (void)id; return 0; }
-static CGError SLSGetWindowBounds(int c,uint32_t id,CGRect *out) { (void)c; *out=native[id-1]; return kCGErrorSuccess; }
+static CGError SLSGetWindowBounds(int c,uint32_t id,CGRect *out) { (void)c; ++native_reads; *out=native[id-1]; return kCGErrorSuccess; }
 static struct view *hwm_view(void) { return &plane; }
 static double hwm_now(void) { return clock_now; }
 static CGRect hwm_bounds(struct view *v) { (void)v; return CGRectMake(12,51,1686,1049); }
@@ -128,14 +128,19 @@ static void test_zoom_and_visibility(void)
     struct window *d=&windows[1];
     hwm_satellite_adopt(d);
     // Zoomed to 50%: shown by transform at half the offset, native untouched.
-    hwm_plane_scale=.5; in_motion=true; owner_drawn(112,91,.5);
+    native_reads=0; hwm_plane_scale=.5; in_motion=true; owner_drawn(112,91,.5);
     hwm_render_satellites(&plane,clock_now+=.016);
     assert(transforms==1 && rides==0 && d->strip_plane_scaled && d->strip_sat_shown.x==212 && d->strip_sat_shown.y==141);
+    in_motion=false;
+    assert(!hwm_render_satellites(&plane,clock_now+=.5));
+    assert(native_reads==0);
+    in_motion=true;
     assert(ax_moves==0); // Never placed natively while zoomed out.
     // The owner panned off screen: the dialog goes with it, hidden.
     owner_drawn(-3000,91,.5); windows[0].strip_offscreen=true;
     hwm_render_satellites(&plane,clock_now+=.016);
     assert(d->strip_offscreen && alpha_changes==1);
+    assert(!hwm_render_satellites(&plane,clock_now+=.016) && native_reads==0);
     // Back at 100% on screen: placed, then revealed, then synced and untransformed.
     hwm_plane_scale=1; windows[0].strip_offscreen=false; owner_drawn(112,91,1);
     hwm_render_satellites(&plane,clock_now+=.016);

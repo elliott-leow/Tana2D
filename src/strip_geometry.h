@@ -14,17 +14,6 @@
 #include <stddef.h>
 #include <stdint.h>
 
-typedef struct {
-    uint64_t id;
-    double width;
-} HStripWindow;
-
-typedef struct {
-    uint64_t id;
-    double x;
-    double width;
-} HStripFrame;
-
 /* Analytic critically damped motion retains position AND velocity on retarget.
  * The caller constrains the hard wall, not the spring's target integration. */
 static inline double hstrip_spring(double from,double target,double velocity,
@@ -147,56 +136,6 @@ static inline double hstrip_snap_directional(double origin,double desired,const 
     return rests[nearest<next ? nearest : next];
 }
 
-/*
- * A weak magnet for direct manipulation: within `radius` of a resting offset
- * the strip leans toward it by at most `strength` of the remaining distance.
- * The mapping stays strictly increasing for strength <= 0.6, so the strip
- * never moves against the finger; outside the radius it is the identity.
- */
-static inline double hstrip_magnet(double raw,double rest,double radius,double strength)
-{
-    double d=raw-rest, u;
-    if(!isfinite(raw) || !isfinite(rest) || !(radius>0) || !(strength>0)) return raw;
-    u=fabs(d)/radius;
-    if(u>=1) return raw;
-    if(strength>.6) strength=.6;
-    return raw-d*strength*(1-u)*(1-u);
-}
-
-/*
- * Index of the column boundary nearest a world x coordinate: 0 is before the
- * first column, `count` is after the last. `gap` centres the boundary in the
- * space between neighbours.
- */
-static inline size_t hstrip_nearest_gap(double world_x,const double *lefts,const double *widths,
-                                        size_t count,double gap)
-{
-    size_t best=count; double distance=INFINITY;
-    if(!lefts || !widths || !isfinite(world_x)) return count;
-    for(size_t i=0;i<=count;i++) {
-        double boundary=i<count ? lefts[i]-gap*.5 : (count ? lefts[count-1]+widths[count-1]+gap*.5 : 0);
-        double d=fabs(boundary-world_x);
-        if(d<distance) { distance=d; best=i; }
-    }
-    return best;
-}
-
-/*
- * Camera travel after a column of `removed_width` (including its gap) leaves
- * the strip. Columns to its right slide left by that width; moving the camera
- * by half makes both sides converge on the hole. A hole entirely left of the
- * viewport is absorbed completely and one entirely to the right not at all,
- * so windows the user is looking at never jump.
- */
-static inline double hstrip_close_shift(double removed_x,double removed_width,
-                                        double offset,double viewport_width)
-{
-    double width=hstrip_nonnegative(removed_width), center=removed_x+width*.5;
-    if(center<=offset) return width;
-    if(center>=offset+viewport_width) return 0;
-    return width*.5;
-}
-
 /* Return a finite, non-negative length. */
 static inline double hstrip_nonnegative(double value)
 {
@@ -213,17 +152,6 @@ static inline double hstrip_add_length(double left, double right)
 
 /* Keep native shadows and attached borders out of the visible desktop too. */
 #define HSTRIP_OFFSCREEN_MARGIN 120.0
-
-static inline double hstrip_empty_desktop_offset(double content_width, double left_inset)
-{
-    return hstrip_add_length(hstrip_add_length(content_width,left_inset),HSTRIP_OFFSCREEN_MARGIN);
-}
-
-/* A scroll offset has a hard left boundary at zero and intentionally no right boundary. */
-static inline double hstrip_viewport_offset(double offset)
-{
-    return hstrip_nonnegative(offset);
-}
 
 /* Map virtual positions to finite WindowServer coordinates. Far-offscreen
  * windows park outside all ordinary displays; the virtual strip stays unbounded.
@@ -348,124 +276,6 @@ static inline double hstrip_ease(double progress)
         t = fmax(0.0, fmin(1.0, t));
     }
     return hstrip_bezier_component(t, 1.0, 1.0);
-}
-
-/*
- * Lay out windows left-to-right.  Invalid widths and gaps are treated as zero.
- * frames may be NULL when only the finite total content width is wanted.
- * Returns zero when windows is NULL and count is nonzero.
- */
-static inline double hstrip_layout(const HStripWindow *windows, size_t count,
-                                   double gap, HStripFrame *frames)
-{
-    size_t index;
-    double x = 0.0;
-    double safe_gap = hstrip_nonnegative(gap);
-
-    if (count != 0U && windows == NULL) {
-        return 0.0;
-    }
-    for (index = 0U; index < count; ++index) {
-        double width = hstrip_nonnegative(windows[index].width);
-        if (frames != NULL) {
-            frames[index].id = windows[index].id;
-            frames[index].x = x;
-            frames[index].width = width;
-        }
-        x = hstrip_add_length(x, width);
-        if (index + 1U < count) {
-            x = hstrip_add_length(x, safe_gap);
-        }
-    }
-    return x;
-}
-
-/* True when a positive-width item overlaps the viewport by a positive amount. */
-static inline bool hstrip_window_visible(double viewport_offset, double viewport_width,
-                                         double window_x, double window_width)
-{
-    double left = hstrip_viewport_offset(viewport_offset);
-    double width = hstrip_nonnegative(viewport_width);
-    double item_width = hstrip_nonnegative(window_width);
-    double item_left = hstrip_nonnegative(window_x);
-    double right = hstrip_add_length(left, width);
-    double item_right = hstrip_add_length(item_left, item_width);
-
-    return width > 0.0 && item_width > 0.0 && item_right > left && item_left < right;
-}
-
-/* True when the entire item fits in the viewport (zero-width items are not visible). */
-static inline bool hstrip_window_fully_visible(double viewport_offset, double viewport_width,
-                                               double window_x, double window_width)
-{
-    double left = hstrip_viewport_offset(viewport_offset);
-    double width = hstrip_nonnegative(viewport_width);
-    double item_width = hstrip_nonnegative(window_width);
-    double item_left = hstrip_nonnegative(window_x);
-    double right = hstrip_add_length(left, width);
-    double item_right = hstrip_add_length(item_left, item_width);
-
-    return width > 0.0 && item_width > 0.0 && item_left >= left && item_right <= right;
-}
-
-/*
- * Return the nearest left-clamped offset that reveals an item with padding.
- * There is deliberately no content-width argument and therefore no artificial
- * right clamp: callers can scroll far enough to reveal the final window.
- */
-static inline double hstrip_reveal_offset(double current_offset, double viewport_width,
-                                          double window_x, double window_width,
-                                          double padding)
-{
-    double current = hstrip_viewport_offset(current_offset);
-    double viewport = hstrip_nonnegative(viewport_width);
-    double item_left = hstrip_nonnegative(window_x);
-    double item_width = hstrip_nonnegative(window_width);
-    double inset = hstrip_nonnegative(padding);
-    double item_right = hstrip_add_length(item_left, item_width);
-    double visible_left;
-    double visible_right;
-
-    if (viewport <= 0.0 || item_width <= 0.0) {
-        return current;
-    }
-    visible_left = hstrip_add_length(current, inset);
-    if (item_left < visible_left) {
-        return item_left > inset ? item_left - inset : 0.0;
-    }
-    visible_right = hstrip_add_length(current, viewport);
-    visible_right = visible_right > inset ? visible_right - inset : 0.0;
-    if (item_right > visible_right) {
-        double target = item_right > viewport ? item_right - viewport : 0.0;
-        return hstrip_add_length(target, inset);
-    }
-    return current;
-}
-
-/* Move one complete window record to its final array index, preserving IDs and widths. */
-static inline bool hstrip_reorder(HStripWindow *windows, size_t count, size_t from, size_t to)
-{
-    HStripWindow moved;
-    size_t index;
-
-    if (windows == NULL || from >= count || to >= count) {
-        return false;
-    }
-    if (from == to) {
-        return true;
-    }
-    moved = windows[from];
-    if (from < to) {
-        for (index = from; index < to; ++index) {
-            windows[index] = windows[index + 1U];
-        }
-    } else {
-        for (index = from; index > to; --index) {
-            windows[index] = windows[index - 1U];
-        }
-    }
-    windows[to] = moved;
-    return true;
 }
 
 #endif

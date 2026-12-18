@@ -14,7 +14,7 @@ static bool hwm_drag_present_plane(struct view *view,struct window *window,CGPoi
 {
     if(!view || !window || !isfinite(world.x) || !isfinite(world.y)) return false;
     CGPoint raw=world;
-    if(magnet) world=hwm_snap_ease(window->id,raw,snap!=NULL,snap ? snap->point : raw,hwm_now());
+    if(magnet && !hwm_group_drag_active()) world=hwm_snap_ease(window->id,raw,snap!=NULL,snap ? snap->point : raw,hwm_now());
     double began=hwm_now();
     CGRect bounds=hwm_bounds(view); double camera_x=hwm_offset(view,hwm_now()), camera_y=hwm_plane_camera_y(hwm_now()), scale=hwm_plane_scale;
     CGRect base=CGRectMake(round(hwm_plane_project_physical(world.x,camera_x,bounds.origin.x,scale)),
@@ -41,14 +41,14 @@ static bool hwm_drag_present_plane(struct view *view,struct window *window,CGPoi
     window->strip_from_x=world.x; window->strip_from_y=world.y;
     window->strip_last_frame=base; window->strip_last_offset=camera_x; window->strip_last_camera_y=camera_y; window->strip_last_shift=0;
     window->strip_start=hwm_now()-hwm_duration;
-    if(magnet) hwm_drag_preview_apply(view,window,raw,snap);
+    if(magnet) { hwm_group_drag_move(view,window,world); if(!hwm_group_drag_active()) hwm_drag_preview_apply(view,window,raw,snap); }
     return true;
 }
 
 static bool hwm_drag_submit_plane(struct view *view,struct window *window,CGPoint world)
 {
     HWMDragSnap snap;
-    bool snapped=window && hwm_drag_window==window->id && hwm_drag_snap_proposal_at(view,window,world,&snap);
+    bool snapped=!hwm_group_drag_active() && window && hwm_drag_window==window->id && hwm_drag_snap_proposal_at(view,window,world,&snap);
     return hwm_drag_present_plane(view,window,world,true,snapped ? &snap : NULL);
 }
 
@@ -120,7 +120,7 @@ static bool hwm_drag_native_sync(struct view *view,struct window *window)
         }
         // AppKit can stop sending moves when the pointer rests over a tile.
         // Advance the dwell without sending a redundant surface transform.
-        if(!hwm_drag_native_recovering && (pointer || !hwm_snap_window))
+        if(!hwm_group_drag_active() && !hwm_drag_native_recovering && (pointer || !hwm_snap_window))
             hwm_drag_preview_update_at(view,window,world);
         return true;
     }
@@ -147,16 +147,17 @@ static bool hwm_drag_native_sync(struct view *view,struct window *window)
     window->strip_last_plane_scale=hwm_drag_scale; window->strip_plane_scaled=true; window->strip_transform_dirty=false;
     window->strip_start=hwm_now()-hwm_duration;
     hwm_drag_move=world; hwm_drag_move_pending=false;
+    hwm_group_drag_move(view,window,world);
     HWMDragSnap snap;
     // A projected release keeps the raw pointer's target. Re-scoring
     // the magnetized origin could chain a second snap.
     if(!hwm_drag_native_projected || !hwm_drag_native_finishing) {
-        bool snapped=hwm_drag_snap_proposal_at(view,window,world,&snap);
+        bool snapped=!hwm_group_drag_active() && hwm_drag_snap_proposal_at(view,window,world,&snap);
         if(snapped && !hwm_drag_native_finishing && !hwm_drag_native_recovering) {
             hwm_drag_native_projected=true;
             return hwm_drag_present_plane(view,window,world,true,&snap);
         }
-        hwm_drag_preview_apply(view,window,world,snapped ? &snap : NULL);
+        if(!hwm_group_drag_active()) hwm_drag_preview_apply(view,window,world,snapped ? &snap : NULL);
     }
     CGRect visible=presented;
     bool own_batch=!hwm_batch_open; if(own_batch) scripting_addition_batch_begin();
@@ -178,7 +179,9 @@ static void hwm_drag_complete(struct view *view,struct window *window,bool snap)
     /* Let go over another display: the window joins that display's plane
      * (below), never docking or tiling with this one's windows first. A
      * cancelled drag (Escape) is put back on this plane instead. */
-    bool carried=!hwm_drag_cancelled && hwm_planes_drag_elsewhere(hwm_drag_point);
+    bool carried=!hwm_group_drag_active() && !hwm_drag_cancelled && hwm_planes_drag_elsewhere(hwm_drag_point);
+    if(hwm_group_drag_active()) snap=false;
+    hwm_group_drag_finish(view,window,hwm_drag_cancelled);
     if(carried) snap=false;
     bool native=hwm_drag_native;
     bool recovered_native=native && hwm_drag_native_recovered;
@@ -194,6 +197,9 @@ static void hwm_drag_complete(struct view *view,struct window *window,bool snap)
     }
     bool share_screen=snap && (!native || hwm_drag_native_moved) && hwm_drag_snap_commit(view,window);
     hwm_drag_window=0; hwm_drag_native=false;
+#ifdef HWM_PLANE_GROUPS_H
+    if(hwm_drag_overview_active) hwm_drag_overview(view,false);
+#endif
     if(recovered_native && g_mouse_state.window==window) {
         g_mouse_state.window=NULL;
         g_mouse_state.current_action=MOUSE_MODE_NONE;
@@ -215,7 +221,7 @@ static void hwm_drag_complete(struct view *view,struct window *window,bool snap)
         double now=hwm_now(),rest_x=hwm_offset(view,now),rest_y=hwm_plane_camera_y(now);
         if(rest_x!=round(rest_x) || rest_y!=round(rest_y)) hwm_plane_set_camera(view,rest_x,rest_y,true);
     }
-    hwm_drop_target=0; hwm_tile_reset(); hwm_drag_snap_reset(); hwm_snap_ease_reset(); hwm_preview_hide(); hwm_hold_focus(); hwm_wake();
+    hwm_tile_reset(); hwm_drag_snap_reset(); hwm_snap_ease_reset(); hwm_preview_hide(); hwm_hold_focus(); hwm_wake();
     if(!(carried && hwm_planes_carry(window,view,hwm_drag_point))) hwm_planes_drag_hop_end(window);
     hwm_planes_hop_space=0;
 }
@@ -251,7 +257,6 @@ static void hwm_drag_force_finalize(struct view *view,bool snap)
     hwm_drag_complete(view,window,snap);
 }
 
-static void hwm_drag_release(struct view *view,struct window *window);
 /* A disabled event tap is not a native title-bar mouse-up. AppKit may still
  * own the tracking loop, so retain the drag while the real left button is
  * down and keep accepting displayed-frame updates. Once the session reports

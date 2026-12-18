@@ -22,6 +22,7 @@ cp "$binary" "$stage_app/Contents/MacOS/tana2d"; chmod 0755 "$stage_app/Contents
 # The main app executable gains an Info.plist seal and cannot serve that role.
 cp "$binary" "$stage_app/Contents/Helpers/tana2d-window-helper"
 chmod 0755 "$stage_app/Contents/Helpers/tana2d-window-helper"
+cp "$root_dir/scripts/tana2d-agent.py" "$stage_app/Contents/Resources/tana2d-agent.py"
 cp "$root_dir/vendor/yabai/LICENSE.txt" "$stage_app/Contents/Resources/THIRD-PARTY-NOTICES.txt"
 if [ -f "$root_dir/docs/SETUP.html" ]; then cp "$root_dir/docs/SETUP.html" "$stage_app/Contents/Resources/SETUP.html"; fi
 cp "$root_dir/src/setup_ui/onboarding.html" "$stage_app/Contents/Resources/onboarding.html"
@@ -38,8 +39,8 @@ cat > "$stage_app/Contents/Info.plist" <<'PLIST'
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleName</key><string>Tana2D</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.6.5</string>
-  <key>CFBundleVersion</key><string>0.6.5</string>
+  <key>CFBundleShortVersionString</key><string>0.7.0</string>
+  <key>CFBundleVersion</key><string>0.7.0</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>
 </dict></plist>

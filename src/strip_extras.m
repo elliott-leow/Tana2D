@@ -7,8 +7,6 @@
 
 static NSArray *hwm_shelf_names;              /* settings.strips; may be shorter than the strips in use */
 static uint32_t hwm_shelf_focus[HWM_SHELVES]; /* the window each strip was last left on */
-static const double HWMShelfGain=2.2;         /* strips travelled per unit of vertical swipe */
-static double hwm_shelf_gesture_origin, hwm_shelf_gesture_velocity, hwm_shelf_gesture_last, hwm_shelf_gesture_time;
 
 static struct window *hwm_tile(uint32_t wid)
 {
@@ -104,13 +102,8 @@ static void hwm_shelf_go(int target,bool focus)
 {
     struct view *view=hwm_view(); if(!view) return;
     double now=hwm_clock(), camera=hwm_shelf_camera(now);
-    bool held=hwm_shelf_holding;
-    hwm_shelf_holding=false;
-    hwm_feedback_shelf_time=now;
     if(target<0 || target>hwm_shelf_limit(view) || target==hwm_shelf) {
-        // A finger let go off-centre: settle back on the strip in view.
-        if(held) { hwm_shelf_from=camera; hwm_shelf_start=now; }
-        if(target!=hwm_shelf) { hwm_haptic(1); hwm_feedback_navigation(true); }
+        if(target!=hwm_shelf) hwm_haptic(1);
         hwm_wake(); return;
     }
     hwm_nav_flush();
@@ -122,8 +115,7 @@ static void hwm_shelf_go(int target,bool focus)
     hwm_shelf=target;
     view->strip_scrolling=false;
     view->strip_offset=view->strip_target_offset=view->strip_from_offset=hwm_shelf_offsets[target];
-    hwm_rubber=0; hwm_scroll_current_velocity=0; hwm_held_lead=0;
-    hwm_content_width=hwm_shelf_content[target];
+    hwm_rubber=0; hwm_scroll_current_velocity=0;
     hwm_nav_window=0; hwm_nav_pending=false; hwm_settle_pending=false;
     hwm_state_pending=true; hwm_hold_focus(); hwm_haptic(0); hwm_wake();
     hwm_ipc_send(@{@"event":@"strip",@"index":@(target+1),@"name":hwm_shelf_label(target)});
@@ -150,7 +142,7 @@ static void hwm_shelf_go(int target,bool focus)
 static bool hwm_shelf_send(struct view *view,struct window *window,int target)
 {
     if(!window || !view_find_window_node(view,window->id) || hwm_shelf_of(window)!=hwm_shelf) return false;
-    if(target<0 || target>hwm_shelf_limit(view) || target==hwm_shelf) { hwm_haptic(1); hwm_feedback_navigation(true); return false; }
+    if(target<0 || target>hwm_shelf_limit(view) || target==hwm_shelf) { hwm_haptic(1); return false; }
     hwm_undo_capture();
     uint64_t column=hwm_column_of(window);
     enum { LIMIT=32 }; struct window *members[LIMIT]; int count=0;
@@ -171,39 +163,6 @@ static bool hwm_shelf_send(struct view *view,struct window *window,int target)
     }
     hwm_scroll(view,hwm_center_target(view,window),true);
     return true;
-}
-
-/* A vertical three-finger swipe, when settings.verticalSwipe gives it to the
- * strips: the strips follow the fingers and settle on the nearest one. */
-static void hwm_shelf_gesture(CGEventRef event)
-{
-    struct view *view=hwm_view(); if(!view || hwm_paused || hwm_drag_window) return;
-    int phase=(int)CGEventGetIntegerValueField(event,132);
-    double amount=CGEventGetDoubleValueField(event,124), now=hwm_now(), stamp=hwm_event_time(event,now);
-    if(!isfinite(amount) || fabs(amount)>20) return;
-    hwm_vertical_last_progress=amount;
-    if(hwm_vertical_mode==2) amount=-amount;
-    if(phase==1) {
-        hwm_shelf_home_floats();
-        hwm_shelf_gesture_origin=hwm_shelf_camera(hwm_clock());
-        hwm_shelf_held=hwm_shelf_gesture_origin; hwm_shelf_holding=true;
-        hwm_shelf_gesture_velocity=0; hwm_shelf_gesture_last=amount; hwm_shelf_gesture_time=stamp;
-        hwm_feedback_shelf_time=now; hwm_hold_focus(); hwm_wake(); return;
-    }
-    if(!hwm_shelf_holding) return;
-    if(phase==2) {
-        double dt=stamp-hwm_shelf_gesture_time, limit=hwm_shelf_limit(view), raw=hwm_shelf_gesture_origin+amount*HWMShelfGain;
-        if(dt>.001 && dt<.15) hwm_shelf_gesture_velocity=hwm_shelf_gesture_velocity*.6+(amount-hwm_shelf_gesture_last)*HWMShelfGain/dt*.4;
-        // Past the first or last strip the fingers are resisted, as at the ends of a strip.
-        hwm_shelf_held=hwm_motion_scale==0 ? fmax(0,fmin(limit,raw)) : raw<0 ? -hstrip_rubber_band(-raw,.3) : raw>limit ? limit+hstrip_rubber_band(raw-limit,.3) : raw;
-        hwm_shelf_gesture_last=amount; hwm_shelf_gesture_time=stamp;
-        hwm_feedback_shelf_time=now; hwm_wake(); return;
-    }
-    if(phase!=4 && phase!=8) return;
-    double projected=hwm_shelf_held+(phase==4 && stamp-hwm_shelf_gesture_time<.1 ? hwm_shelf_gesture_velocity*.14 : 0);
-    int target=phase==8 ? hwm_shelf : (int)lround(fmax(hwm_shelf-1,fmin(hwm_shelf+1,projected)));
-    int limit=hwm_shelf_limit(view);
-    hwm_shelf_go(target<0 ? 0 : target>limit ? limit : target,true);
 }
 
 /* ---- Focus by name ----------------------------------------------------- */
@@ -488,7 +447,8 @@ static void hwm_attention_apps(NSArray *pids)
 {
     struct window *focused=window_manager_find_window(&g_window_manager,g_window_manager.focused_window_id);
     table_for(struct window *w,g_window_manager.window, {
-        if(!w->is_root || !window_manager_is_plane_window(w) || ![pids containsObject:@(w->application->pid)] || (focused && focused->application==w->application)) continue;
+        // The plane check asks WindowServer for the window's level: last.
+        if(!w->is_root || ![pids containsObject:@(w->application->pid)] || (focused && focused->application==w->application) || !window_manager_is_plane_window(w)) continue;
         hwm_attention_set(w,true);
     })
 }
@@ -535,33 +495,35 @@ static void hwm_attention_poll(double now)
     last=now;
     bool expected=false;
     if(!atomic_compare_exchange_strong(&polling,&expected,true)) return;
+    /* Only applications with a window here can be marked (hwm_attention_apps),
+     * so only theirs are matched against badges. Reading every running
+     * application's pid made LaunchServices refetch all ~100 of them after any
+     * application changed state: most of this process's CPU at rest. */
+    NSMutableSet *owners=[[NSMutableSet alloc] init];
+    table_for(struct window *w,g_window_manager.window, { if(w->is_root) [owners addObject:@(w->application->pid)]; })
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{
         @autoreleasepool {
             NSDictionary *badges=hwm_dock_badges();
             NSMutableArray *pids=[NSMutableArray array];
-            /* A process's bundle never changes. Asking LaunchServices for
-             * every running application's bundle on each changed badge was
-             * most of this poll's cost; each pid is asked once. */
+            // A process's bundle never changes: each pid is asked once.
             static NSMutableDictionary *paths;
             if(!paths) paths=[NSMutableDictionary new];
-            NSArray *running=nil;
+            bool listed=false;
             // The first reading only establishes what is already there.
             if(previous) for(NSString *path in badges) {
                 if([badges[path] isEqual:previous[path]]) continue;
-                if(!running) {
-                    running=[NSWorkspace sharedWorkspace].runningApplications;
-                    NSMutableSet *live=[NSMutableSet setWithCapacity:running.count];
-                    for(NSRunningApplication *app in running) {
-                        NSNumber *pid=@(app.processIdentifier); [live addObject:pid];
-                        if(!paths[pid]) paths[pid]=app.bundleURL.path.stringByStandardizingPath ?: @"";
-                    }
-                    for(NSNumber *pid in paths.allKeys) if(![live containsObject:pid]) [paths removeObjectForKey:pid];
+                if(!listed) {
+                    listed=true;
+                    for(NSNumber *pid in paths.allKeys) if(![owners containsObject:pid]) [paths removeObjectForKey:pid];
+                    for(NSNumber *pid in owners) if(!paths[pid])
+                        paths[pid]=[NSRunningApplication runningApplicationWithProcessIdentifier:pid.intValue].bundleURL.path.stringByStandardizingPath ?: @"";
                 }
                 for(NSNumber *pid in paths) if([paths[pid] isEqual:path]) [pids addObject:pid];
             }
             [previous release]; previous=[badges copy];
             if(pids.count) event_loop_post(&g_event_loop,HORIZONTAL_INPUT,[pids copy],HWM_ATTENTION);
         }
+        [owners release];
         polling=false;
     });
 }
@@ -576,6 +538,7 @@ static void hwm_attention_poll(double now)
 static NSString *hwm_helper_command;
 static bool hwm_helper_auto=true;
 static double hwm_helper_last=-100;
+static double hwm_helper_dock_restarted=-1000; // At most one Dock restart every five minutes.
 static void hwm_helper_reload(void)
 {
     double now=hwm_now();
@@ -597,7 +560,15 @@ static void hwm_helper_reload(void)
     NSString *command=[hwm_helper_command copy];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
         @autoreleasepool {
-            if(command.length) tana_run(@"/bin/sh",@[@"-c",command]);
+            /* No loader reaches a helper whose socket's name has gone
+             * (tana_helper_orphaned); a Dock restart does, and
+             * DOCK_DID_RESTART then loads the helper into the new Dock. */
+            if(tana_helper_orphaned() && hwm_now()-hwm_helper_dock_restarted>300) {
+                hwm_helper_dock_restarted=hwm_now();
+                warn("Tana2D: the window helper in Dock lost its socket; restarting Dock to load it again.\n");
+                tana_run(@"/usr/bin/killall",@[@"Dock"]);
+            }
+            else if(command.length) tana_run(@"/bin/sh",@[@"-c",command]);
             else tana_run(@"/usr/bin/sudo",@[@"-n",TanaHelperPath,@"--load-sa"]);
             [command release];
         }
@@ -672,8 +643,7 @@ static bool hwm_extras_action(const char *name)
     if(!strcmp(name,"jump-mark")) { hwm_mark_begin(2); return true; }
     if(!strcmp(name,"sticky")) { hwm_sticky_toggle(view,hwm_action_window()); return true; }
     if(!strcmp(name,"fit-visible") || !strcmp(name,"equalize")) {
-        if(!hwm_fit_visible(view,name[0]=='e')) hwm_feedback_navigation(true);
-        else { hwm_state_pending=true; hwm_hud(name[0]=='e' ? @"Columns equalized" : @"Columns fitted to screen"); }
+        if(hwm_fit_visible(view,name[0]=='e')) { hwm_state_pending=true; hwm_hud(name[0]=='e' ? @"Columns equalized" : @"Columns fitted to screen"); }
         return true;
     }
     return false;

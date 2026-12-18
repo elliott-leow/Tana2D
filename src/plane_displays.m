@@ -20,6 +20,7 @@ static double hwm_planes_hidden_checked=-10; // ...and when; a Space change asks
 static void hwm_hover_reset(void);
 static bool hwm_planes_hidden_now(void);
 static void hwm_underlap_release_all(void);
+static bool hwm_planes_follow_cursor(bool force);
 
 static HWMDisplayPlane *hwm_planes_live(void)
 {
@@ -130,7 +131,7 @@ static void hwm_planes_load(int index)
         view->strip_scrolling=false; view->strip_target_offset=view->strip_from_offset=view->strip_offset;
     }
     hwm_scroll_initial_velocity=hwm_scroll_current_velocity=0;
-    hwm_rubber=0; hwm_held_lead=0; hwm_settle_pending=false; hwm_zoom_detent_armed=false;
+    hwm_rubber=0; hwm_settle_pending=false; hwm_zoom_detent_armed=false;
     hwm_zoom_rest_focus_armed=false; hwm_focus_after_scroll=false;
     hwm_rendered_offset=view ? view->strip_offset : 0; hwm_rendered_camera_y=y;
     // Every cache of the live display's geometry is the other display's now.
@@ -206,6 +207,48 @@ static bool hwm_planes_make_live(struct view *view)
     return hwm_view_live(view);
 }
 
+/* Planes not drawn since Tana2D started. Only the live plane is drawn, so
+ * every other display used to show its windows where quitting had left them
+ * (macOS's own frames) until the pointer got there, when they all jumped
+ * onto the plane. At startup each plane is made live in turn and drawn once
+ * at rest; then the plane under the pointer takes over. The pointer does not
+ * switch planes meanwhile, and two seconds end it whatever happens. */
+static uint64_t hwm_planes_unpainted[HWM_DISPLAY_PLANES];
+static int hwm_planes_unpainted_count;
+static double hwm_planes_paint_until; // 0 when not painting.
+
+static void hwm_planes_paint_begin(void)
+{
+    hwm_planes_unpainted_count=0; hwm_planes_paint_until=0;
+    if(hwm_planes.count<2) return;
+    for(int i=0;i<hwm_planes.count;i++)
+        if(hwm_planes.plane[i].space!=hwm_space) hwm_planes_unpainted[hwm_planes_unpainted_count++]=hwm_planes.plane[i].space;
+    if(hwm_planes_unpainted_count) hwm_planes_paint_until=hwm_now()+2;
+}
+static bool hwm_planes_painting(void)
+{
+    if(hwm_planes_paint_until && hwm_now()>=hwm_planes_paint_until) { hwm_planes_paint_until=0; hwm_planes_unpainted_count=0; }
+    return hwm_planes_paint_until!=0;
+}
+
+/* After each frame while painting: once the live plane's windows are all
+ * placed (`pending` is the renderer's own answer) and nothing is in hand, the
+ * next plane is made live, to be drawn on the next frame. After the last one,
+ * the plane under the pointer. */
+static void hwm_planes_paint_step(bool pending,double now)
+{
+    if(!hwm_planes_paint_until) return;
+    if(now<hwm_planes_paint_until && (pending || !hwm_planes_switchable(false))) return;
+    while(now<hwm_planes_paint_until && hwm_planes_unpainted_count) {
+        int index=hwm_display_planes_for_space(&hwm_planes,hwm_planes_unpainted[--hwm_planes_unpainted_count]);
+        if(index<0 || !space_is_visible(hwm_planes.plane[index].space)) continue; // Gone, or under native fullscreen.
+        hwm_planes_activate(index);
+        return;
+    }
+    hwm_planes_paint_until=0; hwm_planes_unpainted_count=0;
+    hwm_planes_follow_cursor(true);
+}
+
 /* Recomputes whether the plane under the input is out of sight: the live
  * plane's desktop is covered by native fullscreen, or the pointer is over a
  * display that shows native fullscreen. Gestures, clicks and hover then
@@ -223,6 +266,7 @@ static bool hwm_planes_follow(CGPoint point,bool force)
         if(hwm_planes_pointer_hidden) { hwm_planes_pointer_hidden=false; hwm_fullscreen_space_changed(); }
         return false;
     }
+    if(hwm_planes_painting()) return false; // Every plane is drawn once first (hwm_planes_paint_step).
     HWMPlanePoint p={point.x,point.y};
     HWMDisplayPlane *live=hwm_planes_live();
     if(live && !hwm_planes_pointer_hidden && hwm_display_rect_contains(live->frame,p)) { hwm_planes_waiting_since=-1; return false; }

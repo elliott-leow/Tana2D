@@ -117,7 +117,6 @@ static void hwm_plane_abort_interaction(struct window *window,HWMPlaneInterruptR
         hwm_plane_pick_automatic=false;
         hwm_plane_select_click=false;
         atomic_store(&hwm_plane_pick_drag_queued,false);
-        hwm_drop_target=0;
         hwm_drag_cancelled=false;
     }
     /* There is no reliable synthetic mouse-up after a disabled tap. Clear the

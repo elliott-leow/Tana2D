@@ -77,6 +77,8 @@ struct application
     bool is_observing;
     bool is_hidden;
     bool ax_retry;
+    bool firefox_ax_unavailable;
+    double firefox_next_probe;
 };
 
 bool application_is_frontmost(struct application *application);
@@ -113,6 +115,8 @@ struct window_reread
 };
 void ax_window_reread(AXUIElementRef element, uint32_t wid);
 CFArrayRef application_window_list(struct application *application);
+static bool application_prepare_observer(struct application *application);
+static void application_attach_observer(struct application *application);
 bool application_observe(struct application *application);
 void application_unobserve(struct application *application);
 struct application *application_create(struct process *process);

@@ -30,20 +30,28 @@ static void preview_schedule(void (*work)(void *)) { if(defer_preview) held_prev
 #define HWM_PREVIEW_SCHEDULE(work) preview_schedule(work)
 #include "../src/plane_preview.m"
 
-static CGRect outset(CGRect frame) { double m=hwm_preview_margin(12); return CGRectInset(frame,-m,-m); }
+/* With a 12-point gutter a seam is a 4-point line in the gutter's middle,
+ * 6 points out from the window, inset 8 from the ends of its span; its halo
+ * and antialiasing reach 6 points around the line. The surface covers just
+ * that: for a right seam over the whole 300-point edge, a 12 x 296 strip. */
+static CGRect right_seam(CGRect frame) { return CGRectMake(frame.origin.x+400,frame.origin.y+2,12,296); }
+/* Right seam plus a bottom one over 40..400: its line runs x 48..392 at
+ * y 306, so together they reach x 42..412 and y 2..312. */
+static CGRect corner_seams(CGRect frame) { return CGRectMake(frame.origin.x+42,frame.origin.y+2,370,310); }
 
 int main(void) { @autoreleasepool {
     CGRect frame=CGRectMake(100,100,400,300);
     HWMPlaneSnapSeam right[]={{0,0,300}},corner[]={{0,0,300},{2,40,400}};
     hwm_preview_snap_show(frame,right,1,12);
     assert(hwm_preview_visible && hwm_preview_ordered && hwm_preview_draws==1 && mouse_disable_calls==1);
-    assert(CGRectEqualToRect(hwm_preview_current,outset(frame)));
+    assert(CGRectEqualToRect(hwm_preview_current,right_seam(frame)));
+    assert(CGSizeEqualToSize(hwm_preview_surface()->canvas,CGSizeMake(12,296))); // Never the whole window.
     int shapes=shape_calls; uint64_t draws=hwm_preview_draws;
     for(int i=0;i<240;i++) {
         preview_clock+=1.0/120;
         frame.origin.y+=.5;
         hwm_preview_snap_show(frame,right,1,12);
-        assert(CGRectEqualToRect(hwm_preview_current,outset(frame)));
+        assert(CGRectEqualToRect(hwm_preview_current,right_seam(frame)));
     }
     assert(shape_calls==shapes && hwm_preview_draws==draws && move_calls==241);
     /* A stationary preview does not issue more movement or raster work. */
@@ -56,7 +64,7 @@ int main(void) { @autoreleasepool {
     hwm_preview_snap_show(frame,corner,2,12);
     assert(held_preview && hwm_preview_draws==draws && hwm_preview_id==first && hwm_preview_visible);
     frame.origin.x+=3; preview_clock+=1.0/120; hwm_preview_snap_show(frame,corner,2,12);
-    assert(hwm_preview_id==first && CGRectEqualToRect(hwm_preview_current,outset(frame)));
+    assert(hwm_preview_id==first && CGRectEqualToRect(hwm_preview_current,corner_seams(frame)));
     held_preview(NULL); held_preview=NULL; defer_preview=false;
     preview_clock+=1.0/120; hwm_preview_render(preview_clock);
     assert(hwm_preview_draws==draws+1 && hwm_preview_id!=first && mouse_disable_calls==2);
@@ -69,7 +77,23 @@ int main(void) { @autoreleasepool {
     move_ok=false; frame.origin.x+=10; hwm_preview_snap_show(frame,corner,2,12);
     assert(!hwm_preview_visible && !hwm_preview_ordered);
     move_ok=true; hwm_preview_snap_show(frame,corner,2,12);
-    assert(hwm_preview_visible && hwm_preview_ordered && CGRectEqualToRect(hwm_preview_current,outset(frame)));
+    assert(hwm_preview_visible && hwm_preview_ordered && CGRectEqualToRect(hwm_preview_current,corner_seams(frame)));
+    /* Sliding along a neighbour the window only partly shares an edge with:
+     * the seam's length changes every frame. Each change repaints only the
+     * seam's own strip, never a window-sized surface. */
+    uint64_t sliding=hwm_preview_draws;
+    for(int i=0;i<60;i++) {
+        preview_clock+=1.0/120; frame.origin.y+=1;
+        HWMPlaneSnapSeam partial[]={{0,0,(double)(200-i)}};
+        uint64_t before=hwm_preview_draws;
+        hwm_preview_snap_show(frame,partial,1,12);
+        hwm_preview_render(preview_clock);
+        if(hwm_preview_draws>before) assert(hwm_preview_job.canvas.width==12 && hwm_preview_job.canvas.height<=196);
+        assert(hwm_preview_current.size.width==12 && hwm_preview_current.origin.x==frame.origin.x+400);
+    }
+    assert(hwm_preview_draws>sliding); // A seam of a new length is still drawn as it is.
+    // No seam left: nothing to show.
+    hwm_preview_snap_show(frame,NULL,0,12); assert(hwm_preview_hiding);
     hwm_preview_hide(); preview_clock+=.1; hwm_preview_render(preview_clock);
     assert(!hwm_preview_visible && !hwm_preview_ordered && batch_depth==0);
 
@@ -170,5 +194,5 @@ int main(void) { @autoreleasepool {
         assert([[bitmap representationUsingType:NSBitmapImageFileTypePNG properties:@{}]writeToFile:@"build/screen-share-preview-3.png" atomically:YES]);
     [bitmap release];CGImageRelease(rendered);CGContextRelease(canvas);
     for(int i=0;i<2;i++) if(hwm_preview_surfaces[i].context) CGContextRelease(hwm_preview_surfaces[i].context);
-    puts("preview translation cache, multi-contact seams, click-through, retry, and fade tests passed");
+    puts("preview translation cache, seam-sized surfaces, split paint-ahead, multi-contact seams, click-through, retry, and fade tests passed");
 } return 0; }

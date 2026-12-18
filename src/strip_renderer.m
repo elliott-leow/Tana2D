@@ -20,6 +20,8 @@ static bool hwm_render(struct view *view, double now)
     CGRect bounds = hwm_bounds(view);
     double offset = hwm_offset(view, now);
     double camera_y=hwm_plane_camera_y(now), plane_scale=hwm_plane_scale;
+    double leadX=fmax(-240,fmin(240,3*(offset-hwm_rendered_offset)*plane_scale));
+    double leadY=fmax(-240,fmin(240,3*(camera_y-hwm_rendered_camera_y)*plane_scale));
     hwm_rendered_offset = offset; hwm_rendered_camera_y = camera_y;
     bool active = hwm_camera_animating || view->strip_scrolling || hwm_plane_y_scrolling;
     bool batched=false;
@@ -31,6 +33,9 @@ static bool hwm_render(struct view *view, double now)
     hwm_visibility_prepare(view,now);
     CGRect screen=hwm_screen(view);
     CGRect visible=CGRectInset(bounds,-HSTRIP_OFFSCREEN_MARGIN,-HSTRIP_OFFSCREEN_MARGIN);
+    // Warm only the leading edge for up to three frames. A projected
+    // offscreen window keeps its hidden flag until it actually enters.
+    if(travelling) visible=CGRectUnion(visible,CGRectOffset(visible,leadX,leadY));
     for (struct window_node *node = window_node_find_first_leaf(view->root); node; node = window_node_find_next_leaf(node)) {
         for (int i = 0; i < node->window_count; ++i) {
             struct window *window = window_manager_find_window(&g_window_manager, node->window_list[i]);
@@ -274,6 +279,9 @@ static bool hwm_view_in_motion(struct view *view,double now)
 
 static bool horizontal_window_changed(struct window *window, struct view *view, bool resized)
 {
+#ifdef HWM_PLANE_GROUPS_H
+    if(window && window->id!=hwm_drag_window) hwm_snap_index_invalidate();
+#endif
     if (!hwm_ready || !view || view->layout != VIEW_STRIP) return false;
     if (hwm_paused || hwm_overview_active) return true;
 #ifdef HWM_NATIVE_ZOOM
@@ -337,6 +345,9 @@ static bool horizontal_window_changed(struct window *window, struct view *view, 
 
 static bool horizontal_window_moved(struct window *window)
 {
+#ifdef HWM_PLANE_GROUPS_H
+    if(window && window->id!=hwm_drag_window) hwm_snap_index_invalidate();
+#endif
     struct view *view = window_manager_find_managed_window(&g_window_manager,window);
     // A floating window is moved by its application; one tick re-seats its border.
     if (hwm_ready && !view && window->id==hwm_feedback_focus_id) hwm_wake();

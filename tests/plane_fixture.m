@@ -66,7 +66,10 @@ static void fixture_event_log(NSEvent *event,NSWindow *window)
 - (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
     NSArray *urls=[sender.draggingPasteboard readObjectsForClasses:@[NSURL.class] options:@{NSPasteboardURLReadingFileURLsOnlyKey:@YES}];
     NSURL *url=urls.firstObject;
-    if(![url.path isEqual:@"/tmp/tana2d_hci_drag_source.txt"]) return NO;
+    if(![url.path isEqual:@"/tmp/tana2d_hci_drag_source.txt"] &&
+       !([url.lastPathComponent isEqual:@"tana2d-fixture-download.txt"] &&
+         [url.path.stringByDeletingLastPathComponent.lastPathComponent hasPrefix:@"tana-download-test-"] &&
+         [[NSData dataWithContentsOfURL:url] isEqual:[@"Tana2D native file drag verification\n" dataUsingEncoding:NSUTF8StringEncoding]])) return NO;
     NSString *destination=@"/tmp/tana2d_hci_drag_received.txt";
     [[NSFileManager defaultManager]removeItemAtPath:destination error:NULL];
     BOOL copied=[[NSFileManager defaultManager]copyItemAtPath:url.path toPath:destination error:NULL];

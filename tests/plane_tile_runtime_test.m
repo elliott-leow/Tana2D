@@ -337,6 +337,52 @@ static void test_preview_columns_hold_still_while_the_camera_drifts(void)
     }
     hwm_drag_force_finalize(&view,false);
 }
+/* A covered window is pushed, not lifted: the group grows out of the target,
+ * whose right edge meets it, so it goes right until a gap clear, and shoves
+ * the tall neighbour beside it along by just as much, keeping their gap. */
+static void test_covered_windows_are_pushed_aside(void)
+{
+    struct window *w=tile_scene(1);
+    place(&windows[2],1000,100,300,250);
+    place(&windows[3],1312,0,300,900);
+    arrive(w,150,210,625,300); hold(w,.25); hwm_drag_release(&view,w);
+    assert(near_rect(w,606,0,594,900) && near_rect(&windows[1],0,0,594,900));
+    assert(near_rect(&windows[2],1212,100,300,250));
+    assert(near_rect(&windows[3],1524,0,300,900));
+    // Undone by a refusal like everything else.
+    actual[0].size=CGSizeMake(800,900); actual[1].size=CGSizeMake(594,900); clock_now+=1;
+    assert(hwm_tile_split_tick(&view,clock_now));
+    assert(near_rect(&windows[2],1000,100,300,250) && near_rect(&windows[3],1312,0,300,900));
+}
+/* Fit to screen beside a split group pushes the group as one block: both
+ * columns move together and it is still a group, filling a screen. */
+static void test_fit_to_screen_pushes_a_group_as_one(void)
+{
+    reset(); application.name="App";
+    place(&windows[0],-900,0,500,900);
+    place(&windows[1],0,0,594,900);
+    place(&windows[2],606,0,594,900);
+    place(&windows[3],10000,10000,300,250);
+    view.strip_offset=-900; test_camera_y=0;
+    hwm_plane_maximize(&view);
+    assert(near_rect(&windows[0],-900,0,1200,900) && view.strip_offset==-900);
+    assert(near_rect(&windows[1],312,0,594,900) && near_rect(&windows[2],918,0,594,900));
+    HWMPlaneSplit split;
+    assert(hwm_plane_split_of(&view,&windows[1],&split) && split.count==2 && split.block.x==312);
+    assert(near_rect(&windows[3],10000,10000,300,250));
+}
+/* Zoomed out, a pair beside an open stretch of plane forms over that stretch
+ * rather than over the neighbour on the other side. */
+static void test_a_zoomed_out_pair_forms_where_it_covers_least(void)
+{
+    struct window *w=tile_scene(.5);
+    place(&windows[2],88,200,300,250); // Docked on the target's left.
+    arrive(w,150,210,625,300); hold(w,.25);
+    assert(hwm_tile_offer.armed && hwm_tile_offer.plan.block.x==400 && hwm_tile_offer.plan.block.y==200);
+    hwm_drag_release(&view,w);
+    assert(near_rect(&windows[1],400,200,594,900) && near_rect(w,1006,200,594,900));
+    assert(near_rect(&windows[2],88,200,300,250)); // Never had to move.
+}
 static void test_drag_frame_samples_intent_once(void)
 {
     struct window *w=tile_scene(1);
@@ -434,6 +480,9 @@ int main(int argc,char **argv)
     test_fixed_size_windows_are_not_offered();
     test_the_other_side_is_painted_ahead();
     test_preview_columns_hold_still_while_the_camera_drifts();
-    puts("pointer-aimed tiling, split groups, framing and rollback tests passed");
+    test_covered_windows_are_pushed_aside();
+    test_fit_to_screen_pushes_a_group_as_one();
+    test_a_zoomed_out_pair_forms_where_it_covers_least();
+    puts("pointer-aimed tiling, split groups, framing, push-aside and rollback tests passed");
     return 0;
 }

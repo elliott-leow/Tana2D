@@ -339,7 +339,7 @@ int main(void)
 
     /* More windows than pills: each label goes to one window, none is shared. */
     HWMLabelTarget many[HWM_LABELS+4];
-    for(int i=0;i<HWM_LABELS+4;i++) many[i]=target(600+i,CGRectMake(20+(i%8)*210,60+(i/8)*200,200,160),"Window");
+    for(int i=0;i<HWM_LABELS+4;i++) many[i]=target(600+i,CGRectMake(20+(i%12)*140,60+(i/12)*115,130,100),"Window");
     for(int round=0;round<4;round++) present(many,HWM_LABELS+4,1);
     for(int i=0;i<HWM_LABELS;i++) for(int j=i+1;j<HWM_LABELS;j++) assert(!hwm_labels[i].wid || hwm_labels[i].wid!=hwm_labels[j].wid);
     int shown=0; for(int i=0;i<HWM_LABELS;i++) shown+=hwm_labels[i].visible;

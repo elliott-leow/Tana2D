@@ -6,7 +6,7 @@
  * HWM_PLANE_SPLIT_MIN_WIDTH wide), the ones showing most are taken. At 100%
  * the group is the screen being looked at; zoomed out it forms around the
  * middle of the view and the camera goes to it at 100%. Everything else is
- * as for a dragged tile: covered windows move to free places, an
+ * as for a dragged tile: covered windows are pushed aside, an
  * application that refuses its column puts everything back, and undo
  * restores the arrangement. */
 #define HWM_GATHER_SHARE .35
@@ -24,15 +24,21 @@ static void hwm_plane_tile_screen(struct view *view)
     while(most>1 && floor((bounds.size.width-gap*(double)(most-1))/(double)most)<HWM_PLANE_SPLIT_MIN_WIDTH) --most;
     struct window *chosen[HWM_PLANE_SPLIT_MAX]; double shown[HWM_PLANE_SPLIT_MAX]; size_t count=0; bool fixed=false;
     struct window *focused=window_manager_find_window(&g_window_manager,g_window_manager.focused_window_id);
+    size_t eligible=0;
     for(struct window_node *n=window_node_find_first_leaf(view->root);n;n=window_node_find_next_leaf(n)) for(int i=0;i<n->window_count;i++) {
         struct window *w=window_manager_find_window(&g_window_manager,n->window_list[i]);
         if(!hwm_plane_split_shown(w) || !(w->strip_width>0) || !(w->strip_height>0)) continue;
+        if(hwm_group_tile_selected() && !hwm_group_is_marked(w->id)) continue;
         double x=fmin(w->strip_world_x+w->strip_width,seen.x+seen.width)-fmax(w->strip_world_x,seen.x);
         double y=fmin(w->strip_world_y+w->strip_height,seen.y+seen.height)-fmax(w->strip_world_y,seen.y);
-        if(x<=0 || y<=0) continue;
-        double share=x*y/(w->strip_width*w->strip_height);
+        if(!hwm_group_tile_selected() && (x<=0 || y<=0)) continue;
+        double share=hwm_group_tile_selected() ? 1 : x*y/(w->strip_width*w->strip_height);
         if(share<HWM_GATHER_SHARE && w!=focused) continue;
-        if(!window_check_flag(w,WINDOW_RESIZABLE)) { fixed=true; continue; }
+        if(!window_check_flag(w,WINDOW_RESIZABLE)) {
+            if(hwm_group_tile_selected()) { hwm_hud(@"A selected window cannot be resized"); return; }
+            fixed=true; continue;
+        }
+        if(hwm_group_tile_selected() && ++eligible>most) { hwm_hud(@"Too many selected windows to tile on this screen"); return; }
         if(w==focused) share=2; // Always among those taken.
         // Keep the `most` that show most.
         size_t at=count;
@@ -66,12 +72,14 @@ static void hwm_plane_tile_screen(struct view *view)
         if(chosen[i]==focused) plan.moving=i; // Raised last, so it stays in front.
     }
     hwm_tile_split.active=true; hwm_tile_split.began=now; hwm_tile_split.plan=plan;
+    HWMPlaneRect from={0,0,0,0}; // The group spreads out from where its windows were.
     for(size_t i=0;i<count;i++) {
+        from=hwm_tile_union(from,hwm_tile_world_rect(chosen[i]));
         hwm_tile_remember(chosen[i]->id,hwm_tile_world_rect(chosen[i]));
         (void)hwm_ax_cancel_resize(chosen[i]->id);
         hwm_tile_assign(chosen[i],plan.slots[i]);
     }
-    hwm_tile_make_room(view,&plan);
+    hwm_tile_make_room(view,&plan,from);
     hwm_layout(view,true);
     hwm_tile_raise_group();
     hwm_plane_transition_to(view,block.x,block.y,1,true);

@@ -13,6 +13,8 @@ class StreamServerTest(unittest.TestCase):
         server = 'static inline bool read_message' + server.split('static TABLE_HASH_FUNC(hash_wid)', 1)[0]
         harness = r'''
 #include <assert.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
 #include <pthread/qos.h>
@@ -20,11 +22,15 @@ class StreamServerTest(unittest.TestCase):
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdint.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 #include <dispatch/dispatch.h>
+#define DAEMON_PATH_CHECK_MS 50
 #include "vendor/yabai/src/osax/common.h"
 #include "src/sa_transport.h"
 static int daemon_sockfd;
@@ -74,6 +80,7 @@ int main(void)
     snprintf(address.sun_path, sizeof(address.sun_path), "%s", path);
     daemon_sockfd = socket(AF_UNIX, SOCK_STREAM, 0);
     assert(daemon_sockfd >= 0 && !bind(daemon_sockfd, (struct sockaddr *) &address, sizeof(address)) && !listen(daemon_sockfd, SOMAXCONN));
+    snprintf(daemon_socket_path, sizeof(daemon_socket_path), "%s", path);
     pthread_t thread; assert(!pthread_create(&thread, NULL, handle_connection, NULL));
 
     /* A packet on a connection of its own: one reply, then closed, as before. */
@@ -121,6 +128,25 @@ int main(void)
     assert(hwm_sa_send_all(streams[1], header, sizeof(header), later()));
     assert(closed(streams[1]));
     assert(once(32) == 1);
+
+    /* The name removed from under a running helper: it listens under it
+     * again, and a connection kept open from before carries on. */
+    assert(!unlink(path));
+    for (int tries = 0; tries < 300 && access(path, F_OK) != 0; ++tries) usleep(10000);
+    assert(__atomic_load_n(&daemon_path_rebinds, __ATOMIC_RELAXED) == 1);
+    assert(once(40) == 1);
+    put(streams[2], SA_OPCODE_WINDOW_PLANE_TRANSFORM, 41); assert(reply(streams[2]) == 1);
+
+    /* Anything else found under the name is left alone. Renamed into place,
+     * so the name is never missing in between. */
+    char other[112]; snprintf(other, sizeof(other), "%s.other", path);
+    int file = open(other, O_CREAT | O_WRONLY, 0600); assert(file >= 0); close(file);
+    assert(!rename(other, path));
+    usleep(300000);
+    struct stat info; assert(!lstat(path, &info) && S_ISREG(info.st_mode));
+    assert(__atomic_load_n(&daemon_path_rebinds, __ATOMIC_RELAXED) == 1);
+    put(streams[2], SA_OPCODE_WINDOW_PLANE_TRANSFORM, 42); assert(reply(streams[2]) == 1);
+    unlink(path);
     return 0;
 }
 '''

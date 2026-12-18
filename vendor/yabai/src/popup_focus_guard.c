@@ -33,30 +33,31 @@ extern pid_t SLSWindowIteratorGetPID(CFTypeRef iterator);
 extern float SLSWindowIteratorGetAlpha(CFTypeRef iterator);
 extern CGRect SLSWindowIteratorGetBounds(CFTypeRef iterator);
 
-static bool popup_focus_scan(void)
+enum { POPUP_SCAN_MAX = 1024 };
+struct popup_snapshot {
+    pid_t pid;
+    uint64_t started;
+    bool valid;
+    int count;
+    struct { uint32_t id; int level; } surfaces[POPUP_SCAN_MAX];
+};
+
+static bool popup_focus_fresh(pid_t pid)
 {
-    pid_t front_pid = g_process_manager.front_pid;
-    // Custom popup controls may clear yabai's focused window id even while the
-    // owning application remains frontmost.
-    if (!front_pid) return false;
+    double age = (double)(read_os_timer() - popup_focus_check_time) / read_os_freq();
+    return popup_focus_cached_pid == pid && age < (popup_focus_cached ? .075 : .016);
+}
 
-    uint64_t now = read_os_timer();
-    double age = (double)(now - popup_focus_check_time) / read_os_freq();
-    // A brief positive cache avoids rescanning while the pointer crosses a
-    // visible transient. A negative result is kept for one display frame
-    // only: hover reports arrive every few milliseconds, and a popup opened
-    // since is seen by the next frame's attempt.
-    if (popup_focus_cached_pid == front_pid && age < (popup_focus_cached ? 0.075 : 0.016)) return popup_focus_cached;
-    bool preserve_cached = popup_focus_cached_pid == front_pid && popup_focus_cached;
-    popup_focus_check_time = now;
-    popup_focus_cached_pid = front_pid;
-
+// Never consult the window table on the worker. Only classify surfaces
+// when the result comes back to the event loop.
+static void popup_focus_read(struct popup_snapshot *snapshot)
+{
+    snapshot->started = read_os_timer();
     /* The on-screen windows, read in one WindowServer query. A description
      * dictionary per window (CGWindowListCopyWindowInfo) cost several ms on
      * every hover report that crossed into another window, and the public
      * list (CGWindowListCreate) looks up the server's port on every call.
      * This is the same list, in the same order, over our own connection. */
-    enum { POPUP_SCAN_MAX = 1024 };
     uint32_t ids[POPUP_SCAN_MAX];
     int count = 0;
     bool listed = SLSGetOnScreenWindowList(g_connection, 0, POPUP_SCAN_MAX, ids, &count) == kCGErrorSuccess;
@@ -69,38 +70,60 @@ static bool popup_focus_scan(void)
     free(numbers);
     if (windows && !count) {
         CFRelease(windows);
-        popup_focus_cached = false;
-        return false;
+        snapshot->valid = true;
+        return;
     }
     CFTypeRef query = windows ? SLSWindowQueryWindows(g_connection, windows, (int) count) : NULL;
     CFTypeRef iterator = query ? SLSWindowQueryResultCopyWindows(query) : NULL;
     if (!iterator) {
         if (query) CFRelease(query);
         if (windows) CFRelease(windows);
-        popup_focus_cached = preserve_cached;
-        return preserve_cached;
+        return;
     }
-    popup_focus_cached = false;
+    snapshot->valid = true;
 
-    while (SLSWindowIteratorAdvance(iterator)) {
-        if (SLSWindowIteratorGetPID(iterator) != front_pid) continue;
+    while (snapshot->count < POPUP_SCAN_MAX && SLSWindowIteratorAdvance(iterator)) {
+        if (SLSWindowIteratorGetPID(iterator) != snapshot->pid) continue;
         CGRect bounds = SLSWindowIteratorGetBounds(iterator);
         if (CGRectIsEmpty(bounds) || CGRectIsInfinite(bounds)) continue;
         // Ordered-in surfaces can still be fully transparent. A hidden popup
         // must not leave focus pinned after it disappears.
         if (SLSWindowIteratorGetAlpha(iterator) <= 0) continue;
 
-        struct window *window = window_manager_find_window(&g_window_manager, SLSWindowIteratorGetWindowID(iterator));
-        if (popup_focus_is_transient(front_pid, front_pid, SLSWindowIteratorGetLevel(iterator), window)) {
+        snapshot->surfaces[snapshot->count].id = SLSWindowIteratorGetWindowID(iterator);
+        snapshot->surfaces[snapshot->count++].level = SLSWindowIteratorGetLevel(iterator);
+    }
+    CFRelease(iterator);
+    CFRelease(query);
+    CFRelease(windows);
+}
+
+static void popup_focus_publish(const struct popup_snapshot *snapshot)
+{
+    pid_t pid = snapshot->pid;
+    if (pid != g_process_manager.front_pid || snapshot->started < popup_focus_check_time) return;
+    popup_focus_cached = !snapshot->valid && popup_focus_cached_pid == pid && popup_focus_cached;
+    popup_focus_cached_pid = pid;
+    popup_focus_check_time = read_os_timer();
+    for (int i = 0; i < snapshot->count; ++i) {
+        struct window *window = window_manager_find_window(&g_window_manager, snapshot->surfaces[i].id);
+        if (popup_focus_is_transient(pid, pid, snapshot->surfaces[i].level, window)) {
             popup_focus_cached = true;
             break;
         }
     }
-
-    CFRelease(iterator);
-    CFRelease(query);
-    CFRelease(windows);
     if (popup_focus_cached) debug("popup-focus-guard: preserving front-app transient\n");
+}
+
+static bool popup_focus_scan(void)
+{
+    pid_t pid = g_process_manager.front_pid;
+    if (!pid) return false;
+    if (!popup_focus_fresh(pid)) {
+        struct popup_snapshot snapshot = { .pid = pid };
+        popup_focus_read(&snapshot);
+        popup_focus_publish(&snapshot);
+    }
     return popup_focus_cached;
 }
 

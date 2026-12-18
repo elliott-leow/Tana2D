@@ -172,25 +172,6 @@ static inline double hwm_plane_overlap_area(HWMPlaneRect a,HWMPlaneRect b)
     return fmax(0,fmin(a.x+a.width,b.x+b.width)-fmax(a.x,b.x))*
            fmax(0,fmin(a.y+a.height,b.y+b.height)-fmax(a.y,b.y));
 }
-static inline bool hwm_plane_snap_candidate_clear(HWMPlaneRect moving,HWMPlanePoint point,
-                                                  const HWMPlaneRect *neighbors,size_t count,size_t anchor)
-{
-    HWMPlaneRect candidate={point.x,point.y,moving.width,moving.height};
-    for(size_t i=0;i<count;i++) {
-        if(!hwm_plane_rect_valid(neighbors[i])) continue;
-        /* Windows already stacked with the chosen neighbor are not separate
-         * docking obstacles. Otherwise approaching that neighbor from outside
-         * would require overshooting its edge before the magnet could engage. */
-        if(i!=anchor && hwm_plane_rects_overlap(neighbors[i],neighbors[anchor])) continue;
-        /* An existing overlap must not disable docking that reduces it.
-         * Reject new or deeper overlap; do not move unrelated windows. */
-        double before=hwm_plane_overlap_area(moving,neighbors[i]);
-        double after=hwm_plane_overlap_area(candidate,neighbors[i]);
-        if(after>before+1e-8) return false;
-    }
-    return true;
-}
-
 typedef struct {
     HWMPlanePoint point;
     size_t neighbor;

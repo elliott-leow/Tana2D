@@ -7,6 +7,28 @@ animations, live overview content, geometry, gestures, stacking, and recovery.
 No frame-rate limit, shorter animation, static screenshot, or removal of visual
 effects was used as a speedup.
 
+## Tana2D 0.7.0 with many windows
+
+The renderer reads visible native frames in a single background request. It
+waits up to 1 ms before deferring to completion and rejects stale results.
+Window ordering checks run off the event loop. A newer desktop listing takes
+precedence over a late result. Input gets priority over layout saves and
+reconciliation, with a 250 ms bound on deferral. A pan prepares windows up
+to three frames ahead in the direction of travel, capped at 240 points.
+During motion, the manager limits detailed label work and restores it at rest.
+A spatial index narrows snapping candidates. Fast passes avoid magnetic docking.
+
+On the development Mac on 2026-12-17, `make bench` completed 10,000 sparse
+snap proposals over 256 peers in 147.93 ms. The tile benchmark completed
+50,000 preview iterations in 15.015 ms and 50,000 held-snap iterations in
+15.336 ms. These are isolated routines. Overall frame delivery also depends
+on macOS, the helper, display configuration and application response times.
+
+For live measurements, run `tana2d -m strip pacing` after using the desktop.
+Check late ticks, dropped frames, the slowest section and the event counts.
+A development run with 28 windows still saw an occasional 109 ms frame
+during navigation. An idle session gives little information about dragging.
+
 ## Measured CPU work
 
 Run `make bench` on macOS with the Xcode command-line tools. The benchmark uses
@@ -728,6 +750,41 @@ come back in about 4,200 frames of benchmark since: no frame dropped, the
 worst frame 7 to 9 ms (underlap, render or state save), and helper waits at
 most 1 ms. If it returns, `tick_section` and `command_wait_max_ms` will say
 whether it was the helper.
+
+## Tiling and snapping pass (2026-12-05)
+
+Found by reading the code against the user's report that tiling and
+snapping "can become laggy" and that tiling "can kick out some windows far
+away". None of it has been measured live yet.
+
+- **Docking seams paint a strip, not a window.** The seam surface was the
+  docked window plus a margin. A window sliding along a neighbour it only
+  partly shares an edge with changes the seam's length every frame, and each
+  change was a full Retina repaint of that surface plus WindowServer taking
+  it (window-sized paints cost about 25 ms, and as long again for
+  WindowServer: see plane_border.m). Now the surface covers only the seams,
+  so a single seam is a strip about 12 points wide. A seam that only moves
+  still paints nothing.
+- **The tile preview is rounded from the block, not the camera.** Zoomed
+  out, a camera between points (an edge pan) made columns and gaps take
+  turns gaining a point, and each such frame repainted the screen-sized
+  preview and restarted its spring. Only the block's corner follows the
+  camera now.
+- **The other side is painted ahead.** Once an offer is on screen, the
+  arrangement the pointer is nearest to choosing next (for a pair, the other
+  side) is painted into the spare surface. Choosing it is an alpha swap,
+  where the first switch to each side used to wait for a full-screen paint.
+- **Covered windows move only as far as they must**
+  (`hwm_plane_nearest_free`). Making room tried only places beside other
+  windows, so with those taken a window could be sent past whole rows of
+  neighbours. It now goes to the free place nearest where it was, a gap clear
+  of everything; a vertical move counts a quarter more than a sideways one, so
+  rows tend to stay rows.
+- **Zoomed out, a new pair forms where it covers least**
+  (`hwm_plane_split_row_x`). The block still holds the whole target, level
+  with its top, but slides along the row toward open plane instead of always
+  centring on the target and covering neighbours on both sides. At 100% the
+  block is the screen in view, as before.
 
 ## Drag and tile CPU measurements, 2026-12-11
 

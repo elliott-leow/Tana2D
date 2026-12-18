@@ -362,6 +362,23 @@ static void test_popup_classification_and_cache(void)
     assert(queued_focus_window == 63);
 }
 
+static void test_late_popup_scan(void)
+{
+    popup_reset();
+    popup_add(404, 2, 2, false, false);
+    struct popup_snapshot old = { .pid = 404 };
+    popup_focus_read(&old);
+    assert(!popup_focus_cached_pid); // The reader did not touch the model.
+    g_process_manager.front_pid = 405;
+    popup_focus_publish(&old);
+    assert(!popup_focus_cached_pid);
+    g_process_manager.front_pid = 404;
+    popup_test_time += 20;
+    CFArrayRemoveAllValues(popup_window_info);
+    assert(!popup_focus_suppressed());
+    popup_focus_publish(&old);
+    assert(!popup_focus_cached && popup_focus_fresh(404));
+}
 int main(void)
 {
     struct window custom_main={.id=99,.custom_role=true,.managed=true};
@@ -375,6 +392,7 @@ int main(void)
         test_menu_identity_and_automatic_cancellation();
         test_nested_unmatched_and_stale_menus();
         test_popup_classification_and_cache();
+        test_late_popup_scan();
         menu_reset();
         if (popup_window_info) CFRelease(popup_window_info);
     }

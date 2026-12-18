@@ -11,7 +11,6 @@ struct window {
     uint32_t id;
     struct application *application;
     bool strip_offscreen,strip_close_pending;
-    int strip_pop;
 };
 struct view { int unused; };
 
@@ -77,7 +76,6 @@ static void hwm_batch_failed(void) {}
 static void reset_scene(bool hidden)
 {
     windows[0].strip_offscreen=hidden;
-    windows[0].strip_pop=0;
     windows[0].strip_close_pending=false;
     alpha[1]=hidden ? 0 : 1;
     alpha[2]=hidden ? 0 : .75f;

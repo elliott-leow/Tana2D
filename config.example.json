@@ -83,8 +83,10 @@
     "move-up": "mod+shift+up",
     "move-down": "mod+shift+down",
     "select-window-alt": "mod+s",
-    "maximize": "mod+m",
+    "maximize": "cmd+shift+return",
     "tile-screen": "mod+e",
+    "tidy": "mod+a",
+    "find-window": "mod+w",
     "fullscreen": "f11",
     "select-window": "mod+return",
     "fit-focused": "mod+f",
@@ -98,6 +100,15 @@
     "close": "mod+q",
     "terminal": "mod+t",
     "browser": "cmd+shift+w",
+    "view-back": "mod+b",
+    "view-forward": "mod+n",
+    "save-view": "mod+d",
+    "recall-view": "mod+j",
+    "return-window": "mod+u",
+    "mark-window": "mod+m",
+    "group-windows": "mod+g",
+    "clear-marks": "mod+shift+m",
+    "tile-marked": "mod+shift+e",
     "commands": "mod+p",
     "pause": "mod+shift+p",
     "reload-config": "mod+shift+r"
@@ -130,7 +141,7 @@
     }
   ],
   "jump": {
-    "mod+g": "com.mitchellh.ghostty",
+    "mod+shift+g": "com.mitchellh.ghostty",
     "mod+shift+b": {
       "app": "org.mozilla.firefox",
       "launch": "open -a Safari"

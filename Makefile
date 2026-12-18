@@ -31,6 +31,22 @@ build/desktop_motion_probe: tests/desktop_motion_probe.m
 	$(CC) -fobjc-arc tests/desktop_motion_probe.m -framework Cocoa -F/System/Library/PrivateFrameworks -framework SkyLight -o $@
 test:
 	mkdir -p build
+	$(CC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined tests/plane_budget_order_test.c -o build/plane_budget_order_test
+	./build/plane_budget_order_test
+	$(CC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined tests/firefox_recovery_test.c -o build/firefox_recovery_test
+	./build/firefox_recovery_test
+	$(CC) -std=c11 -Wall -Wextra -Werror -fno-objc-arc -fsanitize=address,undefined tests/plane_late_restore_test.m -framework Foundation -o build/plane_late_restore_test
+	./build/plane_late_restore_test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Wno-unused-function -fsanitize=address,undefined tests/plane_history_test.c -o build/plane_history_test
+	./build/plane_history_test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Wno-unused-function -fsanitize=address,undefined tests/plane_spatial_test.c -o build/plane_spatial_test
+	./build/plane_spatial_test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Wno-unused-function -fsanitize=address,undefined tests/plane_snap_speed_test.c -o build/plane_snap_speed_test
+	./build/plane_snap_speed_test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Wno-unused-function -fsanitize=address,undefined tests/plane_group_geometry_test.c -o build/plane_group_geometry_test
+	./build/plane_group_geometry_test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Wno-unused-function -fsanitize=address,undefined tests/plane_groups_test.m -framework Cocoa -o build/plane_groups_test
+	./build/plane_groups_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined tests/window_admission_test.c -o build/window_admission_test
 	./build/window_admission_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -fno-objc-arc -fsanitize=address,undefined tests/plane_fullscreen_test.m -framework Cocoa -o build/plane_fullscreen_test
@@ -39,6 +55,8 @@ test:
 	./build/plane_satellite_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -fno-objc-arc -fsanitize=address,undefined tests/native_zoom_test.m -framework Cocoa -o build/native_zoom_test
 	./build/native_zoom_test
+	$(CC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined tests/plane_snapshot_test.m -framework Cocoa -o build/plane_snapshot_test
+	./build/plane_snapshot_test
 	$(MAKE) test-input-shape
 	$(CC) -std=c99 -Wall -Wextra -Werror -fsanitize=address,undefined -g tests/strip_geometry_test.c -o build/strip_geometry_test
 	./build/strip_geometry_test
@@ -80,6 +98,10 @@ test:
 	./build/plane_tile_runtime_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined tests/plane_tile_intent_test.c -o build/plane_tile_intent_test
 	./build/plane_tile_intent_test
+	$(CC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined tests/plane_tidy_test.c -o build/plane_tidy_test
+	./build/plane_tidy_test
+	$(CC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined tests/plane_push_test.c -o build/plane_push_test
+	./build/plane_push_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -Wno-unused-function -fsanitize=address,undefined -fblocks -g tests/strip_visibility_discovery_test.m -framework Cocoa -o build/strip_visibility_discovery_test
 	./build/strip_visibility_discovery_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -Wno-unused-function -O2 tests/strip_feedback_snapshot_test.m -framework Cocoa -o build/strip_feedback_snapshot_test

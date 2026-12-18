@@ -295,24 +295,46 @@ static OBSERVER_CALLBACK(application_notification_handler)
 }
 #pragma clang diagnostic pop
 
-bool application_observe(struct application *application)
+static bool application_prepare_observer(struct application *application)
 {
     if (AXObserverCreate(application->pid, application_notification_handler, &application->observer_ref) == kAXErrorSuccess) {
         for (int i = 0; i < array_count(ax_application_notification); ++i) {
             AXError result = AXObserverAddNotification(application->observer_ref, application->ref, ax_application_notification[i], application);
+            // A running Firefox can lose its AX endpoint while its ordinary
+            // windows remain visible. Keep its real process identity alive.
+            if (result == kAXErrorAPIDisabled && !strcasecmp(application->name,"Firefox")) {
+                application->firefox_ax_unavailable=true;
+                break;
+            }
             if (result == kAXErrorSuccess || result == kAXErrorNotificationAlreadyRegistered) {
                 application->notification |= 1 << i;
             } else {
-                if (result == kAXErrorCannotComplete) application->ax_retry = true;
+                if (result == kAXErrorCannotComplete) {
+                    application->ax_retry = true;
+                    // A missing required notification forces a retry anyway.
+                    if (AX_APPLICATION_ALL & (1 << i)) break;
+                }
                 debug("%s: error '%s' for application '%s' and notification '%s'\n", __FUNCTION__, ax_error_str[-result], application->name, ax_application_notification_str[i]);
             }
         }
 
         application->is_observing = true;
-        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(application->observer_ref), kCFRunLoopDefaultMode);
     }
 
-    return (application->notification & AX_APPLICATION_ALL) == AX_APPLICATION_ALL;
+    return application->firefox_ax_unavailable ||
+           (application->notification & AX_APPLICATION_ALL) == AX_APPLICATION_ALL;
+}
+
+static void application_attach_observer(struct application *application)
+{
+    CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(application->observer_ref), kCFRunLoopDefaultMode);
+}
+
+bool application_observe(struct application *application)
+{
+    if (!application_prepare_observer(application)) return false;
+    application_attach_observer(application);
+    return true;
 }
 
 void application_unobserve(struct application *application)
@@ -404,7 +426,7 @@ struct application *application_create(struct process *process)
     application->ref = AXUIElementCreateApplication(process->pid);
     application->psn = process->psn;
     application->pid = process->pid;
-    application->name = process->name;
+    application->name = strdup(process->name); // Registration may outlive the launching process.
     application->is_hidden = application_is_hidden(application);
     SLSGetConnectionIDForPSN(g_connection, &application->psn, &application->connection);
 
@@ -414,5 +436,6 @@ struct application *application_create(struct process *process)
 void application_destroy(struct application *application)
 {
     CFRelease(application->ref);
+    free(application->name);
     free(application);
 }

@@ -82,7 +82,20 @@ static bool hwm_tile_target(struct view *view,struct window *moving,HWMPlanePoin
         double now=hwm_now();
         HWMPlaneRect viewport={hwm_offset(view,now),hwm_plane_camera_y(now),
                                bounds.size.width/hwm_plane_scale,bounds.size.height/hwm_plane_scale};
-        if(!hwm_plane_split_block(out->rects[0],viewport,hwm_plane_scale,&out->block)) return false;
+        // At full scale the block is the viewport, independent of its neighbours.
+        if(hwm_plane_scale==1) return hwm_plane_split_block(out->rects[0],viewport,1,&out->block);
+        // Every window but the pair: what the block would make move aside.
+        static HWMPlaneRect *around; static size_t room;
+        if(count>room) {
+            HWMPlaneRect *grown=realloc(around,count*sizeof(*grown));
+            if(grown) { around=grown; room=count; }
+        }
+        size_t others=0;
+        for(size_t i=0;i<count && others<room;i++)
+            if(hwm_plane_split_windows[i]!=moving && hwm_plane_split_windows[i]!=out->others[0])
+                around[others++]=hwm_plane_split_rects[i];
+        if(!hwm_plane_split_block_among(out->rects[0],viewport,hwm_plane_scale,around,others,
+                                        fmax(0,view->window_gap),&out->block)) return false;
     }
     return found;
 }
