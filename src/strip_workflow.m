@@ -45,6 +45,57 @@ typedef struct {
 } HWMUndoSnapshot;
 
 static HWMUndoSnapshot hwm_workflow_undo;
+#define HWM_HISTORY_LIMIT 32
+typedef struct HWMHistory {
+    uint64_t sid;
+    HWMUndoSnapshot undo[HWM_HISTORY_LIMIT], redo[HWM_HISTORY_LIMIT];
+    size_t undo_count, redo_count;
+    uint64_t used;
+    HWMUndoSnapshot redo_base;
+} HWMHistory;
+static HWMHistory hwm_histories[8]; // At most one active plane per display.
+static void hwm_snapshot_free(HWMUndoSnapshot *s) { free(s->windows); free(s->tabs); *s = (HWMUndoSnapshot){0}; }
+static void hwm_history_clear(HWMUndoSnapshot *stack, size_t *count);
+static void hwm_history_reset(HWMHistory *h)
+{
+    hwm_history_clear(h->undo,&h->undo_count);
+    hwm_history_clear(h->redo,&h->redo_count);
+    hwm_snapshot_free(&h->redo_base);
+    *h=(HWMHistory){0};
+}
+static HWMHistory *hwm_history(uint64_t sid)
+{
+    static uint64_t use;
+    HWMHistory *slot=hwm_histories;
+    for (size_t i=0; i<sizeof(hwm_histories)/sizeof(*hwm_histories); ++i) {
+        HWMHistory *h=hwm_histories+i;
+        if (h->sid==sid) { slot=h; break; }
+        if (h->used<slot->used) slot=h;
+    }
+    if (slot->sid!=sid) { hwm_history_reset(slot); slot->sid=sid; }
+    slot->used=++use;
+    return slot;
+}
+static bool hwm_snapshot_same_layout(const HWMUndoSnapshot *a, const HWMUndoSnapshot *b)
+{
+    if (a->sid != b->sid || a->count != b->count || a->tab_count != b->tab_count) return false;
+    for (size_t i=0; i<a->count; i++) {
+        const HWMUndoWindow *x=&a->windows[i], *y=&b->windows[i];
+        if (x->identity.id != y->identity.id || x->identity.pid != y->identity.pid || x->column != y->column ||
+            x->width != y->width || x->saved_width != y->saved_width || x->weight != y->weight ||
+            x->world_x != y->world_x || x->world_y != y->world_y || x->height != y->height ||
+            x->full_width != y->full_width || x->floating != y->floating || x->shelf != y->shelf || x->order != y->order ||
+            (x->floating && !CGRectEqualToRect(x->floating_frame,y->floating_frame))) return false;
+    }
+    for (size_t i=0; i<a->tab_count; i++) if (a->tabs[i].column != b->tabs[i].column || a->tabs[i].active.id != b->tabs[i].active.id || a->tabs[i].active.pid != b->tabs[i].active.pid) return false;
+    return true;
+}
+static void hwm_history_push(HWMUndoSnapshot *stack, size_t *count, HWMUndoSnapshot s) {
+    if (*count == HWM_HISTORY_LIMIT) { hwm_snapshot_free(&stack[0]); memmove(stack, stack+1, (HWM_HISTORY_LIMIT-1)*sizeof(*stack)); --*count; }
+    stack[(*count)++] = s;
+}
+static void hwm_history_clear(HWMUndoSnapshot *stack, size_t *count) { while (*count) hwm_snapshot_free(&stack[--*count]); }
+
 static HWMUtility *hwm_workflow_utilities;
 static size_t hwm_workflow_utility_count, hwm_workflow_utility_cursor;
 static HWMTabColumn *hwm_workflow_tabs;
@@ -249,11 +300,12 @@ static bool hwm_workflow_mark_utility(struct view *view, struct window *window)
     return true;
 }
 
-static void hwm_undo_capture(void)
+static HWMUndoSnapshot hwm_snapshot_capture(void)
 {
-    if (hwm_workflow_restoring) return;
+    HWMUndoSnapshot empty = {0};
+    if (hwm_workflow_restoring) return empty;
     struct view *view = hwm_view();
-    if (!view || view->layout != VIEW_STRIP) return;
+    if (!view || view->layout != VIEW_STRIP) return empty;
     HWMUndoWindow *captured = NULL;
     size_t count = 0U, order = 0U;
 
@@ -264,7 +316,7 @@ static void hwm_undo_capture(void)
             struct window *window = window_manager_find_window(&g_window_manager, node->window_list[i]);
             if (!window || !hwm_workflow_in_view(view, window)) continue;
             HWMUndoWindow *grown = realloc(captured, (count + 1U) * sizeof(*grown));
-            if (!grown) { free(captured); return; }
+            if (!grown) { free(captured); return empty; }
             captured = grown;
             CGRect frame = window->frame; // Tiled undo restores world geometry only.
             captured[count++] = ((HWMUndoWindow){
@@ -279,7 +331,7 @@ static void hwm_undo_capture(void)
         if (!window_check_flag(window, WINDOW_FLOAT) || window_space(window->id) != view->sid ||
             hwm_workflow_snapshot_contains(captured, count, hwm_workflow_identity(window))) continue;
         HWMUndoWindow *grown = realloc(captured, (count + 1U) * sizeof(*grown));
-        if (!grown) { free(captured); return; }
+        if (!grown) { free(captured); return empty; }
         captured = grown;
         CGRect frame = window->frame; (void)SLSGetWindowBounds(g_connection, window->id, &frame);
         captured[count++] = ((HWMUndoWindow){
@@ -289,20 +341,21 @@ static void hwm_undo_capture(void)
             .floating_frame = frame, .full_width = window->strip_full_width, .floating = true, .shelf = window->strip_shelf, .order = SIZE_MAX
         });
     })
-    HWMTabColumn *tabs = NULL;
+    HWMTabColumn *tabs = NULL; size_t tab_count=0;
     if (hwm_workflow_tab_count) {
         tabs = calloc(hwm_workflow_tab_count, sizeof(*tabs));
-        if (!tabs) { free(captured); return; }
-        memcpy(tabs, hwm_workflow_tabs, hwm_workflow_tab_count * sizeof(*tabs));
+        if (!tabs) { free(captured); return empty; }
+        for(size_t i=0;i<hwm_workflow_tab_count;i++) {
+            HWMTabColumn tab=hwm_workflow_tabs[i];
+            if(hwm_workflow_snapshot_contains(captured,count,tab.active)) tabs[tab_count++]=tab;
+        }
     }
-    free(hwm_workflow_undo.windows);
-    free(hwm_workflow_undo.tabs);
-    hwm_workflow_undo = (HWMUndoSnapshot){.windows = captured, .count = count, .sid = view->sid,
+    return (HWMUndoSnapshot){.windows = captured, .count = count, .sid = view->sid,
                                           .offset = view->strip_target_offset, .camera_y = hwm_plane_y_target, .scale = hwm_plane_scale, .tabs = tabs,
-                                          .tab_count = hwm_workflow_tab_count, .valid = count != 0U};
+                                          .tab_count = tab_count, .valid = count != 0U};
 }
 
-static bool hwm_undo_restore(void)
+static bool hwm_snapshot_restore(void)
 {
     struct view *view = hwm_view();
     if (!view || view->layout != VIEW_STRIP || !hwm_workflow_undo.valid || hwm_workflow_undo.sid != view->sid) return false;
@@ -311,7 +364,7 @@ static bool hwm_undo_restore(void)
     for (size_t i = 0U; i < hwm_workflow_undo.count; ++i) {
         HWMUndoWindow *saved = &hwm_workflow_undo.windows[i];
         struct window *window = hwm_workflow_live(saved->identity);
-        if (!window) continue;
+        if (!window || window_space(window->id) != view->sid) continue;
         bool floating = window_check_flag(window, WINDOW_FLOAT);
         if (floating != saved->floating)
             window_manager_make_window_floating(&g_space_manager, &g_window_manager, window, saved->floating, true);
@@ -356,7 +409,11 @@ static bool hwm_undo_restore(void)
         }
     }
     free(slots);
-    free(hwm_workflow_tabs); hwm_workflow_tabs = NULL; hwm_workflow_tab_count = 0U;
+    for(size_t i=hwm_workflow_tab_count;i>0;--i) {
+        HWMTabColumn tab=hwm_workflow_tabs[i-1];
+        if(hwm_workflow_snapshot_contains(hwm_workflow_undo.windows,hwm_workflow_undo.count,tab.active))
+            hwm_workflow_clear_tab(tab.column);
+    }
     for (size_t i = 0U; i < hwm_workflow_undo.tab_count; ++i) {
         HWMTabColumn tab = hwm_workflow_undo.tabs[i];
         struct window *active = hwm_workflow_live(tab.active);
@@ -375,6 +432,80 @@ static bool hwm_undo_restore(void)
     if(restored) hwm_workflow_undo.maximized=0;
     return restored;
 }
+
+static bool hwm_snapshot_equal(const HWMUndoSnapshot *a,const HWMUndoSnapshot *b)
+{
+    return a->offset==b->offset && a->camera_y==b->camera_y && a->scale==b->scale &&
+           hwm_snapshot_same_layout(a,b);
+}
+static void hwm_history_check_branch(HWMHistory *h,const HWMUndoSnapshot *now)
+{
+    // Scrolling or zooming after undo does not change the arrangement.
+    if(h->redo_count && !hwm_snapshot_same_layout(now,&h->redo_base)) {
+        hwm_history_clear(h->redo,&h->redo_count);
+        hwm_snapshot_free(&h->redo_base);
+    }
+}
+static void hwm_undo_capture(void)
+{
+    HWMUndoSnapshot s=hwm_snapshot_capture();
+    if(!s.valid) { hwm_snapshot_free(&s); return; }
+    HWMHistory *h=hwm_history(s.sid);
+    hwm_history_check_branch(h,&s);
+    if(h->undo_count && hwm_snapshot_equal(&h->undo[h->undo_count-1],&s)) { hwm_snapshot_free(&s); return; }
+    hwm_history_push(h->undo,&h->undo_count,s);
+}
+static bool hwm_history_restore(bool redo)
+{
+    struct view *view=hwm_view();
+    if(!view || view->layout!=VIEW_STRIP) return false;
+    HWMHistory *h=hwm_history(view->sid);
+    HWMUndoSnapshot *from=redo ? h->redo : h->undo, *to=redo ? h->undo : h->redo;
+    size_t *n=redo ? &h->redo_count : &h->undo_count, *m=redo ? &h->undo_count : &h->redo_count;
+    if(!*n) return false;
+    HWMUndoSnapshot current=hwm_snapshot_capture();
+    if(!current.valid) { hwm_snapshot_free(&current); return false; }
+    hwm_history_check_branch(h,&current);
+    while(*n && hwm_snapshot_equal(&current,&from[*n-1])) hwm_snapshot_free(&from[--*n]);
+    if(!*n) { hwm_snapshot_free(&current); return false; }
+    hwm_workflow_undo=from[--*n];
+    bool ok=hwm_snapshot_restore();
+    if(ok) {
+        hwm_history_push(to,m,current);
+        hwm_snapshot_free(&h->redo_base);
+        if(h->redo_count) {
+            h->redo_base=hwm_workflow_undo;
+            hwm_workflow_undo=(HWMUndoSnapshot){0};
+        }
+    } else hwm_snapshot_free(&current);
+    hwm_snapshot_free(&hwm_workflow_undo);
+    return ok;
+}
+/* Escape restores only the current press. It never walks back through
+ * identical snapshots or adds a cancelled movement to the redo stack. */
+static void hwm_undo_cancel_drag(void)
+{
+    struct view *view=hwm_view();
+    HWMHistory *h=view ? hwm_history(view->sid) : NULL;
+    if(!h || !h->undo_count) return;
+    hwm_workflow_undo=h->undo[--h->undo_count];
+    hwm_snapshot_restore();
+    hwm_snapshot_free(&hwm_workflow_undo);
+}
+static uint32_t hwm_undo_maximized(void) {
+    struct view *view = hwm_view();
+    if (!view) return 0;
+    HWMHistory *h = hwm_history(view->sid);
+    return h && h->undo_count ? h->undo[h->undo_count-1].maximized : 0;
+}
+static void hwm_undo_mark_maximized(uint32_t wid) {
+    struct view *view = hwm_view();
+    if (!view) return;
+    HWMHistory *h = hwm_history(view->sid);
+    if (h && h->undo_count) h->undo[h->undo_count-1].maximized = wid;
+}
+static bool hwm_undo_restore(void) { return hwm_history_restore(false); }
+static bool hwm_redo_restore(void) { return hwm_history_restore(true); }
 
 static bool hwm_workflow_cycle_width(struct view *view, struct window *window)
 {
@@ -484,6 +615,7 @@ static bool hwm_workflow_action(const char *name)
 {
     if (!name) return false;
     if (!strcmp(name, "undo")) return hwm_undo_restore();
+    if (!strcmp(name, "redo")) return hwm_redo_restore();
     struct view *view = hwm_view();
     struct window *window = hwm_action_window();
     if (!view || view->layout != VIEW_STRIP || !window) return false;

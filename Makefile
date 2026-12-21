@@ -133,6 +133,8 @@ test:
 	./build/strip_workflow_model_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -fno-objc-arc -fsanitize=address,undefined tests/strip_workflow_runtime_test.m -framework Cocoa -o build/strip_workflow_runtime_test
 	./build/strip_workflow_runtime_test
+	$(CC) -std=c11 -Wall -Wextra -Werror -fno-objc-arc -fsanitize=address,undefined tests/strip_history_test.m -framework Cocoa -o build/strip_history_test
+	./build/strip_history_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -fno-objc-arc -fblocks tests/accessibility_test.m -framework Cocoa -framework QuartzCore -o build/accessibility_test
 	./build/accessibility_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -fno-objc-arc -fblocks tests/setup_test.m -framework Cocoa -framework ServiceManagement -framework WebKit -o build/setup_test

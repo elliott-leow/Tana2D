@@ -65,7 +65,7 @@ static bool hwm_underlap_menu_bar_dark(void)
     /* Tana2D's status item is drawn the way the menu bar draws its items,
      * but only while it is on screen: macOS can keep it out of the menu bar,
      * and then it stays light. The system setting stands in for it then. */
-    NSStatusBarButton *button=hwm_menu.item.button;
+    NSStatusBarButton *button=tana_application_delegate.mouseItem.button;
     bool shown=button.window && (button.window.occlusionState&NSWindowOcclusionStateVisible);
     NSAppearance *appearance=shown ? button.effectiveAppearance : NSApp.effectiveAppearance;
     NSAppearanceName best=[appearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua,NSAppearanceNameDarkAqua,NSAppearanceNameVibrantLight,NSAppearanceNameVibrantDark]];
@@ -194,11 +194,11 @@ static void hwm_underlap_panel_create(void)
         hwm_underlap_effect.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;
         hwm_underlap_panel.contentView=hwm_underlap_effect;
     }
-    // Right after launch the status item has not taken the menu bar's
-    // appearance yet; follow it as it does, and whenever it changes.
+    // Follow the optional mouse button across Mouse Mode toggles. Without
+    // the button, the system appearance supplies the menu bar contrast.
     HwmUnderlapAppearanceObserver *observer=[[HwmUnderlapAppearanceObserver alloc] init];
     [NSApp addObserver:observer forKeyPath:@"effectiveAppearance" options:0 context:NULL];
-    [hwm_menu.item.button addObserver:observer forKeyPath:@"effectiveAppearance" options:0 context:NULL];
+    [tana_application_delegate addObserver:observer forKeyPath:@"mouseItem.button.effectiveAppearance" options:0 context:NULL];
     [NSWorkspace.sharedWorkspace.notificationCenter addObserver:observer selector:@selector(accessibilityChanged:)
                                                            name:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification object:nil];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(2*NSEC_PER_SEC)),dispatch_get_main_queue(),^{ hwm_underlap_panel_restyle(); });

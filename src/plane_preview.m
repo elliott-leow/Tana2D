@@ -30,11 +30,12 @@ typedef struct { double x1,y1,x2,y2; } HWMPreviewSegment;
 /* What a surface shows. Snap mode draws only docking seams; the held window
  * already sits at its landing, so tinting it would only muddy the
  * application's content. */
+#define HWM_PREVIEW_SLOTS 100
 typedef struct {
     bool snap,tile,split;
-    CGRect slots[HWM_PLANE_SPLIT_MAX];  // Split columns, relative to the surface's top-left.
+    CGRect slots[HWM_PREVIEW_SLOTS];  // Split columns, relative to the surface's top-left.
     size_t slot_count,moving_slot;
-    char labels[HWM_PLANE_SPLIT_MAX][HWM_PREVIEW_LABEL];
+    char labels[HWM_PREVIEW_SLOTS][HWM_PREVIEW_LABEL];
     HWMPreviewSegment segments[HWM_PLANE_SNAP_SEAMS]; // Relative to the surface's top-left.
     size_t segment_count;
     double line,color[4];
@@ -62,9 +63,9 @@ static bool hwm_preview_snap_mode,hwm_preview_tile_mode,hwm_preview_split_mode;
 static HWMPreviewContent hwm_preview_ahead;
 static CGSize hwm_preview_ahead_canvas;
 static bool hwm_preview_ahead_set;
-static CGRect hwm_preview_split_slots[HWM_PLANE_SPLIT_MAX];
+static CGRect hwm_preview_split_slots[HWM_PREVIEW_SLOTS];
 static size_t hwm_preview_split_count,hwm_preview_split_moving;
-static char hwm_preview_split_labels[HWM_PLANE_SPLIT_MAX][HWM_PREVIEW_LABEL];
+static char hwm_preview_split_labels[HWM_PREVIEW_SLOTS][HWM_PREVIEW_LABEL];
 static HWMPreviewSegment hwm_preview_segments[HWM_PLANE_SNAP_SEAMS];
 static size_t hwm_preview_seam_count;
 static double hwm_preview_line;
@@ -132,7 +133,7 @@ static void hwm_preview_stroke_segments(CGContextRef context,CGSize size,const H
 }
 /* The seams of a docked window drawn around it, `size` being the window plus
  * hwm_preview_margin on every side. */
-static void hwm_preview_draw_seams(CGContextRef context,CGSize size,const HWMPlaneSnapSeam *seams,size_t count,double gutter,bool full)
+static void __attribute__((unused)) hwm_preview_draw_seams(CGContextRef context,CGSize size,const HWMPlaneSnapSeam *seams,size_t count,double gutter,bool full)
 {
     (void)full; // Each paint is a whole surface the painter owns.
     CGContextClearRect(context,CGRectMake(0,0,size.width,size.height));
@@ -146,7 +147,7 @@ static void hwm_preview_draw(CGContextRef context,CGSize size)
 {
     CGRect local=CGRectMake(0,0,size.width,size.height);
     CGContextClearRect(context,local);
-    CGFloat radius=fmin(10,fmin(size.width,size.height)*.25);
+    CGFloat radius=fmin(12,fmin(size.width,size.height)*.12);
     CGPathRef path=CGPathCreateWithRoundedRect(CGRectInset(local,2,2),radius,radius,NULL);
     CGContextSetRGBFillColor(context,.16,.48,1,.20);
     CGContextSetRGBStrokeColor(context,.22,.58,1,.95);
@@ -206,8 +207,11 @@ static void hwm_preview_draw_slot(CGContextRef context,CGSize size,bool moving,c
                           NSForegroundColorAttributeName:[NSColor colorWithWhite:1 alpha:moving?1:.9]};
     NSDictionary *note=@{NSFontAttributeName:[NSFont systemFontOfSize:11 weight:NSFontWeightRegular],
                          NSForegroundColorAttributeName:[NSColor colorWithWhite:1 alpha:.78]};
-    NSString *hint=moving?@"Release to tile":nil;
+    NSString *hint=moving?@"Release to tile  ·  ⌘ to move freely":nil;
     NSSize a=[name sizeWithAttributes:title],b=hint?[hint sizeWithAttributes:note]:NSZeroSize;
+    if(hint && b.width+36>size.width) {
+        hint=@"Release to tile"; b=[hint sizeWithAttributes:note];
+    }
     CGFloat width=ceil(fmax(a.width,b.width))+24,height=ceil(a.height+(hint?b.height+1:0))+12;
     if(width>size.width-12 || height>size.height-12) {
         hint=nil; width=ceil(a.width)+24; height=ceil(a.height)+12; // Too small for the hint: the name alone.
@@ -264,8 +268,19 @@ static bool hwm_preview_same(const HWMPreviewContent *a,const HWMPreviewContent 
 }
 static bool hwm_preview_fits(const HWMPreviewSurface *s,CGSize canvas,const HWMPreviewContent *content)
 {
-    return s->painted && s->id && s->scale_generation==hwm_surface_scale_generation &&
-           CGSizeEqualToSize(s->canvas,canvas) && hwm_preview_same(&s->drawn,content);
+    if(!s->painted || !s->id || s->scale_generation!=hwm_surface_scale_generation) return false;
+    if(CGSizeEqualToSize(s->canvas,canvas)) return hwm_preview_same(&s->drawn,content);
+    // While sliding, stretch a single seam along its length only. Limit
+    // the change in the six-point end caps to less than half a point.
+    const HWMPreviewContent *old=&s->drawn;
+    if(!content->snap || !old->snap || content->segment_count!=1 || old->segment_count!=1 ||
+       content->line!=old->line || memcmp(content->color,old->color,sizeof(old->color))) return false;
+    HWMPreviewSegment a=old->segments[0],b=content->segments[0];
+    if(a.x1==a.x2 && b.x1==b.x2 && a.x1==b.x1 && canvas.width==s->canvas.width)
+        return canvas.height>=64 && fabs(canvas.height-s->canvas.height)<=s->canvas.height/16;
+    if(a.y1==a.y2 && b.y1==b.y2 && a.y1==b.y1 && canvas.height==s->canvas.height)
+        return canvas.width>=64 && fabs(canvas.width-s->canvas.width)<=s->canvas.width/16;
+    return false;
 }
 /* Runs on the preview queue, on a surface nothing else touches meanwhile. */
 static bool hwm_preview_paint(const HWMPreviewPaint *job)
@@ -374,10 +389,11 @@ static bool hwm_preview_render(double now)
 {
     hwm_preview_collect();
     if(!hwm_preview_visible) return false;
-    double fade=hwm_motion_scale<=0?1:(now-hwm_preview_alpha_start)/.08;
+    double fadeTime=hwm_preview_split_mode && !hwm_preview_hiding ? .045 : .08;
+    double fade=hwm_motion_scale<=0 || (hwm_preview_snap_mode && !hwm_preview_hiding) ? 1 : (now-hwm_preview_alpha_start)/fadeTime;
     hwm_preview_alpha=hwm_preview_alpha_from+((hwm_preview_hiding?0:1)-hwm_preview_alpha_from)*horizontal_ease(fade);
     if(hwm_preview_hiding && fade>=1) { hwm_preview_hide_immediately(); return false; }
-    double span=fmax(.001,.18*hwm_motion_scale),elapsed=now-hwm_preview_start;
+    double span=fmax(.001,(hwm_preview_split_mode?.09:.18)*hwm_motion_scale),elapsed=now-hwm_preview_start;
     double progress=hstrip_spring_progress(elapsed,span);
     CGRect a=hwm_preview_from,b=hwm_preview_target;
     CGRect frame=CGRectMake(a.origin.x+(b.origin.x-a.origin.x)*progress,a.origin.y+(b.origin.y-a.origin.y)*progress,
@@ -399,17 +415,27 @@ static bool hwm_preview_render(double now)
     if(target<0 && !hwm_preview_busy(other) && hwm_preview_fits(&hwm_preview_surfaces[other],canvas,&wanted)) target=other;
     if(target<0 && hwm_preview_request(other,canvas,&wanted,frame.origin)) {
         hwm_preview_collect(); // Painted already, where painting runs in place.
-        if(hwm_preview_fits(&hwm_preview_surfaces[other],canvas,&wanted)) target=other;
+        if(!hwm_preview_busy(other) && hwm_preview_fits(&hwm_preview_surfaces[other],canvas,&wanted)) target=other;
     }
     bool owed=target<0;
     if(owed) {
-        // The new proposal is being painted; the old one follows meanwhile.
-        if(front<0) return true;
+        // Never stretch a cached seam into a full-screen split (or vice versa).
+        if(front<0 || !hwm_preview_ordered) return true;
+        if(hwm_preview_surfaces[front].drawn.snap!=wanted.snap) {
+            hwm_preview_order_out(&hwm_preview_surfaces[front]);
+            hwm_preview_ordered=false;
+            return true;
+        }
         target=front;
     }
     HWMPreviewSurface *s=&hwm_preview_surfaces[target];
     if(target==hwm_preview_front && hwm_preview_ordered && CGRectEqualToRect(frame,hwm_preview_current)) {
-        hwm_batch_begin_plane(); bool ok=hwm_preview_set_alpha(s,hwm_preview_alpha); hwm_batch_end();
+        // Pointer samples can arrive several times per frame. Even an empty
+        // synchronous batch would wait for the preceding window movement.
+        bool ok=true;
+        if(s->alpha_sent!=hwm_preview_alpha) {
+            hwm_batch_begin_plane(); ok=hwm_preview_set_alpha(s,hwm_preview_alpha); hwm_batch_end_as(true);
+        }
         if(!ok || !hwm_backend_ok) { hwm_preview_hide_immediately(); hwm_preview_current=CGRectNull; return false; }
         if(!owed) hwm_preview_paint_ahead();
         return active || owed;
@@ -425,7 +451,7 @@ static bool hwm_preview_render(double now)
         HWMPreviewSurface *old=&hwm_preview_surfaces[hwm_preview_front];
         if(old->ordered && !hwm_preview_busy(hwm_preview_front)) ok=hwm_preview_set_alpha(old,0);
     }
-    hwm_batch_end();
+    hwm_batch_end_as(true);
     hwm_preview_front=target;
     if(!ok || !hwm_backend_ok) { hwm_preview_hide_immediately(); hwm_preview_current=CGRectNull; return false; }
     hwm_preview_current=frame; hwm_preview_ordered=true;
@@ -475,7 +501,7 @@ static void hwm_preview_snap_show(CGRect frame,const HWMPlaneSnapSeam *seams,siz
     hwm_preview_render(hwm_now());
 }
 
-static void hwm_preview_tile_show(CGRect target)
+static void __attribute__((unused)) hwm_preview_tile_show(CGRect target)
 {
     hwm_preview_show(target,CGRectInset(target,4,4),true);
     hwm_preview_tile_mode=true;
@@ -485,7 +511,7 @@ static void hwm_preview_tile_show(CGRect target)
  * relative to the block, so translating a proposal does not repaint it. */
 static CGRect hwm_preview_split_content(const CGRect *slots,size_t count,size_t moving,const char (*labels)[HWM_PREVIEW_LABEL],HWMPreviewContent *out)
 {
-    if(count>HWM_PLANE_SPLIT_MAX) count=HWM_PLANE_SPLIT_MAX;
+    if(count>HWM_PREVIEW_SLOTS) count=HWM_PREVIEW_SLOTS;
     CGRect whole=slots[0];
     for(size_t i=1;i<count;i++) whole=CGRectUnion(whole,slots[i]);
     *out=(HWMPreviewContent){.tile=true,.split=true,.slot_count=count,.moving_slot=moving<count ? moving : 0};
@@ -494,6 +520,20 @@ static CGRect hwm_preview_split_content(const CGRect *slots,size_t count,size_t 
         if(labels) snprintf(out->labels[i],HWM_PREVIEW_LABEL,"%s",labels[i]);
     }
     return whole;
+}
+/* Use the second half of a deliberate pause to paint the first choice.
+ * Only the spare surface is touched, at zero alpha. This never opens an
+ * offer and never delays a seam already on screen. */
+static void hwm_preview_split_prepare(const CGRect *slots,size_t count,size_t moving,const char (*labels)[HWM_PREVIEW_LABEL])
+{
+    if(hwm_preview_visible || atomic_load(&hwm_preview_painting)>=0) return;
+    HWMPreviewContent content;
+    CGRect whole=hwm_preview_split_content(slots,count,moving,labels,&content);
+    if(whole.size.width<1 || whole.size.height<1 || whole.size.width>16384 || whole.size.height>16384) return;
+    int spare=hwm_preview_front<0 ? 0 : 1-hwm_preview_front;
+    if(hwm_preview_fits(&hwm_preview_surfaces[spare],whole.size,&content) ||
+       (hwm_preview_front>=0 && hwm_preview_fits(&hwm_preview_surfaces[hwm_preview_front],whole.size,&content))) return;
+    hwm_preview_request(spare,whole.size,&content,whole.origin);
 }
 static void hwm_preview_split_show(const CGRect *slots,size_t count,size_t moving,const char (*labels)[HWM_PREVIEW_LABEL])
 {
@@ -504,6 +544,7 @@ static void hwm_preview_split_show(const CGRect *slots,size_t count,size_t movin
      * once: animating restarted every frame and the preview trailed. */
     bool moved_only=hwm_preview_visible && !hwm_preview_hiding && hwm_preview_split_mode &&
         CGSizeEqualToSize(whole.size,hwm_preview_target.size);
+    if(hwm_preview_snap_mode) hwm_preview_hide_immediately();
     hwm_preview_show(whole,CGRectInset(whole,4,4),!moved_only);
     hwm_preview_tile_mode=hwm_preview_split_mode=true;
     hwm_preview_split_count=content.slot_count; hwm_preview_split_moving=content.moving_slot;

@@ -8,8 +8,15 @@ A macOS window manager with an unbounded two-dimensional workspace. Derived from
 Experimental. See the [verification record](docs/VERIFICATION.md) for tested
 behavior and remaining limits. In particular, there are many performance issues remaining. This window manager consists of AI generated code.
 
-Choose **Show workspace** from the Tana2D menu to browse with one hand: scroll
-with two fingers or drag the background to pan, pinch to zoom, and click a
+Using a mouse? Turn on [**Mouse Mode**](#mouse-mode) in the command palette
+to get a one-click workspace button. Drag to pan and turn the wheel to zoom.
+Reopen Tana2D from Applications, then choose **Controls and appearance → Edit**
+to adjust mouse and trackpad sensitivity, momentum, focus, border colors and
+opacity, app pinch exceptions, and keyboard shortcuts. Save applies the changes
+immediately. Existing app rules and unrelated settings are preserved.
+
+Choose **Show workspace** in the command palette to browse with one hand.
+Scroll with two fingers or drag the background to pan, pinch to zoom, and click a
 window to enter it. Three-finger panning and pinching also work directly,
 without holding a key. Fn/🌐 activation is available as an opt-in setting.
 
@@ -28,7 +35,7 @@ A pinch belongs to whoever has a use for it, decided as the fingers land:
   `settings`, bundle identifiers, by default Maps, Preview, Photos, Freeform,
   Google Earth, Figma and Sketch. Browsers are not on it, so a pinch over a
   web page zooms the plane. **Two-finger pinch: this app / the workspace** in
-  the menu and palette adds or removes the focused application and saves it.
+  the command palette adds or removes the focused application and saves it.
 - Even over those applications the plane keeps the pinch on the title bar
   (the top 32 points, where a window is dragged from) and resize edges, and
   whenever it is zoomed out or in workspace mode, so the way back to 100%
@@ -79,12 +86,15 @@ establish that history. Switching to another window while zoomed out selects
 it. Unknown or expired history preserves native clicks above the far-view
 cutoff (`"zoomClickThreshold"`, default 0.5); below it, plain body clicks select.
 Title bars, native window controls and resize edges retain their own behavior
-outside explicit workspace mode. Selection commits on release; dragging application content keeps its native
-drag behavior instead. Recent interaction history expires after 30 seconds.
+outside explicit workspace mode. Selection commits on release. Dragging
+content stays native except while explicitly browsing in Mouse Mode. Recent interaction history expires after 30 seconds.
 
 Zoomed out far enough that title bars are hard to read, every window wears
 its name: a pill near its top with the application's icon and the window's
-title (the application's name until the title arrives). Names fade in below
+title. Below 45% the label keeps the distinguishing parts of long titles.
+Below 20% it shrinks to an icon. Point to a window to see the longer title.
+A small map shows the viewport during long trips and disappears when travel
+stops. Names fade in below
 60% and are fully shown by 50%, where a click on a window selects it; a pill
 sits just below the title bar, so clicking a name enters that window. A name
 stays on its window through every pan and pinch, keeps its size on screen,
@@ -122,8 +132,8 @@ Without that tag a window counts as a floating panel to WindowServer. This
 needs window helper 0.5.11 or later; with an older helper the menu bar keeps
 the macOS behavior.
 
-There is no on-screen camera panel. Use the gestures and shortcuts below, the
-menu, or the command palette.
+There is no on-screen camera panel. Use the gestures and shortcuts below or
+the command palette.
 
 ## Install
 
@@ -175,14 +185,51 @@ keep their native size. Use Firefox's own controls for operations such as
 resizing or closing while this lasts. The manager periodically retries
 Accessibility and reconnects to the same tiles when possible.
 
+### Mouse Mode
+
+Open the command palette (**Mod + P**) and choose **Mouse Mode**. This adds
+a mouse icon to the menu bar and saves `settings.mouseMode` in the config
+(off by default). Choose **Mouse Mode** again to remove the icon.
+
+**Click the mouse icon** to see the windows on this display. **Show workspace**
+or **Mod + S** opens the same view. While browsing, the mouse icon fills in. Moving the pointer previews the workspace
+without switching apps.
+
+| While browsing | What happens |
+| --- | --- |
+| Drag the background or a window’s contents | Pan in any direction. The workspace follows the pointer |
+| Turn the wheel | Zoom around the pointer, up to 100% |
+| Mouse Back / Forward | Preview earlier or later camera locations on this display |
+| Click a window | Focus it at 100% and return control to the app |
+| Drag a title bar or Option-drag a window | Move the window. Its edges still resize it |
+| Right-click, press Escape or click the mouse icon again | Return to the previous view. Deliberate window moves are kept |
+
+Outside browsing, Mouse Mode leaves scrolling, clicks, app drags and
+side buttons alone. The long hint appears on your first three visits. After
+that, a shorter reminder appears. Set `wheelGain` to change wheel zoom speed.
+Two-finger trackpad scrolling still pans when browsing. The palette and pause shortcuts also work while paused so you can resume.
+
+**Quick switching** works even with Mouse Mode off. Hold **Control + Option +
+Command + V** (`spring-browse`), point at a window and release V to enter it.
+Escape, a quick tap or releasing over empty space takes you back.
+
+**Dragging between apps** works on both the built-in and external displays.
+Hold a file or other native drag at an edge. A blue glow builds during the
+hold, then the camera pans and eases near a possible target. Leave the edge
+and pause for about half a second over a partially visible or zoomed-out
+destination to bring it into view. The app receives the drop. A text selection
+without a macOS drag image stays in the app. The default hold is 0.18 seconds
+(`edgePanDelay`, 0–0.8) and the speed multiplier is 1 (`edgePanSensitivity`,
+0.25–3). Crossing to another display stops the edge pan.
+
 ### Workspace and window controls
 
 | Input | Action |
 | --- | --- |
-| Tana2D menu → Show workspace | Enter one-handed workspace browsing; choose again to return |
+| Command palette → Show workspace | Enter one-handed workspace browsing; choose again to return |
 | Two-finger scroll or background drag in workspace mode | Pan in any direction |
 | Click a window in workspace mode | Enter the window at 100% and resume native app gestures |
-| Right-click in workspace mode | Return to the focused window and resume native app gestures |
+| Right-click in workspace mode | Return to the focused window, or to the previous view in Mouse Mode |
 | F11 (Fn + F11 on a laptop) | Enter or leave native fullscreen for the focused window |
 | Command + Shift + Return | Maximize at 100% and move obstructing windows aside. Press again to restore the arrangement |
 | Three-finger swipe | Browse the workspace in any direction, including diagonals |
@@ -198,7 +245,7 @@ Accessibility and reconnects to the same tiles when possible.
 | Click a window after panning or pinching out | Focus it and zoom to 100%; body drags stay with the app |
 | Drag a title bar, or Fn-drag a window | Follow the pointer; dock beside nearby windows, with a blue bar in the gap for every docked edge |
 | Drag a window over another and pause | Tile them side by side so they fill the screen at 100%; the half of the other window the pointer is over is where the dragged one goes. Release to accept; move off, press Escape or hold Command to cancel |
-| Drag a window to the edge of the screen | The camera moves that way, so the window can be carried anywhere on the plane; slowly just inside the edge, quickly at it |
+| Drag a window to the edge of the screen | Push part of the window past the edge and hold briefly to pan. Pull back to stop, or take the pointer to the edge for faster travel. An edge hold takes priority over a new split. If a snap or split preview is already showing, push the pointer to the edge to pan |
 | Control + Option + Command + E | Tile the windows on screen into equal columns that fill it |
 | Control + Option + Command + A | Tidy up: close the empty space between scattered windows and uncover any window mostly hidden behind another. Windows keep their places relative to each other and the focused window stays put; Undo reverses it |
 | Control + Option + Command + W | Find a window: type part of its app or title, press Return to fly to it at 100% (or bring it back if minimized or hidden). The list starts with the windows you used most recently, and says where each one is ("On screen", "→ 2 screens") |
@@ -206,10 +253,17 @@ Accessibility and reconnects to the same tiles when possible.
 | Drag a window edge or corner | Resize in plane coordinates, preserving the opposite edge |
 | Control + Option + Command + F | Return to the focused window at native size |
 | Control + Option + Command + 0 | Return to actual size |
-| Control + Option + Command + Z | Undo an arrangement change |
+| Control + Option + Command + Z | Undo a move, resize or tiling change on this plane, up to 32 steps |
+| Control + Option + Command + Shift + Z | Redo an arrangement change |
 | Control + Option + Command + P | Open the command palette |
 
-Workspace mode shows a hand in the menu bar. Within it, drag a title bar to
+Find Window highlights matching windows on the current plane as you type.
+The map shows matches beyond the screen. Arrow keys change the highlighted
+result without switching apps. Return enters the selected window and Escape
+dismisses the search. When tiling, the preview also shows neighboring windows
+that will move out of the way.
+
+In workspace mode, drag a title bar to
 rearrange a window or drag its side/bottom edge to resize it. Ordinary
 scrolls and rotations stay with macOS and the app;
 Shift-click selects a window while browsing. Outside workspace mode, modified clicks retain their app meanings. Set `settings.gestureActivation` to `"unmodified"` (the default) for
@@ -218,8 +272,8 @@ outside workspace mode. Existing custom keyboard shortcuts remain configured as
 written; remove an override to adopt its new default.
 
 On first launch, windows start in a grid. Later launches in the same login session restore the saved plane for surviving windows.
-**Arrange in grid** in the menu or palette resets the arrangement; it does not
-create boundaries. New windows take the free place nearest the window in use,
+**Arrange in grid** in the command palette resets the arrangement while
+keeping the workspace unbounded. New windows take the free place nearest the window in use,
 filling gaps rather than extending the arrangement, without repacking existing
 windows. A window Tana2D misses when it opens (some apps announce their
 windows late) is picked up within about a second, sooner if it is clicked,
@@ -272,14 +326,16 @@ that display's plane live, so its camera can show the window.
 A display showing a fullscreen application has no live plane. Over it,
 gestures and the pointer belong to that application, as above. When a display
 is disconnected, its windows join the plane of the display macOS moves them
-to, where they appear on screen. Windows that would lie mostly over a
+to, where they appear on screen. Reconnecting the same monitor during the
+same run restores its camera and eligible windows when the desktop can be
+identified safely. Windows you moved or resized in the meantime stay put.
+Windows that would lie mostly over a
 neighbouring display are drawn by the plane without moving their macOS frame
 there, so macOS does not hand them to that display. With separate Spaces off,
 one Space spans every display and there is a single plane, as before.
 `tana2d -m strip planes` prints each display's plane, its camera and whether
-it is live. The multi-display behaviour is built on the macOS Spaces model and
-covered by unit tests, but it has not yet been tried on a second physical
-display.
+it is live. The display model has automated coverage. Physical disconnect and
+reconnect outcomes still depend on how macOS migrates Spaces.
 
 Camera commands animate position and zoom together. Zoom preserves native
 window dimensions. Command + Shift + Return (fit to screen) explicitly resizes
@@ -386,6 +442,11 @@ display points, the original press is handed to the application so files, text,
 and tabs retain native drag-and-drop behavior. Title bars and explicit Fn-drags
 move whole windows.
 
+While dragging a file, selected text, or another item between apps, hold the
+pointer near a screen edge to pan the workspace. Move back from the edge to
+stop, then drop normally. Crossing onto another display stops the pan.
+Selecting text by dragging does not move the camera.
+
 ### Tiling windows side by side
 
 Drag a window by its title bar (or Fn-drag it) over another window and pause
@@ -414,8 +475,8 @@ A group is recognised from the windows' own positions, so it survives undo,
 relaunch and app restarts; moving or resizing a member out of its column
 ends it.
 
-**Tile windows on screen** (Control + Option + Command + E, also in the menu
-and palette) does the same without dragging: the windows with at least a
+**Tile windows on screen** (Control + Option + Command + E, also in the command
+palette) does the same without dragging. The windows with at least a
 third of their area on screen, and the focused window, become one group of up
 to four equal columns in their left-to-right order, and the camera goes to
 it at 100%. Undo puts them back.

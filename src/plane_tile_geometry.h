@@ -50,7 +50,8 @@ static inline bool hwm_plane_split_find(const HWMPlaneRect *rects,size_t count,s
     if(own.height<height*.5 || own.height>height+2) return false;
     for(size_t n=HWM_PLANE_SPLIT_MAX;n>=2;n--) {
         double base=floor((width-gap*(double)(n-1))/(double)n);
-        if(base<HWM_PLANE_SPLIT_MIN_WIDTH*.5) continue;
+        // The final column alone gets the rounding remainder (< n).
+        if(base<HWM_PLANE_SPLIT_MIN_WIDTH*.5 || own.width<base*.5 || own.width>base+n+2) continue;
         for(size_t k=0;k<n;k++) {
             HWMPlaneRect block={own.x-(double)k*(base+gap),own.y,width,height},slot;
             if(!hwm_plane_split_slot(block,n,k,gap,&slot) || !hwm_plane_split_fills(own,slot)) continue;
@@ -80,7 +81,7 @@ static inline size_t hwm_plane_split_index(const HWMPlaneRect *members,size_t co
     if(!members || !isfinite(x)) return 0;
     size_t index=0;
     for(size_t i=0;i<count;i++) {
-        double middle=members[i].x+members[i].width*.5,band=members[i].width*.08;
+        double middle=members[i].x+members[i].width*.5,band=fmin(24,members[i].width*.08);
         double edge=held<0 ? middle : (long)i<held ? middle-band : middle+band;
         if(x>edge) ++index;
     }

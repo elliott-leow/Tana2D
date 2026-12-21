@@ -1266,6 +1266,10 @@ struct window *window_manager_find_second_cousin_for_managed_window(struct windo
 
 static void window_manager_make_key_window(ProcessSerialNumber *window_psn, uint32_t window_id)
 {
+    // In Mouse Mode, rely on the activation and focus calls at the call
+    // sites. These legacy records reach AppKit as a second mouse click
+    // with NaN coordinates, even when selecting the already active window.
+    if (horizontal_mouse_mode()) return;
     uint8_t event_bytes[0xf8];
     //
     // :SynthesizedEvent
@@ -2382,6 +2386,9 @@ void window_manager_reread_window(struct window_manager *wm, struct window *wind
     if (reread->resizable) window_set_flag(window, WINDOW_RESIZABLE);
     else window_clear_flag(window, WINDOW_RESIZABLE);
     if (reread->has_frame) window->frame = reread->frame;
+    if (reread->minimized) window_set_flag(window, WINDOW_MINIMIZE);
+    if (reread->fullscreen) window_set_flag(window, WINDOW_FULLSCREEN);
+    if (reread->modal) window->is_modal = true;
     // The title is WindowServer's (window_title): fetched when next needed.
     window->title_stale = true;
 

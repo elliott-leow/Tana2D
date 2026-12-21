@@ -3,6 +3,7 @@ typedef struct {
     CGPoint point;
     bool dragged;
     uint64_t generation,drag_serial;
+    bool pan; // Chosen on press, independent of any later preference change.
 } HWMPlanePickInput;
 /* A body press may be a click-to-enter or an application drag. Retain its
  * original native event until intent is known; never synthesize a new anchor. */
@@ -67,6 +68,15 @@ static bool hwm_plane_pick_input_prepare(HWMPlanePickInput *input)
     }
     return true;
 }
+static void hwm_plane_pick_dispatch(HWMPlanePickInput *input)
+{
+    if(!hwm_plane_pick_input_prepare(input)) return;
+    if(input->type==kCGEventLeftMouseUp) hwm_plane_pointer_release_at(input->point,!input->dragged);
+    else {
+        hwm_plane_pointer(input->type,input->point);
+        if(input->type==kCGEventLeftMouseDown) hwm_plane_pan_press=input->pan;
+    }
+}
 static bool hwm_plane_pick_event(CGEventType type,CGEventRef event)
 {
     if(type==kCGEventTapDisabledByTimeout || type==kCGEventTapDisabledByUserInput ||
@@ -114,15 +124,23 @@ static bool hwm_plane_pick_event(CGEventType type,CGEventRef event)
        (hwm_plane_select_click && (type==kCGEventLeftMouseDragged || type==kCGEventLeftMouseUp))) {
         CGPoint point=CGEventGetLocation(event);
         uint64_t generation=hwm_pointer_sample_generation_for_event(type),drag_serial=0;
+        bool pan=false;
         if(type==kCGEventLeftMouseDown) {
             hwm_plane_select_origin=point; hwm_plane_select_dragged=false;
-            /* Explicit selection/overview and Fn retain window rearrangement.
-             * Ordinary body dragging always belongs to application content. */
+            /* In an explicit mouse browse the window body is a grab surface.
+             * Everywhere else retain native content drags and their anchor.
+             * Title bars and Fn still let the user move the window. */
             if(!hwm_plane_selecting && !(CGEventGetFlags(event)&kCGEventFlagMaskSecondaryFn) &&
                hwm_plane_content_hit(event,&hwm_plane_content_window))
             {
-                hwm_plane_content_down=CGEventCreateCopy(event);
-                hwm_plane_content_generation=generation;
+                if(hwm_mouse_browsing()) {
+                    // At a distant zoom a title bar can be only a few pixels tall.
+                    pan=!(CGEventGetFlags(event)&kCGEventFlagMaskAlternate);
+                }
+                else {
+                    hwm_plane_content_down=CGEventCreateCopy(event);
+                    hwm_plane_content_generation=generation;
+                }
             }
         }
         else if(hypot(point.x-hwm_plane_select_origin.x,point.y-hwm_plane_select_origin.y)>=5) hwm_plane_select_dragged=true;
@@ -136,7 +154,7 @@ static bool hwm_plane_pick_event(CGEventType type,CGEventRef event)
         }
         HWMPlanePickInput *input=malloc(sizeof(*input));
         if(input) {
-            *input=(HWMPlanePickInput){type,point,hwm_plane_select_dragged,generation,drag_serial};
+            *input=(HWMPlanePickInput){type,point,hwm_plane_select_dragged,generation,drag_serial,pan};
             event_loop_post(&g_event_loop,HORIZONTAL_INPUT,input,HWM_PLANE_PICK);
         }
         return true;

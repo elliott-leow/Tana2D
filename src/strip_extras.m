@@ -548,7 +548,7 @@ static void hwm_helper_reload(void)
         // Out of automatic retries: say so where it stays visible, and how to fix it.
         if(!hwm_helper_lost_shown) {
             hwm_helper_lost_shown=true;
-            hwm_hud(@"Window helper disconnected. Choose Reconnect Window Helper… in the Tana2D menu.");
+            hwm_hud(@"Window helper disconnected. Open Tana2D to reconnect.");
             hwm_menu_status();
         }
         return;

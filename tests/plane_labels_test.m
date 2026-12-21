@@ -248,6 +248,11 @@ int main(void)
     present(&a,1,1); present(&a,1,1); present(&a,1,1);
     assert(l->visible && fake(front_of(500)->id)->alpha==1);
 
+    a.iconOnly=true; present(&a,1,1); present(&a,1,1);
+    if(icon) assert(front_of(500)->size.width==HWM_LABEL_HEIGHT);
+    a.iconOnly=false; present(&a,1,1); present(&a,1,1);
+    assert(front_of(500)->size.width>HWM_LABEL_HEIGHT);
+
     /* No icon and too narrow for words: nothing fits, so nothing shows. The
      * old, wider pill does not hang over the window's edges, and the paint is
      * not retried until the room or the words change. */

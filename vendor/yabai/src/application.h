@@ -109,6 +109,7 @@ struct window_reread
     bool movable;
     bool resizable;
     bool has_frame;
+    bool minimized, fullscreen, modal;
     CGRect frame;
     CFStringRef role;
     CFStringRef subrole;

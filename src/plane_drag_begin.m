@@ -7,6 +7,17 @@ static void hwm_snap_ease_reset(void);
  * A queued callback is then matched to that original press, not whichever
  * button happened most recently at the event tap. */
 static uint64_t hwm_drag_pointer_generation;
+typedef struct {
+    uint64_t generation;
+    HWMPlanePoint press;
+    HWMPlaneEdgePan edge;
+    uint32_t source;
+    CGPoint anchor;
+    double stationary;
+    bool confirmed,panned,waiting,inspected;
+} HWMItemDrag;
+static HWMItemDrag hwm_item_drag;
+static _Atomic uint64_t hwm_item_cancelled;
 static bool hwm_drag_native_recovered;
 static bool hwm_drag_native_finishing;
 static bool hwm_drag_native_projected;
@@ -46,6 +57,9 @@ static void hwm_drag_commit_interaction(struct window *window)
 {
     if(hwm_drag_committed) return;
     hwm_drag_committed=true;
+#ifdef HORIZONTAL_WM_H
+    hwm_reconnect_forget(window->id);
+#endif
     hwm_undo_capture();
     bool resizing=window->strip_size_pending || hwm_resize_busy(window);
     (void)hwm_ax_cancel_resize(window->id);
@@ -99,14 +113,22 @@ static void hwm_drag_started(struct window *window)
      * rather than the independent native anchor to keep the grab point stable. */
     CGRect actual=window->strip_last_frame;
     CGRect displayed;
-    if(hwm_plane_displayed_frame(window->id,&displayed)) actual=displayed;
+    // A native drag immediately samples the anchor and surface together.
+    // Reuse the press here instead of blocking on a second surface read.
+    if(hwm_drag_native && hwm_drag_native_press_sampled) actual.origin=hwm_drag_native_press_shown;
+    else if(hwm_plane_displayed_frame(window->id,&displayed)) actual=displayed;
     hwm_drag_native_displayed=actual;
     if(view && !CGRectIsNull(actual) && !hwm_drag_native_unscaled) {
         CGRect bounds=hwm_bounds(view);
-        hwm_drag_world_origin=CGPointMake((actual.origin.x-bounds.origin.x)/hwm_plane_scale+hwm_drag_camera_x,
-                                          (actual.origin.y-bounds.origin.y)/hwm_plane_scale+hwm_drag_camera_y);
+        // AppKit may have already applied the first (coalesced) move.
+        // Project from the press, or the first edge pan adds that move twice.
+        CGPoint origin=actual.origin;
+        if(hwm_drag_native && !hwm_drag_native_press_sampled && !CGRectIsNull(window->strip_last_frame))
+            origin=window->strip_last_frame.origin;
+        hwm_drag_world_origin=CGPointMake((origin.x-bounds.origin.x)/hwm_plane_scale+hwm_drag_camera_x,
+                                          (origin.y-bounds.origin.y)/hwm_plane_scale+hwm_drag_camera_y);
     }
     hwm_drag_scale=hwm_plane_scale;
-    hwm_drag_tick_time=hwm_now(); hwm_drag_edge_pan=(HWMPlaneEdgePan){0};
+    hwm_drag_tick_time=hwm_now(); hwm_drag_edge_panned_at=-10; hwm_drag_edge_pan=(HWMPlaneEdgePan){0};
     if(!hwm_drag_native) hwm_drag_commit_interaction(window);
 }

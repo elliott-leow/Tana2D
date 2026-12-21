@@ -45,8 +45,8 @@ static HWMPlaneRect hwm_tile_union(HWMPlaneRect a,HWMPlaneRect b)
  * neither pushed nor in the way. A split group is pushed as one block, so it
  * still fills a screen after. `remember`, when given, is told where each
  * window was before it moves. Returns how many windows moved. */
-static size_t hwm_plane_push_aside(struct view *view,HWMPlaneRect from,HWMPlaneRect to,
-                                   const uint32_t *skip,size_t skip_count,void (*remember)(uint32_t,HWMPlaneRect))
+static size_t hwm_plane_push_calculate(struct view *view,HWMPlaneRect from,HWMPlaneRect to,
+                                   const uint32_t *skip,size_t skip_count,void (*remember)(uint32_t,HWMPlaneRect), HWMTileEffect *effects, bool preview)
 {
     size_t count=view ? hwm_plane_split_collect(view,NULL,(HWMPlaneRect){0,0,0,0}) : 0;
     if(!count) return 0;
@@ -83,13 +83,39 @@ static size_t hwm_plane_push_aside(struct view *view,HWMPlaneRect from,HWMPlaneR
         if(b==SIZE_MAX) continue;
         double dx=to_at[b].x-blocks[b].x,dy=to_at[b].y-blocks[b].y;
         if(fabs(dx)<=.5 && fabs(dy)<=.5) continue;
-        if(remember) remember(windows[i]->id,rects[i]);
-        windows[i]->strip_world_x=rects[i].x+dx; windows[i]->strip_world_y=rects[i].y+dy;
-        windows[i]->strip_transform_dirty=true;
+        if(preview) {
+            if(moved>=HWM_TILE_EFFECT_MAX) { ready=false; break; }
+            HWMPlaneRect after=rects[i]; after.x+=dx; after.y+=dy;
+            effects[moved]=(HWMTileEffect){windows[i]->id,rects[i],after};
+        } else {
+            if(remember) remember(windows[i]->id,rects[i]);
+            windows[i]->strip_world_x=rects[i].x+dx; windows[i]->strip_world_y=rects[i].y+dy;
+            windows[i]->strip_transform_dirty=true;
+        }
         ++moved;
     }
     free(windows); free(rects); free(blocks); free(to_at); free(block_of);
-    return moved;
+    return ready ? moved : SIZE_MAX;
+}
+static size_t hwm_plane_push_aside(struct view *view,HWMPlaneRect from,HWMPlaneRect to,
+                                   const uint32_t *skip,size_t skip_count,void (*remember)(uint32_t,HWMPlaneRect))
+{
+    return hwm_plane_push_calculate(view,from,to,skip,skip_count,remember,NULL,false);
+}
+static bool hwm_tile_effects(struct view *view,const HWMPlaneTilePlan *plan,HWMTileEffect *effects,size_t *count)
+{
+    HWMPlaneRect from={0,0,0,0};
+    for(size_t i=0;i<plan->count;i++) if(i!=plan->moving) {
+        struct window *w=window_manager_find_window(&g_window_manager,plan->ids[i]);
+        if(!w || !hwm_plane_split_member(view,w)) return false;
+        from=hwm_tile_union(from,hwm_tile_world_rect(w));
+    }
+    size_t n=hwm_plane_push_calculate(view,from,plan->block,plan->ids,plan->count,NULL,effects,true);
+    if(n==SIZE_MAX || n+plan->count>HWM_TILE_RESTORE_MAX) return false;
+    HWMPlaneRect whole=plan->block;
+    for(size_t i=0;i<n;i++) whole=hwm_tile_union(whole,effects[i].after);
+    if(whole.width*hwm_plane_scale>16380 || whole.height*hwm_plane_scale>16380) return false;
+    *count=n; return true;
 }
 /* Push aside every window the block covers, remembering each for a refusal.
  * The group grows out of where its windows were (`from`). */
@@ -107,20 +133,30 @@ static bool hwm_tile_commit(struct view *view,struct window *moving)
         // A window that closed or left the plane while held: never tile a stale preview.
         if(!members[i] || !hwm_plane_split_member(view,members[i])) { hwm_tile_reason="target-gone"; return false; }
     }
+    HWMTileEffect current[HWM_TILE_EFFECT_MAX]; size_t current_count=0;
+    if(!hwm_tile_effects(view,&plan,current,&current_count) || current_count!=hwm_tile_offer.effect_count) {
+        hwm_tile_reason="preview-changed"; return false;
+    }
+    for(size_t i=0;i<current_count;i++) if(current[i].id!=hwm_tile_offer.effects[i].id ||
+        memcmp(&current[i].before,&hwm_tile_offer.effects[i].before,sizeof(HWMPlaneRect)) ||
+        memcmp(&current[i].after,&hwm_tile_offer.effects[i].after,sizeof(HWMPlaneRect))) {
+        hwm_tile_reason="preview-changed"; return false;
+    }
     memset(&hwm_tile_split,0,sizeof(hwm_tile_split));
     hwm_tile_split.active=true; hwm_tile_split.began=hwm_now(); hwm_tile_split.plan=plan;
-    HWMPlaneRect from={0,0,0,0}; // The block grows out of the window(s) dropped onto.
     for(size_t i=0;i<plan.count;i++) {
         // The held window goes back to where the drag began, as if nothing happened.
         HWMPlaneRect before=members[i]==moving ?
             (HWMPlaneRect){hwm_drag_world_start.x,hwm_drag_world_start.y,moving->strip_width,moving->strip_height} :
             hwm_tile_world_rect(members[i]);
-        if(members[i]!=moving) from=hwm_tile_union(from,before);
         hwm_tile_remember(members[i]->id,before);
         (void)hwm_ax_cancel_resize(members[i]->id);
         hwm_tile_assign(members[i],plan.slots[i]);
     }
-    hwm_tile_make_room(view,&plan,from);
+    for(size_t i=0;i<current_count;i++) {
+        struct window *w=window_manager_find_window(&g_window_manager,current[i].id);
+        if(w) { hwm_tile_remember(w->id,current[i].before); w->strip_world_x=current[i].after.x; w->strip_world_y=current[i].after.y; w->strip_transform_dirty=true; }
+    }
     hwm_tile_reason="tiled";
     return true;
 }
@@ -159,7 +195,20 @@ static bool hwm_tile_split_tick(struct view *view,double now)
         // A new user placement owns the geometry; never roll it back.
         if(fabs(w->strip_world_x-plan.slots[i].x)>.5 || fabs(w->strip_world_y-plan.slots[i].y)>.5) { hwm_tile_split.active=false; return false; }
     }
-    if(now-hwm_tile_split.began<.65) return true;
+#ifdef HWM_NATIVE_ZOOM
+    // Verified native handoffs already compared the projected and actual
+    // frames. A successful split can be used again straight away, without
+    // another round of synchronous bounds queries or a fixed cooldown.
+    bool landed=hwm_plane_scale==1 && !hwm_camera_animating;
+    for(size_t i=0;landed && i<plan.count;i++) {
+        struct window *w=members[i];
+        landed=w->strip_native_verified_at>=hwm_tile_split.began && w->strip_native_verified_epoch==atomic_load(&hwm_zoom_epoch) &&
+               !w->strip_transform_dirty && !w->strip_plane_scaled && !w->strip_size_pending && !w->strip_native_resize_pending &&
+               fabs(w->frame.size.width-plan.slots[i].width)<=1 && fabs(w->frame.size.height-plan.slots[i].height)<=1;
+    }
+    if(landed) { hwm_tile_split.active=false; return false; }
+#endif
+    if(hwm_camera_animating || now-hwm_tile_split.began<.65) return true;
     for(size_t i=0;i<plan.count;i++) {
         if(members[i]->strip_size_pending || hwm_resize_busy(members[i])) return true;
 #ifdef HWM_NATIVE_ZOOM

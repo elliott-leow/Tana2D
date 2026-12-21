@@ -3,10 +3,20 @@
 static bool hwm_view_in_motion(struct view *view,double now);
 static void horizontal_event_settle(void);
 static double hwm_rendered_offset, hwm_rendered_camera_y; // The camera of the frame last drawn.
+/* Only correct a lost presentation, never an ordinary difference in
+ * rounding. Tiny windows at deep zoom still have a visible centre. */
+static bool hwm_projection_missing(CGRect desired,CGRect shown,CGRect screen,bool hidden)
+{
+    if(CGRectIsEmpty(desired) || !CGRectIntersectsRect(CGRectInset(desired,fmin(2,desired.size.width*.25),
+                                                                fmin(2,desired.size.height*.25)),screen)) return false;
+    return hidden || CGRectIsEmpty(shown) || !CGRectIntersectsRect(shown,desired);
+}
 static bool hwm_render(struct view *view, double now)
 {
 #ifdef HWM_NATIVE_ZOOM
-    if(hwm_plane_scale==1 && !hwm_camera_animating && !view->strip_scrolling && !hwm_plane_y_scrolling && !__atomic_load_n(&__pending_gesture,__ATOMIC_RELAXED)) {
+    bool carrying=(hwm_drag_window || hwm_item_drag.confirmed) && now-hwm_drag_edge_panned_at<.05;
+    if(hwm_plane_scale==1 && !carrying && !hwm_camera_animating && !view->strip_scrolling &&
+       !hwm_plane_y_scrolling && !__atomic_load_n(&__pending_gesture,__ATOMIC_RELAXED)) {
         hwm_zoom_workspace=false;
         hwm_zoom_rest_focus(view);
         bool pending=hwm_zoom_render_native(view,now);
@@ -81,7 +91,7 @@ static bool hwm_render(struct view *view, double now)
                 active=true;
                 bool size_animation=now-window->strip_start<hwm_duration &&
                     (fabs(window->strip_width-window->strip_from_width)>.5 || fabs(window->strip_height-window->strip_from_height)>.5);
-                if(!size_animation && !window->strip_size_pending && !hwm_resize_busy(window)) {
+                if(!hwm_camera_animating && !size_animation && !window->strip_size_pending && !hwm_resize_busy(window)) {
                     CGRect measured=CGRectNull;
                     horizontal_event_settle();
                     // A display-sized frame may be native fullscreen; the resize
@@ -220,7 +230,7 @@ static bool hwm_render(struct view *view, double now)
             }
             node->area = (struct area) { frame.origin.x, frame.origin.y, frame.size.width, frame.size.height };
             if (window->strip_size_pending) {
-                if (now-window->strip_size_sent_at < .25 || t < 1 || hwm_resize_busy(window)) {
+                if (hwm_camera_animating || now-window->strip_size_sent_at < .25 || t < 1 || hwm_resize_busy(window)) {
                     active = true;
                 } else {
                     window->strip_size_pending = false;
@@ -273,7 +283,8 @@ static bool hwm_render(struct view *view, double now)
 
 static bool hwm_view_in_motion(struct view *view,double now)
 {
-    return hwm_camera_animating || view->strip_scrolling || hwm_plane_y_scrolling || __atomic_load_n(&__pending_gesture,__ATOMIC_ACQUIRE) ||
+    return hwm_camera_animating || ((hwm_drag_window || hwm_item_drag.confirmed) && now-hwm_drag_edge_panned_at<.05) ||
+           view->strip_scrolling || hwm_plane_y_scrolling || __atomic_load_n(&__pending_gesture,__ATOMIC_ACQUIRE) ||
            now-hwm_last_input<.15 || hwm_shelf_moving(now);
 }
 

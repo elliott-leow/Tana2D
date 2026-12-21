@@ -5,6 +5,9 @@
 // display link only enqueue input/ticks; neither performs Accessibility work.
 static bool horizontal_flush_node(struct window_node *node);
 static void horizontal_tick(void);
+static void horizontal_display_removing(uint32_t did);
+static bool horizontal_known_display(uint32_t did,uint64_t sid);
+static bool horizontal_interacting(void);
 static void horizontal_input(void *context, int action);
 static void horizontal_replay_native_down(CGEventTapProxy proxy);
 static bool horizontal_event(CGEventType type, CGEventRef event);
@@ -53,6 +56,7 @@ static void horizontal_order_result(void *context);
 
 static void horizontal_reconcile(void);
 
+static bool horizontal_mouse_mode(void);
 static void horizontal_focus_requested(uint32_t wid);
 /* WINDOW_FOCUSED named a window that is not tracked: it was missed when it
  * opened, so the adoption sweep asks for it at once. Any thread. */

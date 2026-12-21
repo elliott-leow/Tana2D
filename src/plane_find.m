@@ -167,6 +167,16 @@ static void hwm_find_window_open(void)
         [[TanaPalette shared] toggleWithCommands:fresh windows:YES run:^(NSString *chosen) {
             event_loop_post(&g_event_loop,HORIZONTAL_INPUT,strdup(chosen.UTF8String),HWM_NAMED_ACTION);
         }];
+        TanaPalette *palette=[TanaPalette shared];
+        if(palette.panel.visible && palette.windows) palette.matches=^(NSArray *matches,NSInteger selected) {
+            NSMutableArray *ids=[NSMutableArray arrayWithCapacity:matches.count];
+            for(NSArray *row in matches) {
+                NSString *name=row[0];
+                if([name hasPrefix:@"goto:"]) [ids addObject:@(strtoul(name.UTF8String+5,NULL,10))];
+            }
+            if(selected>0 && selected<(NSInteger)ids.count) [ids exchangeObjectAtIndex:0 withObjectAtIndex:selected];
+            event_loop_post(&g_event_loop,HORIZONTAL_INPUT,[ids copy],HWM_FIND_MATCHES);
+        };
         [rows release]; [apps release];
     });
 }

@@ -3,6 +3,10 @@
 #import <CommonCrypto/CommonDigest.h>
 #include <libproc.h>
 #import <WebKit/WebKit.h>
+#import "tana_config.h"
+static TanaShortcutBinding *tana_parse_binding(NSString *, NSString *);
+static NSDictionary *hwm_default_shortcuts(void);
+static NSArray *hwm_pinch_default_apps(void);
 
 #define TANA2D_HELPER_PATH "/Library/PrivilegedHelperTools/dev.tana2d.window-helper"
 static NSString *const TanaHelperPath=@TANA2D_HELPER_PATH;
@@ -437,6 +441,7 @@ static NSString *const TanaSetupResumeLoginKey=@"TanaSetupResumeLoginItem";
         @"otherManager":other ?: @"",@"loginEnabled":@(login==SMAppServiceStatusEnabled),@"loginNeedsApproval":@(login==SMAppServiceStatusRequiresApproval),
         @"resumed":@([defaults boolForKey:TanaSetupStartedKey]),@"completed":@([defaults boolForKey:TanaSetupCompletedKey]),
         @"keyboardMode":@(tana_keyboard_mode(config)),
+        @"configuration":config ?: @{}, @"shortcutDefaults":hwm_default_shortcuts(), @"pinchDefaults":hwm_pinch_default_apps(),
         @"configPath":[tana_settings_path() stringByAbbreviatingWithTildeInPath],
         @"version":[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"dev"}];
     return state;
@@ -528,6 +533,7 @@ static NSString *tana_other_manager_name(NSDictionary *s)
     else if([action isEqual:@"login"]) [self setLogin:[value boolValue]];
     else if([action isEqual:@"style"]) [self applyStyle:[value isEqual:@"keyboard"]];
     else if([action isEqual:@"openConfig"]) [self configuration];
+    else if([action isEqual:@"savePreferences"]) [self savePreferences:value];
     else if([action isEqual:@"start"]) [self startTana];
     [self refresh:self];
 }
@@ -707,6 +713,49 @@ static NSString *tana_other_manager_name(NSDictionary *s)
         [[NSWorkspace sharedWorkspace] activateFileViewerSelectingURLs:@[file]];
         self.message=@"Shown in Finder. Open it in a code editor; TextEdit's smart quotes break the file. Changes apply when you save.";
     }
+}
+- (void)savePreferences:(id)patch { [self savePreferences:patch path:tana_settings_path()]; }
+- (void)savePreferences:(id)patch path:(NSString *)path
+{
+    if (![patch isKindOfClass:NSDictionary.class]) { self.message=@"Invalid settings."; return; }
+    NSData *data=[NSData dataWithContentsOfFile:path];
+    id decoded=data ? [NSJSONSerialization JSONObjectWithData:data options:NSJSONReadingMutableContainers error:NULL] : ([NSFileManager.defaultManager fileExistsAtPath:path] ? nil : [NSMutableDictionary dictionary]);
+    if (![decoded isKindOfClass:NSMutableDictionary.class] || (decoded[@"settings"] && ![decoded[@"settings"] isKindOfClass:NSDictionary.class]) || (decoded[@"shortcuts"] && ![decoded[@"shortcuts"] isKindOfClass:NSDictionary.class])) { self.message=@"Your settings file is invalid and was left unchanged. Open it to fix it first."; return; }
+    NSDictionary *changes=patch[@"settings"], *bindings=patch[@"shortcuts"];
+    if (![changes isKindOfClass:NSDictionary.class] || ![bindings isKindOfClass:NSDictionary.class]) { self.message=@"Invalid settings."; return; }
+    NSDictionary *ranges=@{@"swipeGain":@[@.4,@3],@"wheelGain":@[@.4,@3],@"pinchGain":@[@.4,@3],@"edgePanSensitivity":@[@.25,@3],@"edgePanDelay":@[@0,@.8],@"border.width":@[@.5,@12]};
+    NSMutableDictionary *settings=[[decoded[@"settings"] mutableCopy] autorelease] ?: [NSMutableDictionary dictionary];
+    for (NSString *key in changes) {
+        id v=changes[key]; BOOL valid=NO;
+        if (ranges[key]) valid=[v isKindOfClass:NSNumber.class] && CFGetTypeID((CFTypeRef)v)!=CFBooleanGetTypeID() && isfinite([v doubleValue]) && [v doubleValue]>=[ranges[key][0] doubleValue] && [v doubleValue]<=[ranges[key][1] doubleValue];
+        else if ([@[@"mouseMode",@"panMomentum"] containsObject:key]) valid=[v isKindOfClass:NSNumber.class] && CFGetTypeID((CFTypeRef)v)==CFBooleanGetTypeID();
+        else if ([key isEqual:@"gestureActivation"]) valid=[@[@"fn",@"unmodified"] containsObject:v];
+        else if ([key isEqual:@"autofocus"]) valid=[@[@"off",@"pointer-movement",@"after-scroll"] containsObject:v] && !tana_keyboard_mode(decoded);
+        else if ([key isEqual:@"pinchApps"]) { valid=[v isKindOfClass:NSArray.class]; if(valid) for(id app in v) if(![app isKindOfClass:NSString.class] || ![app length] || [app rangeOfCharacterFromSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].location!=NSNotFound) { valid=NO; break; } }
+        else if ([key hasPrefix:@"border."] && [@[@"border.active",@"border.activeEnd",@"border.inactive"] containsObject:key]) { double rgba[4]; valid=[v isKindOfClass:NSString.class] && TanaParseColor(v,rgba); }
+        if(!valid) { self.message=[NSString stringWithFormat:@"Invalid value for %@. Nothing was saved.",key]; return; }
+        if ([key hasPrefix:@"border."]) { if(settings[@"border"] && ![settings[@"border"] isKindOfClass:NSDictionary.class]) { self.message=@"The border settings are invalid; open the settings file to fix them."; return; } NSMutableDictionary *border=[[settings[@"border"] mutableCopy] autorelease] ?: [NSMutableDictionary dictionary]; border[[key substringFromIndex:7]]=v; settings[@"border"]=border; }
+        else settings[key]=v;
+    }
+    NSMutableDictionary *shortcuts=[[decoded[@"shortcuts"] mutableCopy] autorelease] ?: [NSMutableDictionary dictionary];
+    for (id key in bindings) { id v=bindings[key]; if(![key isKindOfClass:NSString.class] || ![key length] || ![v isKindOfClass:NSString.class] || (![[v lowercaseString] isEqual:@"disabled"] && !tana_parse_binding(v,key)) || (tana_keyboard_mode(decoded) && tana_accessible_shortcuts()[key])) { self.message=@"A shortcut is invalid or controlled by keyboard mode. Nothing was saved."; return; } shortcuts[key]=v; }
+    NSMutableDictionary *effective=[NSMutableDictionary dictionaryWithDictionary:hwm_default_shortcuts()];
+    [effective addEntriesFromDictionary:shortcuts];
+    for (NSString *key in bindings) {
+        TanaShortcutBinding *candidate=tana_parse_binding(bindings[key],key); if (!candidate) continue;
+        for (NSString *other in effective) {
+            if ([other isEqual:key]) continue;
+            TanaShortcutBinding *existing=tana_parse_binding(effective[other],other);
+            if (existing && existing.keyCode==candidate.keyCode && existing.modifiers==candidate.modifiers) { self.message=[NSString stringWithFormat:@"Shortcut %@ conflicts with %@. Nothing was saved.",key,other]; return; }
+        }
+    }
+    decoded[@"settings"]=settings; decoded[@"shortcuts"]=shortcuts;
+    NSError *error=nil; NSData *out=[NSJSONSerialization dataWithJSONObject:decoded options:NSJSONWritingPrettyPrinted error:&error];
+    [NSFileManager.defaultManager createDirectoryAtPath:path.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions:@0700} error:&error];
+    if(!out || ![out writeToFile:path options:NSDataWritingAtomic error:&error]) { self.message=error.localizedDescription ?: @"Could not save preferences."; return; }
+    chmod(path.fileSystemRepresentation,0600); self.message=@"Settings saved.";
+    if(!self.startup && [path isEqual:tana_settings_path()])
+        [NSNotificationCenter.defaultCenter postNotificationName:@"TanaSettingsSaved" object:self];
 }
 - (void)applyStyle:(BOOL)keyboard
 {

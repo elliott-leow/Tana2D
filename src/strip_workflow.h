@@ -2,6 +2,7 @@
 #define TANA_STRIP_WORKFLOW_H
 
 #include <stdbool.h>
+#include <stdint.h>
 
 struct view;
 struct window;
@@ -14,6 +15,10 @@ static bool hwm_workflow_action(const char *name);
  * leaves windows created after the snapshot in place. */
 static void hwm_undo_capture(void);
 static bool hwm_undo_restore(void);
+static void hwm_undo_cancel_drag(void) __attribute__((unused));
+static bool hwm_redo_restore(void) __attribute__((unused));
+static uint32_t hwm_undo_maximized(void) __attribute__((unused));
+static void hwm_undo_mark_maximized(uint32_t wid) __attribute__((unused));
 
 /* Call only for intentional focus changes, before hover/autofocus handling. */
 static void hwm_workflow_note_explicit_focus(struct window *window, struct view *view);

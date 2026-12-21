@@ -138,10 +138,11 @@ void ax_window_reread(AXUIElementRef element, uint32_t wid)
         struct window_reread *reread = calloc(1, sizeof(struct window_reread));
         reread->wid = wid;
 
-        enum { ROLE, SUBROLE, POSITION, SIZE, COUNT };
+        enum { ROLE, SUBROLE, POSITION, SIZE, MINIMIZED, FULLSCREEN, MODAL, COUNT };
         const void *names[COUNT] = {
             [ROLE] = kAXRoleAttribute, [SUBROLE] = kAXSubroleAttribute,
             [POSITION] = kAXPositionAttribute, [SIZE] = kAXSizeAttribute,
+            [MINIMIZED] = kAXMinimizedAttribute, [FULLSCREEN] = kAXFullscreenAttribute, [MODAL] = kAXModalAttribute,
         };
         CFArrayRef attributes = CFArrayCreate(NULL, names, COUNT, &kCFTypeArrayCallBacks);
         CFArrayRef values = NULL;
@@ -159,6 +160,10 @@ void ax_window_reread(AXUIElementRef element, uint32_t wid)
             } else if ((i == ROLE || i == SUBROLE) && CFGetTypeID(value) == CFStringGetTypeID()) {
                 CFStringRef *slot = i == ROLE ? &reread->role : &reread->subrole;
                 *slot = CFRetain(value);
+            } else if (CFGetTypeID(value) == CFBooleanGetTypeID()) {
+                if (i == MINIMIZED) reread->minimized = CFBooleanGetValue(value);
+                if (i == FULLSCREEN) reread->fullscreen = CFBooleanGetValue(value);
+                if (i == MODAL) reread->modal = CFBooleanGetValue(value);
             } else if (i == POSITION && CFGetTypeID(value) == AXValueGetTypeID()) {
                 position = AXValueGetValue(value, kAXValueTypeCGPoint, &reread->frame.origin);
             } else if (i == SIZE && CFGetTypeID(value) == AXValueGetTypeID()) {
@@ -173,7 +178,7 @@ void ax_window_reread(AXUIElementRef element, uint32_t wid)
         if (!timed_out) timed_out = AXUIElementIsAttributeSettable(element, kAXSizeAttribute, &resizable) == kAXErrorCannotComplete;
         reread->movable = movable;
         reread->resizable = resizable;
-        reread->answered = !timed_out;
+        reread->answered = !timed_out && read == kAXErrorSuccess && reread->role;
 
         event_loop_post(&g_event_loop, WINDOW_REREAD, reread, 0);
         CFRelease(element);

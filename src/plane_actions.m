@@ -7,6 +7,9 @@ static void hwm_plane_maximize(struct view *view)
 {
     struct window *window=hwm_action_window();
     if(!view || !window || hwm_paused || hwm_suspended) return;
+#ifdef HORIZONTAL_WM_H
+    hwm_reconnect_forget(window->id);
+#endif
     hwm_undo_capture();
     CGRect bounds=hwm_bounds(view);
     if(!view_find_window_node(view,window->id)) {

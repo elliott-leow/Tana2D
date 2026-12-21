@@ -18,7 +18,7 @@ static HWMPlaneCamera hwm_place_now(struct view *view)
 }
 static void hwm_record_place(struct view *view)
 {
-    if(!view || !hwm_view_live(view) || hwm_camera_animating || view->strip_scrolling ||
+    if(!view || !hwm_view_live(view) || hwm_mouse_browsing() || hwm_camera_animating || view->strip_scrolling ||
        hwm_plane_y_scrolling || hwm_plane_pointer_owned() || hwm_plane_gesture.active ||
        __atomic_load_n(&__pending_gesture,__ATOMIC_RELAXED)) return;
     hwm_history_visit(hwm_history_for(view),hwm_place_now(view));
@@ -200,6 +200,7 @@ static void hwm_drag_overview(struct view *view,bool enter)
     hwm_plane_set_camera(view,goal.x,goal.y,false);
     hwm_drag_camera_owned=false;
     hwm_drag_camera_x=goal.x; hwm_drag_camera_y=goal.y;
+    hwm_drag_edge_pan=(HWMPlaneEdgePan){0};
     hwm_drag_pointer_origin=hwm_drag_point;
     hwm_drag_world_origin=CGPointMake(goal.x+dx/goal.scale-grabX,goal.y+dy/goal.scale-grabY);
     if(hwm_drag_native) { hwm_drag_native_projected=true; hwm_drag_native_unscaled=false; }

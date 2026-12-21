@@ -275,7 +275,12 @@ static void hwm_plane_resize_tick(struct view *view,double now)
     CGRect limited=hwm_group_resize_limit(CGRectMake(target.x,target.y,target.width,target.height));
     CGSize size=CGSizeMake(round(limited.size.width),round(limited.size.height));
     if(!CGSizeEqualToSize(size,hwm_resize_requested)) {
-        if(!hwm_edge_changed) { hwm_undo_capture(); hwm_edge_changed=true; }
+        if(!hwm_edge_changed) {
+#ifdef HORIZONTAL_WM_H
+            hwm_reconnect_forget(w->id);
+#endif
+            hwm_undo_capture(); hwm_edge_changed=true;
+        }
         // Growing near the native display edge needs room for AppKit's size
         // constraint, but the visible projection stays under the same pointer.
         CGRect bounds=hwm_bounds(view),screen=hwm_screen(view); CGPoint anchor=w->frame.origin;

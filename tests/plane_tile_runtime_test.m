@@ -345,7 +345,14 @@ static void test_covered_windows_are_pushed_aside(void)
     struct window *w=tile_scene(1);
     place(&windows[2],1000,100,300,250);
     place(&windows[3],1312,0,300,900);
-    arrive(w,150,210,625,300); hold(w,.25); hwm_drag_release(&view,w);
+    arrive(w,150,210,625,300); hold(w,.25);
+    assert(hwm_tile_offer.effect_count==2 && test_preview_slot_count==4);
+    for(size_t i=0;i<2;i++) {
+        HWMPlaneRect r=hwm_tile_offer.effects[i].after;
+        assert(fabs(test_preview_slots[i+2].origin.x-(12+r.x))<1);
+        assert(fabs(test_preview_slots[i+2].origin.y-(51+r.y))<1);
+    }
+    hwm_drag_release(&view,w);
     assert(near_rect(w,606,0,594,900) && near_rect(&windows[1],0,0,594,900));
     assert(near_rect(&windows[2],1212,100,300,250));
     assert(near_rect(&windows[3],1524,0,300,900));
@@ -353,6 +360,17 @@ static void test_covered_windows_are_pushed_aside(void)
     actual[0].size=CGSizeMake(800,900); actual[1].size=CGSizeMake(594,900); clock_now+=1;
     assert(hwm_tile_split_tick(&view,clock_now));
     assert(near_rect(&windows[2],1000,100,300,250) && near_rect(&windows[3],1312,0,300,900));
+}
+static void test_changed_neighbor_rejects_stale_preview(void)
+{
+    struct window *w=tile_scene(1);
+    place(&windows[2],1000,100,300,250);
+    arrive(w,150,210,625,300); hold(w,.25);
+    assert(hwm_tile_offer.armed && hwm_tile_offer.effect_count==1);
+    windows[2].strip_world_x+=30;
+    assert(!hwm_tile_commit(&view,w));
+    assert(!strcmp(hwm_tile_reason,"preview-changed"));
+    assert(windows[2].strip_world_x==1030);
 }
 /* Fit to screen beside a split group pushes the group as one block: both
  * columns move together and it is still a group, filling a screen. */
@@ -457,9 +475,86 @@ static void benchmark_interactions(void)
     }
     printf("held snap: %d frames in %.3f ms\n",frames,1000.*(clock()-start)/CLOCKS_PER_SEC);
 }
+static void test_verified_split_skips_recheck(void)
+{
+    struct window *w=tile_scene(1);
+    arrive(w,150,210,625,300); hold(w,.25); hwm_drag_release(&view,w);
+    assert(hwm_tile_split.active);
+    int reads=bounds_reads;
+    clock_now+=.1;
+    for(int i=0;i<2;i++) {
+        windows[i].frame.size=CGSizeMake(594,900);
+        windows[i].strip_native_verified_at=clock_now;
+        windows[i].strip_native_verified_epoch=atomic_load(&hwm_zoom_epoch);
+        windows[i].strip_transform_dirty=windows[i].strip_plane_scaled=windows[i].strip_size_pending=false;
+    }
+    windows[1].strip_native_verified_epoch--;
+    assert(hwm_tile_split_tick(&view,clock_now) && hwm_tile_split.active);
+    windows[1].strip_native_verified_epoch++;
+    windows[1].frame.size.width=800;
+    assert(hwm_tile_split_tick(&view,clock_now) && hwm_tile_split.active);
+    windows[1].frame.size.width=594;
+    assert(!hwm_tile_split_tick(&view,clock_now) && !hwm_tile_split.active && bounds_reads==reads);
+}
+static void test_coalesced_drag_and_native_tile(void)
+{
+    struct window *w=tile_scene(1);
+    int prepared=test_prepared,shown=test_shown;
+    point_at(w,625,300); hold(w,.1);
+    assert(test_prepared==prepared+1 && !test_preview_visible && !hwm_tile_offer.armed);
+    hold(w,.13);
+    assert(test_shown==shown+1);
+    assert(hwm_tile_offer.armed && hwm_tile_offer.plan.moving==1);
+    hwm_drag_native=hwm_drag_native_moved=true;
+    hwm_drag_native_unscaled=false;
+    atomic_store(&hwm_drag_release_pending,true);
+    hwm_drag_release(&view,w);
+    assert(!hwm_drag_native_finishing && !hwm_drag_window && hwm_tile_split.active);
+    assert(near_rect(w,606,0,594,900));
+    w=tile_scene(.5);
+    point_at(w,625,300); hold(w,.23); assert(hwm_tile_offer.armed);
+    double first=hwm_tile_offer.plan.block.x;
+    place(&windows[2],88,200,300,250); hold(w,.02);
+    assert(first!=hwm_tile_offer.plan.block.x && hwm_tile_offer.plan.block.x==400);
+    hwm_drag_force_finalize(&view,false);
+    pair_scene(); nodes[1].window_list[0]=1;
+    hwm_plane_tile_screen(&view);
+    assert(!hwm_tile_split.active && !tile_raise_count);
+}
+
+/* A window pushed beyond the laptop edge can still have its grab point
+ * over another window. The shorter split dwell must not steal the pan. */
+static void test_edge_hold_over_target(void)
+{
+    struct window *w=tile_scene(1);
+    place(&windows[1],800,200,400,400);
+    arrive(w,150,210,1120,300);
+    hwm_drag_point=CGPointMake(12+1120,51+300);
+    hwm_drag_move=held_at;
+    for(int i=0;i<48;i++) {
+        clock_now+=1.0/120;
+        hwm_drag_autoscroll(&view,clock_now);
+        assert(!hwm_tile_offer.armed);
+    }
+    assert(view.strip_offset>10);
+    // Backing off inside the target restores normal tiling after a fresh pause.
+    hwm_drag_point.x-=25; hwm_drag_move_pending=true;
+    g_mouse_state.window=w; g_mouse_state.current_action=MOUSE_MODE_MOVE;
+    double stopped=view.strip_offset;
+    for(int i=0;i<36;i++) {
+        clock_now+=1.0/120;
+        hwm_drag_autoscroll(&view,clock_now);
+        if(i<10) assert(!hwm_tile_offer.armed);
+    }
+    assert(view.strip_offset==stopped && hwm_tile_offer.armed);
+}
+
 int main(int argc,char **argv)
 {
     if(argc==2 && !strcmp(argv[1],"--bench")) { benchmark_interactions(); return 0; }
+    test_edge_hold_over_target();
+    test_verified_split_skips_recheck();
+    test_coalesced_drag_and_native_tile();
     test_tile_screen_collects_visible_members_once();
     test_drag_frame_samples_intent_once();
     test_projected_native_pause_offers_without_more_motion();
@@ -481,6 +576,7 @@ int main(int argc,char **argv)
     test_the_other_side_is_painted_ahead();
     test_preview_columns_hold_still_while_the_camera_drifts();
     test_covered_windows_are_pushed_aside();
+    test_changed_neighbor_rejects_stale_preview();
     test_fit_to_screen_pushes_a_group_as_one();
     test_a_zoomed_out_pair_forms_where_it_covers_least();
     puts("pointer-aimed tiling, split groups, framing, push-aside and rollback tests passed");

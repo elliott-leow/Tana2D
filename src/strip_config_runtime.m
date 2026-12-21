@@ -15,6 +15,13 @@ static double hwm_config_file_mtime(void)
     struct stat info;
     return stat(hwm_config.path.fileSystemRepresentation,&info)==0 ? (double)info.st_mtimespec.tv_sec+info.st_mtimespec.tv_nsec*1e-9 : 0;
 }
+static void hwm_set_mouse_mode(bool enabled)
+{
+    if(atomic_load(&hwm_mouse_mode)==enabled) return;
+    if(!enabled && hwm_mouse_browsing()) hwm_browse_return(hwm_view());
+    atomic_store(&hwm_mouse_mode,enabled);
+    hwm_menu_status();
+}
 /* Returns false, leaving every setting as it was, when the file cannot be read. */
 static bool hwm_config_reload(bool announce)
 {
@@ -48,6 +55,10 @@ static bool hwm_config_reload(bool announce)
     hwm_magnetic_centering=[snapshot boolAt:@"magneticCentering" fallback:NO];
     hwm_auto_center=[snapshot boolAt:@"autoCenter" fallback:YES];
     hwm_pan_momentum=[snapshot boolAt:@"panMomentum" fallback:YES];
+    hwm_wheel_gain=[snapshot numberAt:@"wheelGain" fallback:1 minimum:.4 maximum:3];
+    hwm_edge_pan_delay=[snapshot numberAt:@"edgePanDelay" fallback:HWM_EDGE_PAN_DELAY minimum:0 maximum:.8];
+    hwm_edge_pan_sensitivity=[snapshot numberAt:@"edgePanSensitivity" fallback:1 minimum:.25 maximum:3];
+    hwm_set_mouse_mode([snapshot boolAt:@"mouseMode" fallback:NO]);
     NSString *gestureActivation=[[snapshot stringAt:@"gestureActivation" fallback:@"unmodified"] lowercaseString];
     atomic_store(&hwm_gesture_requires_fn,![gestureActivation isEqual:@"unmodified"]);
     if(![@[@"fn",@"unmodified"] containsObject:gestureActivation])
@@ -123,7 +134,6 @@ static bool hwm_config_reload(bool announce)
     [hwm_config_problems release]; hwm_config_problems=[problems copy];
     [snapshot release];
     hwm_wake();
-    dispatch_async(dispatch_get_main_queue(),^{ hwm_menu_refresh_bindings(); });
     return true;
 }
 /* Tana2D saved the file itself, and the snapshot already holds what it wrote.
@@ -389,6 +399,19 @@ static void hwm_apply_app_rule(struct window *w)
     w->strip_rule_anchor=g_window_manager.focused_window_id;
     event_loop_post(&g_event_loop,HORIZONTAL_INPUT,(void *)(uintptr_t)w->id,HWM_APPLY_RULE);
 }
+static void hwm_toggle_mouse_mode(void)
+{
+    BOOL enabled=!atomic_load(&hwm_mouse_mode);
+    double before=hwm_config_file_mtime();
+    NSError *error=nil;
+    if(![hwm_config setSetting:@(enabled) forKey:@"mouseMode" error:&error]) {
+        warn("Tana2D: cannot save mouse mode: %s\n",error.localizedDescription.UTF8String);
+        hwm_hud(@"Could not save Mouse Mode"); return;
+    }
+    hwm_config_saved(before);
+    hwm_set_mouse_mode(enabled);
+    hwm_hud(enabled ? @"Mouse Mode on   ·   Click the mouse in the menu bar to browse" : @"Mouse Mode off");
+}
 /* Give the focused application the two-finger pinch over its content, or
  * take it back for the plane; saved in settings.pinchApps. */
 static void hwm_pinch_app_toggle(void)
@@ -441,6 +464,7 @@ static bool hwm_plane_direction_action(const char *name)
     struct view *view=hwm_view(); struct window *window=hwm_action_window();
     if(hwm_paused || hwm_suspended || !view || !window || !view_find_window_node(view,window->id)) return true;
     if(moving) {
+        hwm_reconnect_forget(window->id);
         hwm_undo_capture();
         hwm_group_drag_begin(view,window);
         double was_x=window->strip_world_x,was_y=window->strip_world_y;
@@ -516,7 +540,7 @@ static bool hwm_named_action_requires_navigation_flush(const char *name)
        !strcmp(name,"full") || !strcmp(name,"center") || !strcmp(name,"home") || !strcmp(name,"pause") ||
        !strcmp(name,"reflow") || !strcmp(name,"close") || !strcmp(name,"terminal") || !strcmp(name,"browser") ||
        !strcmp(name,"swap-left") || !strcmp(name,"swap-right") || !strcmp(name,"float-alt") || !strcmp(name,"full-alt") || !strcmp(name,"terminal-keypad") ||
-       !strcmp(name,"full-keypad") || !strcmp(name,"undo") || !strcmp(name,"preset-width") ||
+       !strcmp(name,"full-keypad") || !strcmp(name,"undo") || !strcmp(name,"redo") || !strcmp(name,"preset-width") ||
        !strcmp(name,"previous") || !strcmp(name,"utility-mark") || !strcmp(name,"utility") ||
        !strcmp(name,"mark") || !strcmp(name,"jump-mark") || !strcmp(name,"find-window") || !strcmp(name,"tidy")) return true;
     return !strncmp(name,"exec:",5) || !strncmp(name,"jump:",5) || !strncmp(name,"goto:",5) ||
@@ -533,6 +557,7 @@ static bool hwm_named_action(const char *name)
         if(!hwm_paused && !hwm_suspended) hwm_drag_overview(hwm_view(),!strcmp(name,"drag-overview"));
         return true;
     }
+    if(!strcmp(name,"mouse-mode")) { hwm_toggle_mouse_mode(); return true; }
     if(hwm_plane_direction_action(name)) return true;
     // Old strip and repacking commands have no meaning on the plane.
     if(!strncmp(name,"strip-",6) || !strncmp(name,"send-strip-",11) ||
@@ -564,12 +589,12 @@ static bool hwm_named_action(const char *name)
     if(strcmp(name,"pinch-app")==0) { hwm_pinch_app_toggle(); return true; }
     if(strcmp(name,"maximize")==0) {
         struct window *w=hwm_action_window();
-        if(w && hwm_workflow_undo.maximized==w->id && hwm_undo_restore()) {
+        if(w && hwm_undo_maximized()==w->id && hwm_undo_restore()) {
             hwm_hud(@"Restored previous layout"); return true;
         }
         if(w && !hwm_paused && !hwm_suspended) {
             hwm_plane_maximize(hwm_view());
-            if(hwm_workflow_undo.valid) hwm_workflow_undo.maximized=w->id;
+            hwm_undo_mark_maximized(w->id);
         }
         return true;
     }
@@ -577,7 +602,9 @@ static bool hwm_named_action(const char *name)
         if(hwm_paused || hwm_suspended) return true;
         hwm_plane_pointer_finish(false);
         // Toggle: zoom out to the whole workspace, or back to the focused window at 100%.
-        if(atomic_load(&hwm_workspace_browsing)) { hwm_plane_actual_size(hwm_view()); return true; }
+        if(atomic_load(&hwm_workspace_browsing)) { hwm_browse_return(hwm_view()); return true; }
+        hwm_planes_follow_cursor(true);
+        if(atomic_load(&hwm_plane_hidden) || mission_control_is_active()) return true;
         hwm_hold_focus(); hwm_plane_fit_all(hwm_view()); return true;
     }
     if(strcmp(name,"fit-all")==0) { hwm_plane_pointer_finish(false); hwm_plane_fit_all(hwm_view()); return true; }
@@ -610,6 +637,7 @@ static bool hwm_named_action(const char *name)
         struct view *view=hwm_view(); struct window *w=hwm_action_window();
         if(view && w) hwm_hud([NSString stringWithFormat:@"Width %.0f%%",100*w->strip_width/hwm_bounds(view).size.width]);
     }
+    if(handled && strcmp(name,"redo")==0) hwm_hud(@"Arrangement redone");
     if(handled && strcmp(name,"undo")==0) hwm_hud(@"Arrangement restored");
     if(handled && strcmp(name,"tabs")==0) hwm_hud(@"Stack / tabs toggled");
     return handled;

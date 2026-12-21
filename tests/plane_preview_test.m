@@ -2,12 +2,10 @@
  * renderer, including movement-cache work and click-through behavior. */
 #define main border_boundary_harness_main
 #define hwm_now boundary_constant_now
-#define hstrip_spring_progress boundary_spring_progress
 #define SLSSetMouseEventEnableFlags boundary_mouse_flags
 #include "plane_border_test.m"
 #undef main
 #undef hwm_now
-#undef hstrip_spring_progress
 #undef SLSSetMouseEventEnableFlags
 #include "../src/strip_geometry.h"
 #include "../src/plane_geometry.h"
@@ -15,7 +13,6 @@
 static double preview_clock=1;
 static double hwm_now(void) { return preview_clock; }
 static double horizontal_ease(double t) { return hstrip_ease(t); }
-static double hwm_motion_scale=1;
 static CGRect hwm_preview_from,hwm_preview_target,hwm_preview_current;
 static double hwm_preview_start,hwm_preview_alpha,hwm_preview_alpha_from,hwm_preview_alpha_start;
 static bool hwm_preview_visible,hwm_preview_hiding;
@@ -28,6 +25,8 @@ static CGError SLSSetMouseEventEnableFlags(int cid,uint32_t wid,bool enabled)
 static bool defer_preview; static void (*held_preview)(void *);
 static void preview_schedule(void (*work)(void *)) { if(defer_preview) held_preview=work; else work(NULL); }
 #define HWM_PREVIEW_SCHEDULE(work) preview_schedule(work)
+static int preview_batches;
+static void hwm_batch_end_as(bool deferred) { assert(deferred); ++preview_batches; hwm_batch_end(); }
 #include "../src/plane_preview.m"
 
 /* With a 12-point gutter a seam is a 4-point line in the gutter's middle,
@@ -54,9 +53,10 @@ int main(void) { @autoreleasepool {
         assert(CGRectEqualToRect(hwm_preview_current,right_seam(frame)));
     }
     assert(shape_calls==shapes && hwm_preview_draws==draws && move_calls==241);
-    /* A stationary preview does not issue more movement or raster work. */
+    /* A stationary preview never flushes an empty batch behind a drag. */
+    int sent=preview_batches; assert(hwm_preview_alpha==1);
     for(int i=0;i<120;i++) { preview_clock+=1.0/120; hwm_preview_render(preview_clock); }
-    assert(move_calls==241 && hwm_preview_draws==draws);
+    assert(move_calls==241 && hwm_preview_draws==draws && preview_batches==sent);
     /* Gaining a contact paints the other surface off the frame thread. Until
      * that lands the surface on screen keeps following the pointer. */
     uint32_t first=hwm_preview_id;
@@ -91,7 +91,8 @@ int main(void) { @autoreleasepool {
         if(hwm_preview_draws>before) assert(hwm_preview_job.canvas.width==12 && hwm_preview_job.canvas.height<=196);
         assert(hwm_preview_current.size.width==12 && hwm_preview_current.origin.x==frame.origin.x+400);
     }
-    assert(hwm_preview_draws>sliding); // A seam of a new length is still drawn as it is.
+    assert(hwm_preview_draws>sliding && hwm_preview_draws-sliding<=7);
+    assert(hwm_preview_current.size.height==137); // Follows every point despite paint reuse.
     // No seam left: nothing to show.
     hwm_preview_snap_show(frame,NULL,0,12); assert(hwm_preview_hiding);
     hwm_preview_hide(); preview_clock+=.1; hwm_preview_render(preview_clock);
@@ -136,7 +137,14 @@ int main(void) { @autoreleasepool {
     [bitmap release];CGImageRelease(rendered);CGContextRelease(canvas);
     CGRect halves[]={CGRectMake(0,0,594,900),CGRectMake(606,0,594,900)};
     const char labels[2][HWM_PREVIEW_LABEL]={"Firefox","Ghostty"};
+    hwm_preview_hide_immediately(); draws=hwm_preview_draws;
+    hwm_preview_split_prepare(halves,2,0,labels);
+    hwm_preview_collect();
+    assert(!hwm_preview_visible && hwm_preview_draws==draws+1);
+    hwm_preview_split_prepare(halves,2,0,labels);
+    assert(hwm_preview_draws==draws+1);
     hwm_preview_split_show(halves,2,0,labels); preview_clock+=.3; hwm_preview_render(preview_clock);
+    assert(hwm_preview_draws==draws+1); // The offer needs no new paint.
     assert(hwm_preview_split_mode && hwm_preview_surface()->drawn.split);
     assert(hwm_preview_surface()->drawn.slot_count==2 && !strcmp(hwm_preview_surface()->drawn.labels[1],"Ghostty"));
     draws=hwm_preview_draws;

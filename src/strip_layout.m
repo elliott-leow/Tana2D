@@ -64,12 +64,12 @@ static void hwm_batch_present_as(bool deferred)
     hwm_batch_updates=false; hwm_batch_open=false;
     scripting_addition_batch_set_barrier(NULL);
 }
-static void hwm_batch_present(void) { hwm_batch_present_as(false); }
-static void hwm_batch_end(void)
+static void hwm_batch_end_as(bool deferred)
 {
     if(hwm_batch_depth>0) --hwm_batch_depth;
-    if(!hwm_batch_depth && !hwm_batch_hold && hwm_batch_open) hwm_batch_present();
+    if(!hwm_batch_depth && !hwm_batch_hold && hwm_batch_open) hwm_batch_present_as(deferred);
 }
+static void hwm_batch_end(void) { hwm_batch_end_as(false); }
 static void hwm_batch_release(void)
 {
     hwm_batch_hold=false;

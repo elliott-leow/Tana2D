@@ -24,6 +24,7 @@ static NSScreen *hwm_pointer_screen(void)
     return [NSScreen mainScreen] ?: [[NSScreen screens] firstObject];
 }
 
+static const CGFloat TanaPanelRadius=14, TanaPanelPadding=16, TanaBodySize=14;
 static NSVisualEffectView *hwm_glass(NSRect frame,CGFloat radius)
 {
     NSVisualEffectView *glass=[[[NSVisualEffectView alloc] initWithFrame:frame] autorelease];
@@ -33,7 +34,7 @@ static NSVisualEffectView *hwm_glass(NSRect frame,CGFloat radius)
     glass.material=opaque ? NSVisualEffectMaterialWindowBackground : NSVisualEffectMaterialHUDWindow;
     glass.blendingMode=opaque ? NSVisualEffectBlendingModeWithinWindow : NSVisualEffectBlendingModeBehindWindow;
     glass.state=NSVisualEffectStateActive; glass.wantsLayer=YES;
-    glass.layer.cornerRadius=radius; glass.layer.masksToBounds=YES;
+    glass.layer.cornerCurve=kCACornerCurveContinuous; glass.layer.cornerRadius=radius; glass.layer.masksToBounds=YES;
     if(opaque) glass.layer.backgroundColor=[NSColor colorWithCalibratedWhite:.12 alpha:1].CGColor;
     glass.layer.borderWidth=hwm_accessibility_high_contrast() ? 2 : 1;
     glass.layer.borderColor=[NSColor colorWithCalibratedWhite:1 alpha:hwm_accessibility_high_contrast() ? .72 : .14].CGColor;
@@ -50,28 +51,31 @@ static NSVisualEffectView *hwm_glass(NSRect frame,CGFloat radius)
 + (instancetype)shared;
 - (void)show:(NSString *)text;
 @end
-static const CGFloat TanaHUDMargin=18; // Room for the pill's shadow.
+static const CGFloat TanaHUDMargin=18, TanaHUDHeight=40;
 @implementation TanaHUD
 + (instancetype)shared { static TanaHUD *instance; if(!instance) instance=[TanaHUD new]; return instance; }
 - (void)show:(NSString *)text
 {
     if(!text.length) return;
     if(!self.panel) {
-        self.panel=[[[NSPanel alloc] initWithContentRect:NSMakeRect(0,0,200,40) styleMask:NSWindowStyleMaskBorderless|NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO] autorelease];
+        // AppKit resizes a new content view to the panel immediately. Include
+        // the shadow margin from the start so resizing preserves all four insets.
+        NSRect bounds=NSMakeRect(0,0,200+2*TanaHUDMargin,TanaHUDHeight+2*TanaHUDMargin);
+        self.panel=[[[NSPanel alloc] initWithContentRect:bounds styleMask:NSWindowStyleMaskBorderless|NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO] autorelease];
         /* The shadow belongs to a layer that fades and rises with the pill;
          * a window-server shadow would sit still at full strength. */
         self.panel.opaque=NO; self.panel.backgroundColor=NSColor.clearColor; self.panel.hasShadow=NO;
         self.panel.ignoresMouseEvents=YES; self.panel.level=NSStatusWindowLevel;
         self.panel.collectionBehavior=NSWindowCollectionBehaviorCanJoinAllSpaces|NSWindowCollectionBehaviorStationary|NSWindowCollectionBehaviorIgnoresCycle;
-        NSView *container=[[[NSView alloc] initWithFrame:NSMakeRect(0,0,200+2*TanaHUDMargin,40+2*TanaHUDMargin)] autorelease];
+        NSView *container=[[[NSView alloc] initWithFrame:bounds] autorelease];
         container.wantsLayer=YES;
         container.layer.shadowColor=NSColor.blackColor.CGColor; container.layer.shadowOpacity=.32;
         container.layer.shadowRadius=10; container.layer.shadowOffset=CGSizeMake(0,-3);
         self.panel.contentView=container;
-        NSVisualEffectView *glass=hwm_glass(NSMakeRect(TanaHUDMargin,TanaHUDMargin,200,40),14);
+        NSVisualEffectView *glass=hwm_glass(NSInsetRect(bounds,TanaHUDMargin,TanaHUDMargin),TanaPanelRadius);
         [container addSubview:glass];
         self.label=[NSTextField labelWithString:@""];
-        self.label.font=[NSFont systemFontOfSize:14 weight:NSFontWeightMedium]; self.label.textColor=NSColor.whiteColor;
+        self.label.font=[NSFont systemFontOfSize:TanaBodySize weight:NSFontWeightMedium]; self.label.textColor=NSColor.whiteColor;
         self.label.alignment=NSTextAlignmentCenter; self.label.lineBreakMode=NSLineBreakByTruncatingMiddle;
         [glass addSubview:self.label];
     }
@@ -84,9 +88,8 @@ static const CGFloat TanaHUDMargin=18; // Room for the pill's shadow.
         fade.type=kCATransitionFade; fade.duration=.12;
         [self.label.layer addAnimation:fade forKey:@"text"];
     }
-    CGFloat width=fmax(1,fmin(fmax(1,visible.size.width-24),ceil([self.label.attributedStringValue size].width)+44));
-    NSRect frame=NSInsetRect(NSMakeRect(NSMidX(visible)-width/2,NSMinY(visible)+56,width,40),-TanaHUDMargin,-TanaHUDMargin);
-    self.label.frame=NSMakeRect(16,10,width-32,20);
+    CGFloat width=fmax(1,fmin(visible.size.width-2*TanaHUDMargin,ceil([self.label.attributedStringValue size].width)+44));
+    NSRect frame=NSInsetRect(NSMakeRect(round(NSMidX(visible)-width/2),NSMinY(visible)+56,width,TanaHUDHeight),-TanaHUDMargin,-TanaHUDMargin);
     BOOL reduce=[NSWorkspace sharedWorkspace].accessibilityDisplayShouldReduceMotion;
     CALayer *layer=self.panel.contentView.layer;
     BOOL visibleNow=self.panel.visible && layer.presentationLayer.opacity>.05;
@@ -96,9 +99,10 @@ static const CGFloat TanaHUDMargin=18; // Room for the pill's shadow.
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     if(!NSEqualRects(self.panel.frame,frame)) {
         [self.panel setFrame:frame display:NO];
-        CGPathRef shadow=CGPathCreateWithRoundedRect(CGRectMake(TanaHUDMargin,TanaHUDMargin,width,40),14,14,NULL);
+        CGPathRef shadow=CGPathCreateWithRoundedRect(self.label.superview.frame,TanaPanelRadius,TanaPanelRadius,NULL);
         layer.shadowPath=shadow; CGPathRelease(shadow);
     }
+    self.label.frame=NSInsetRect(self.label.superview.bounds,TanaPanelPadding,10);
     self.panel.alphaValue=1;
     CGFloat from=visibleNow ? layer.presentationLayer.opacity : 0;
     [layer removeAnimationForKey:@"hide"];
@@ -196,6 +200,8 @@ static NSInteger hwm_fuzzy_score(NSString *query,NSString *candidate) { return h
  * commands: rows keep the order given (most recently used first) until a
  * query is typed, and what is chosen is not a command to remember. */
 @property(nonatomic) BOOL windows;
+@property(nonatomic,copy) void (^matches)(NSArray *rows,NSInteger selected);
+- (void)publishMatches;
 + (instancetype)shared;
 - (void)toggleWithCommands:(NSArray *)commands run:(void (^)(NSString *name))run;
 - (void)toggleWithCommands:(NSArray *)commands windows:(BOOL)windows run:(void (^)(NSString *name))run;
@@ -266,6 +272,7 @@ static const NSInteger TanaPaletteVisible=9;
     if(_selected==selected) return;
     _selected=selected; [self setNeedsDisplay:YES];
     [self.owner moveHighlightAnimated:YES];
+    [self.owner publishMatches];
     NSAccessibilityPostNotification(self,NSAccessibilitySelectedChildrenChangedNotification);
     NSAccessibilityPostNotification(self,NSAccessibilityLayoutChangedNotification);
 }
@@ -278,8 +285,8 @@ static const NSInteger TanaPaletteVisible=9;
     /* The selection itself is a separate layer-backed view behind this one,
      * so moving it animates without redrawing any text. */
     NSColor *dim=[NSColor colorWithCalibratedWhite:1 alpha:contrast ? .92 : .78];
-    NSDictionary *title=@{NSFontAttributeName:[NSFont systemFontOfSize:14],NSForegroundColorAttributeName:dim};
-    NSDictionary *strong=@{NSFontAttributeName:[NSFont systemFontOfSize:14 weight:NSFontWeightSemibold],NSForegroundColorAttributeName:NSColor.whiteColor};
+    NSDictionary *title=@{NSFontAttributeName:[NSFont systemFontOfSize:TanaBodySize],NSForegroundColorAttributeName:dim};
+    NSDictionary *strong=@{NSFontAttributeName:[NSFont systemFontOfSize:TanaBodySize weight:NSFontWeightSemibold],NSForegroundColorAttributeName:NSColor.whiteColor};
     NSDictionary *hint=@{NSFontAttributeName:[NSFont monospacedSystemFontOfSize:12 weight:NSFontWeightRegular],NSForegroundColorAttributeName:[NSColor colorWithCalibratedWhite:1 alpha:contrast ? .9 : .55]};
     NSInteger first=[self first];
     for(NSInteger i=first;i<(NSInteger)self.rows.count && i<first+TanaPaletteVisible;i++) {
@@ -363,11 +370,11 @@ static const NSInteger TanaPaletteVisible=9;
     self.panel.opaque=NO; self.panel.backgroundColor=NSColor.clearColor; self.panel.hasShadow=YES;
     self.panel.level=NSStatusWindowLevel+2; self.panel.floatingPanel=YES; self.panel.hidesOnDeactivate=NO;
     self.panel.collectionBehavior=NSWindowCollectionBehaviorCanJoinAllSpaces|NSWindowCollectionBehaviorFullScreenAuxiliary|NSWindowCollectionBehaviorIgnoresCycle;
-    NSVisualEffectView *glass=hwm_glass(NSMakeRect(0,0,TanaPaletteWidth,TanaPaletteHeader),16);
+    NSVisualEffectView *glass=hwm_glass(NSMakeRect(0,0,TanaPaletteWidth,TanaPaletteHeader),TanaPanelRadius);
     self.panel.contentView=glass;
     self.field=[[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
     self.field.bordered=NO; self.field.drawsBackground=NO; self.field.focusRingType=NSFocusRingTypeNone;
-    self.field.font=[NSFont systemFontOfSize:20 weight:NSFontWeightLight]; self.field.textColor=NSColor.whiteColor;
+    self.field.font=[NSFont systemFontOfSize:20 weight:NSFontWeightRegular]; self.field.textColor=NSColor.whiteColor;
     self.field.placeholderString=@"Run a Tana2D command…"; self.field.delegate=self;
     self.field.accessibilityLabel=@"Search Tana2D commands";
     self.field.accessibilityHelp=@"Type to filter commands. Use Up and Down Arrow to choose a command, then Return to run it.";
@@ -398,8 +405,12 @@ static const NSInteger TanaPaletteVisible=9;
             [[self.panel animator] setFrame:frame display:YES];
         } completionHandler:nil];
     } else [self.panel setFrame:frame display:YES];
-    self.field.frame=NSMakeRect(20,height-TanaPaletteHeader+14,MAX(1,width-40),28);
-    self.list.frame=NSMakeRect(0,4,width,MIN(rows*TanaPaletteRow,MAX(1,height-TanaPaletteHeader-4)));
+    // The window animator changes the content bounds over time. Lay out in
+    // the current bounds and let the autoresizing masks follow each step.
+    // Using the destination here would apply the size change twice.
+    NSRect bounds=self.panel.contentView.bounds;
+    self.field.frame=NSMakeRect(20,NSHeight(bounds)-TanaPaletteHeader+14,MAX(1,NSWidth(bounds)-40),28);
+    self.list.frame=NSMakeRect(0,4,NSWidth(bounds),MAX(1,NSHeight(bounds)-TanaPaletteHeader-8));
     [self moveHighlightAnimated:NO];
 }
 /* The selection glides between rows instead of jumping, which keeps the eye on
@@ -421,6 +432,10 @@ static const NSInteger TanaPaletteVisible=9;
         context.timingFunction=[CAMediaTimingFunction functionWithControlPoints:.22 :1 :.36 :1];
         [[self.highlight animator] setFrame:frame];
     } completionHandler:nil];
+}
+- (void)publishMatches
+{
+    if(self.matches) self.matches(self.list.query.length ? self.list.rows : @[],self.list.selected);
 }
 - (void)filter
 {
@@ -449,7 +464,9 @@ static const NSInteger TanaPaletteVisible=9;
      * key, so opening the palette aborts with an NSUndefinedKeyException. */
     NSMutableArray *rows=[NSMutableArray arrayWithCapacity:scored.count];
     for(NSArray *scoredCommand in scored) [rows addObject:scoredCommand[1]];
-    self.list.query=query; self.list.rows=rows; self.list.selected=0;
+    self.list.query=query; self.list.rows=rows;
+    if(self.list.selected) self.list.selected=0;
+    else [self publishMatches];
     NSString *noun=self.windows ? @"windows" : @"commands";
     NSString *announcement=self.list.rows.count ? [NSString stringWithFormat:@"%ld %@ available",(long)self.list.rows.count,noun] : [NSString stringWithFormat:@"No matching %@",noun];
     NSAccessibilityPostNotificationWithUserInfo(self.field,NSAccessibilityAnnouncementRequestedNotification,@{NSAccessibilityAnnouncementKey:announcement,NSAccessibilityPriorityKey:@(NSAccessibilityPriorityLow)});
@@ -464,6 +481,7 @@ static const NSInteger TanaPaletteVisible=9;
     if(self.panel.visible && self.windows==windows) { [self close]; return; }
     if(!self.panel) [self build];
     BOOL switching=self.panel.visible;
+    if(self.matches) { self.matches(@[],0); self.matches=nil; }
     self.windows=windows;
     self.field.placeholderString=windows ? @"Find a window…    ⌥ Return to summon" : @"Run a Tana2D command…";
     self.field.accessibilityLabel=windows ? @"Search windows" : @"Search Tana2D commands";
@@ -490,6 +508,7 @@ static const NSInteger TanaPaletteVisible=9;
      * the command runs, so no fade may keep this panel key. */
     self.list.pressValid=NO;
     if(!self.panel.visible) return;
+    if(self.matches) { self.matches(@[],0); self.matches=nil; }
     [self.panel orderOut:nil]; self.run=nil;
 }
 - (void)activate:(NSInteger)row

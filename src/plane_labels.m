@@ -41,7 +41,7 @@ static dispatch_queue_t hwm_label_queue(void)
 }
 #endif
 /* What a pill says, and the widest it may be in points. */
-typedef struct { char text[HWM_LABEL_TEXT]; pid_t pid; double limit; } HWMLabelContent;
+typedef struct { char text[HWM_LABEL_TEXT]; pid_t pid; double limit; bool iconOnly; } HWMLabelContent;
 typedef struct {
     uint32_t id; CGContextRef context;
     CGSize size;      // The pill as drawn; its surface is exactly this.
@@ -139,11 +139,11 @@ static bool hwm_label_paint(HWMLabel *l,HWMLabelJob *job)
     CGImageRef icon=hwm_label_icon(job->content.pid);
     NSFont *font=[NSFont systemFontOfSize:12.5 weight:NSFontWeightMedium];
     NSMutableParagraphStyle *style=[[NSMutableParagraphStyle new] autorelease];
-    style.lineBreakMode=NSLineBreakByTruncatingTail;
+    style.lineBreakMode=NSLineBreakByTruncatingMiddle;
     NSDictionary *attributes=@{NSFontAttributeName:font,NSForegroundColorAttributeName:NSColor.whiteColor,NSParagraphStyleAttributeName:style};
     // The overview's caption pill: icon at 8, words from 32, 12 to spare at the end.
     double inset=icon ? 32 : 12,trail=12;
-    double natural=text.length ? ceil([text sizeWithAttributes:attributes].width)+inset+trail : HWM_LABEL_HEIGHT;
+    double natural=text.length && !(job->content.iconOnly && icon) ? ceil([text sizeWithAttributes:attributes].width)+inset+trail : HWM_LABEL_HEIGHT;
     double width=fmin(natural,job->content.limit);
     // Too narrow for a few letters: the icon alone, in a circle.
     bool words=text.length && width-inset-trail>=24;
@@ -299,12 +299,12 @@ static bool hwm_label_paint_blocked(const HWMLabel *l,const HWMLabelContent *wan
 {
     const HWMLabelContent *failed=&l->paint_failed_want;
     return l->paint_failed>0 && (l->paint_empty || now-l->paint_failed<1) &&
-           failed->pid==want->pid && failed->limit==want->limit && !strcmp(failed->text,want->text);
+           failed->pid==want->pid && failed->iconOnly==want->iconOnly && failed->limit==want->limit && !strcmp(failed->text,want->text);
 }
 /* Still right for what the window wants shown. */
 static bool hwm_label_fits(const HWMLabelFace *f,const HWMLabelContent *want)
 {
-    if(!f->painted || f->scale_generation!=hwm_surface_scale_generation || f->drawn.pid!=want->pid || strcmp(f->drawn.text,want->text)) return false;
+    if(!f->painted || f->scale_generation!=hwm_surface_scale_generation || f->drawn.pid!=want->pid || f->drawn.iconOnly!=want->iconOnly || strcmp(f->drawn.text,want->text)) return false;
     if(f->size.width>want->limit+.5) return false;
     // A truncated pill (or the icon alone) is drawn again when its room changes.
     return !(f->size.width<f->natural-.5 && f->drawn.limit!=want->limit);
@@ -360,7 +360,7 @@ static HWMLabel *hwm_label_claim(uint32_t wid,double now,bool *ok)
 }
 /* `top`: the highest a pill may sit, below the band where a click is still
  * the window's own title bar, so a click on a name always means its window. */
-typedef struct { uint32_t wid; CGRect frame; double top; pid_t pid; char text[HWM_LABEL_TEXT]; } HWMLabelTarget;
+typedef struct { uint32_t wid; CGRect frame; double top; pid_t pid; char text[HWM_LABEL_TEXT]; bool iconOnly; } HWMLabelTarget;
 static bool hwm_label_show(HWMLabel *l,const HWMLabelTarget *t,CGRect screen,double alpha,double now)
 {
     CGRect visible=CGRectIntersection(t->frame,screen);
@@ -369,7 +369,7 @@ static bool hwm_label_show(HWMLabel *l,const HWMLabelTarget *t,CGRect screen,dou
     if(room<HWM_LABEL_HEIGHT || CGRectIsNull(visible) || top+HWM_LABEL_HEIGHT+HWM_LABEL_MARGIN>CGRectGetMaxY(visible) || !t->text[0])
         return hwm_label_hide(l,now,false);
     l->seen=now;
-    HWMLabelContent want; memcpy(want.text,t->text,sizeof(want.text)); want.pid=t->pid;
+    HWMLabelContent want; memcpy(want.text,t->text,sizeof(want.text)); want.pid=t->pid; want.iconOnly=t->iconOnly;
     want.limit=fmax(HWM_LABEL_HEIGHT,floor(room/HWM_LABEL_STEP)*HWM_LABEL_STEP);
     bool ok=true;
     int f=l->front;
@@ -467,7 +467,7 @@ static void hwm_plane_labels_ordered(uint32_t wid)
 #ifndef HWM_LABELS_CORE_ONLY
 /* What a window's pill says: its title, or its application's name until the
  * title arrives (or when it has none). Titles are fetched off this thread. */
-static bool hwm_plane_label_text(struct window *w,double now,char *out,size_t size)
+static bool hwm_plane_label_text(struct window *w,double now,char *out,size_t size,bool compact)
 {
     bool stale=false;
     NSString *title=hwm_ax_title_peek(w->id,&stale);
@@ -492,6 +492,24 @@ static bool hwm_plane_label_text(struct window *w,double now,char *out,size_t si
         title=hwm_ax_title(w->id,w->ref,title ?: @"",now,^(uint32_t wid,NSString *fetched_title) { (void)wid; (void)fetched_title; hwm_wake(); });
     }
     if(title.length) {
+        if(compact && w->application->name) {
+            NSString *app=@(w->application->name);
+            // Browser and editor titles commonly repeat the app name.
+            for(NSString *separator in @[@" — ",@" – ",@" - ",@" | "]) {
+                NSString *suffix=[separator stringByAppendingString:app];
+                if([title hasSuffix:suffix] && title.length>suffix.length) {
+                    title=[title substringToIndex:title.length-suffix.length]; break;
+                }
+                if([title hasPrefix:[app stringByAppendingString:separator]] && title.length>suffix.length) {
+                    title=[title substringFromIndex:suffix.length]; break;
+                }
+            }
+            if(title.length>34) {
+                NSRange left=[title rangeOfComposedCharacterSequencesForRange:NSMakeRange(0,19)];
+                NSRange right=[title rangeOfComposedCharacterSequencesForRange:NSMakeRange(title.length-13,13)];
+                title=[NSString stringWithFormat:@"%@…%@",[title substringWithRange:left],[title substringWithRange:right]];
+            }
+        }
         if(title.length>150) title=[title substringWithRange:[title rangeOfComposedCharacterSequencesForRange:NSMakeRange(0,150)]];
         if([title getCString:out maxLength:size encoding:NSUTF8StringEncoding] && out[0]) return true;
     }
@@ -523,8 +541,8 @@ static bool hwm_plane_labels_tick(struct view *view,double now)
         // Only the leading labels need full titles while sweeping. Their
         // surfaces still move in the same transaction as the windows.
         bool fast=hwm_plane_gesture.active && hypot(hwm_pan_raw_x-hwm_rendered_offset,hwm_pan_raw_y-hwm_rendered_camera_y)*hwm_plane_scale>12;
-        bool compact=hwm_plane_scale<.3 || fast;
-        if(compact && !fast) SLSGetCurrentCursorLocation(g_connection,&cursor);
+        bool compact=hwm_plane_scale<.45 || fast;
+        if(compact && !fast && !hwm_camera_animating) SLSGetCurrentCursorLocation(g_connection,&cursor);
         for(struct window_node *n=window_node_find_first_leaf(view->root);n;n=window_node_find_next_leaf(n)) {
             for(int j=0;j<n->window_count;j++) {
                 struct window *w=hwm_tile(n->window_list[j]);
@@ -550,12 +568,11 @@ static bool hwm_plane_labels_tick(struct view *view,double now)
         for(size_t i=0;i<count;i++) {
             struct window *w=selected[i].window;
             HWMLabelTarget *t=&targets[used];
-            /* At very small scales the application name is easier to scan;
-             * the window under the pointer retains its full title. */
-            if(compact && !selected[i].hovered && w->id!=g_window_manager.focused_window_id &&
-               w->application->name && w->application->name[0])
+            // Keep the name for a missing icon. Hover always gets the full title.
+            t->iconOnly=hwm_plane_scale<.2 && !selected[i].hovered && !hwm_group_is_marked(w->id);
+            if((t->iconOnly || fast) && w->application->name && w->application->name[0])
                 strlcpy(t->text,w->application->name,sizeof(t->text));
-            else if(!hwm_plane_label_text(w,now,t->text,sizeof(t->text))) continue;
+            else if(!hwm_plane_label_text(w,now,t->text,sizeof(t->text),compact && !selected[i].hovered)) continue;
             if(hwm_group_is_marked(w->id)) {
                 size_t length=strlen(t->text);
                 while(length>sizeof(t->text)-5) {
@@ -573,7 +590,7 @@ static bool hwm_plane_labels_tick(struct view *view,double now)
                 double room=fmin(HWM_LABEL_MAX_WIDTH,visible.size.width-2*HWM_LABEL_MARGIN);
                 double top=fmax(t->top,CGRectGetMinY(visible)+HWM_LABEL_MARGIN);
                 if(room<HWM_LABEL_HEIGHT || top+HWM_LABEL_HEIGHT+HWM_LABEL_MARGIN>CGRectGetMaxY(visible)) continue;
-                double width=fmin(room,44+strlen(t->text)*8);
+                double width=t->iconOnly ? HWM_LABEL_HEIGHT : fmin(room,44+strlen(t->text)*8);
                 CGPoint origin=hwm_label_origin(visible,t->top,CGSizeMake(width,HWM_LABEL_HEIGHT));
                 CGRect box=CGRectInset(CGRectMake(origin.x,origin.y,width,HWM_LABEL_HEIGHT),-3,-3);
                 bool collision=false;

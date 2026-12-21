@@ -25,6 +25,9 @@ typedef struct {
     HWMPlaneCamera camera;
     bool fit, workspace;     // hwm_plane_fit_active, hwm_zoom_workspace
     bool kept;               // camera holds a saved value
+    double backing_scale;   // Pixels per point, independent of the live frame clock.
+    char uuid[128];         // Cached while connected. A disconnected display may have no UUID.
+    bool visible;           // Its desktop was showing at the last Space/display change.
 } HWMDisplayPlane;
 
 typedef struct {
@@ -46,6 +49,7 @@ typedef struct {
     HWMPlaneRect frame;
     uint64_t spaces[HWM_DISPLAY_SPACES]; // its ordinary desktops, in order
     int space_count;
+    double backing_scale;
 } HWMDisplayNow;
 
 static inline bool hwm_display_rect_contains(HWMPlaneRect r,HWMPlanePoint p)
@@ -129,6 +133,17 @@ static inline void hwm_display_planes_sync(HWMDisplayPlanes *set,const HWMDispla
         // the plane already there. Pass 1 places the rest.
         for(int d=0;d<count && found<0;d++)
             if(hwm_display_now_has_space(&now[d],p.space) && (pass==1 || now[d].space==p.space)) found=d;
+        // A disconnected display's migrated Space must not displace the
+        // surviving display's own plane merely because macOS selected it.
+        bool home_connected=false, resident=false;
+        for(int d=0;d<count;d++) if(now[d].display==p.display) home_connected=true;
+        if(!home_connected && found>=0) for(int k=0;k<set->count;k++)
+            if(set->plane[k].space && set->plane[k].display==now[found].display &&
+               hwm_display_now_has_space(&now[found],set->plane[k].space)) resident=true;
+        if(resident) {
+            if(pass==0) continue;
+            found=-1;
+        }
         if(pass==0 && found<0) continue;
         if(pass==1) {
             bool done=false;
@@ -149,6 +164,7 @@ static inline void hwm_display_planes_sync(HWMDisplayPlanes *set,const HWMDispla
         }
         claimed[found]=true;
         p.display=now[found].display; p.frame=now[found].frame;
+        p.backing_scale=now[found].backing_scale; p.visible=now[found].space==p.space;
         kept[kept_count++]=p;
         set->plane[i].space=0; // placed; pass 1 skips it
     }
@@ -158,11 +174,44 @@ static inline void hwm_display_planes_sync(HWMDisplayPlanes *set,const HWMDispla
         bool taken=!space;
         for(int k=0;k<kept_count && !taken;k++) taken=kept[k].space==space;
         if(taken) continue;
-        kept[kept_count++]=(HWMDisplayPlane){now[d].display,space,now[d].frame,{0,0,1},false,false,false};
+        kept[kept_count++]=(HWMDisplayPlane){.display=now[d].display,.space=space,.frame=now[d].frame,
+            .camera={0,0,1},.backing_scale=now[d].backing_scale,.visible=now[d].space==space};
         claimed[d]=true;
     }
     for(int k=0;k<kept_count;k++) set->plane[k]=kept[k];
     set->count=kept_count;
+}
+
+/* A returning monitor can take its saved plane on a new desktop only if
+ * that desktop is visible and the old desktop has not survived elsewhere.
+ * This avoids taking over a Space the user deliberately moved. */
+static inline bool hwm_display_reconnect_space_safe(uint64_t old_space,uint32_t display,
+                                                     uint64_t current,const HWMDisplayNow *now,int count)
+{
+    if(!old_space || !display || !current || !now || count<=0) return false;
+    bool visible=false;
+    for(int i=0;i<count;i++) {
+        if(now[i].display==display && now[i].user && now[i].space==current &&
+           hwm_display_now_has_space(&now[i],current)) visible=true;
+        if(now[i].display!=display && hwm_display_now_has_space(&now[i],old_space)) return false;
+    }
+    return visible;
+}
+
+typedef struct {
+    uintptr_t identity;
+    int64_t pid;
+    uint64_t space;
+    double x,y,width,height;
+} HWMReconnectWindowState;
+
+/* Exact fallback state is conservative: layout or user changes both cancel
+ * restoration, so an automatic rearrangement cannot overwrite a user edit. */
+static inline bool hwm_display_reconnect_window_unchanged(HWMReconnectWindowState saved,HWMReconnectWindowState current)
+{
+    return saved.identity && saved.identity==current.identity && saved.pid==current.pid &&
+           saved.space && saved.space==current.space && saved.x==current.x && saved.y==current.y &&
+           saved.width==current.width && saved.height==current.height;
 }
 
 /* Where a window carried onto another plane lands, in that plane's world.

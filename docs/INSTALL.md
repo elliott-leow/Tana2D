@@ -70,11 +70,10 @@ are never imported automatically. Tana2D requires its own Accessibility grant.
 
 ## Everyday use and accessibility
 
-- Open **Setup & Settings** from the Tana2D menu, or open the app again. While
-  Tana2D is running it shows Settings: login startup, keyboard mode, the settings
-  file, and the tour.
-- The menu bar is visible by default. Every command is available in the menu and
-  command palette. Gestures are optional; the README lists keyboard equivalents.
+- Open **Setup & Settings** from the command palette or reopen Tana2D to
+  manage login startup, keyboard mode, the settings file, and the tour.
+- Press **Control + Option + Command + P** to open the command palette.
+  Choose **Mouse Mode** there to add the workspace button to the menu bar.
 - **Keyboard** in setup, or **Keyboard & screen reader mode** in Settings, turns off hover focus, reduces
   motion, disables haptics, and shows the menu bar. It keeps Spotlight and app Quit
   on their usual keys and changes the palette to **Control + Command + P**. Other

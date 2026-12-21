@@ -28,6 +28,10 @@ static void hwm_plane_tile_screen(struct view *view)
     for(struct window_node *n=window_node_find_first_leaf(view->root);n;n=window_node_find_next_leaf(n)) for(int i=0;i<n->window_count;i++) {
         struct window *w=window_manager_find_window(&g_window_manager,n->window_list[i]);
         if(!hwm_plane_split_shown(w) || !(w->strip_width>0) || !(w->strip_height>0)) continue;
+        // A display handoff can list one id twice. Never assign it two slots.
+        size_t k=0;
+        while(k<count && chosen[k]!=w) ++k;
+        if(k<count) continue;
         if(hwm_group_tile_selected() && !hwm_group_is_marked(w->id)) continue;
         double x=fmin(w->strip_world_x+w->strip_width,seen.x+seen.width)-fmax(w->strip_world_x,seen.x);
         double y=fmin(w->strip_world_y+w->strip_height,seen.y+seen.height)-fmax(w->strip_world_y,seen.y);

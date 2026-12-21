@@ -288,7 +288,17 @@ static void test_firefox_without_accessibility(void) {
         app.firefox_ax_unavailable=false;
     }
 }
+static void test_duplicate_visible_leaf(void)
+{
+    reset(); nodes[1].window_list[0]=1;
+    assert(hwm_zoom_render_native(&view,10)); drain();
+    assert(snapshot_count==1 && projections==1 && position_calls==1);
+    assert(!hwm_zoom_render_native(&view,11));
+    assert(!windows[0].strip_plane_scaled && !windows[0].strip_offscreen);
+}
+
 int main(void) { @autoreleasepool {
+    test_duplicate_visible_leaf();
     test_firefox_without_accessibility();
     test_visible_snapshot();
     test_handoff_waits_and_preserves_sizes();test_native_failure_does_not_block_input();

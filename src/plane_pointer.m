@@ -12,13 +12,13 @@ static void hwm_plane_pointer_finish(bool choose)
     if(dragged) hwm_drag_release(view,w);
     hwm_plane_pick_window=0;
     if(choose && !dragged && (hwm_plane_selecting || hwm_plane_pick_automatic)) hwm_plane_choose_window(view,w);
-    hwm_plane_pick_automatic=false;
+    hwm_plane_pick_automatic=false; hwm_plane_pan_press=false;
 }
 static void hwm_plane_pointer_release_at(CGPoint point,bool choose)
 {
     struct window *released=hwm_plane_window_at(hwm_view(),point);
     bool same=released && released->id==hwm_plane_pick_window;
-    hwm_plane_pointer_finish(choose && same);
+    hwm_plane_pointer_finish(choose && same && !hwm_plane_background_dragged && (!hwm_plane_pan_press || hwm_mouse_browsing()));
 }
 static void hwm_plane_pointer(CGEventType type,CGPoint point)
 {
@@ -41,7 +41,7 @@ static void hwm_plane_pointer(CGEventType type,CGPoint point)
     }
     struct window *w=window_manager_find_window(&g_window_manager,hwm_plane_pick_window);
     bool queued=hwm_plane_pick_take_queued_drag_allowance();
-    if(!w) {
+    if(!w || hwm_plane_pan_press) {
         if(type==kCGEventLeftMouseDragged && atomic_load(&hwm_workspace_browsing) &&
            (!atomic_load(&hwm_drag_release_pending) || queued)) {
             if(hypot(point.x-hwm_plane_pick_origin.x,point.y-hwm_plane_pick_origin.y)>=5)

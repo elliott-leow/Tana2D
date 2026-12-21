@@ -221,7 +221,7 @@ static bool hwm_zoom_render_native(struct view *view,double now)
     double camera_x=hwm_offset(view,now),camera_y=hwm_plane_camera_y(now);
     hwm_rendered_offset=camera_x;hwm_rendered_camera_y=camera_y;hwm_visibility_prepare(view,now);
     HWMNativeTile local[64], *tiles=local;
-    int count=0, capacity=64;
+    int count=0, capacity=64; uint64_t seen=0;
     uint64_t epoch=atomic_load(&hwm_zoom_epoch);
     for(struct window_node *n=window_node_find_first_leaf(view->root);n;n=window_node_find_next_leaf(n)) for(int i=0;i<n->window_count;i++) {
         struct window *w=window_manager_find_window(&g_window_manager,n->window_list[i]);
@@ -244,6 +244,16 @@ static bool hwm_zoom_render_native(struct view *view,double now)
             n->area=(struct area){desired.origin.x,desired.origin.y,desired.size.width,desired.size.height};
             continue;
         }
+        // During a display handoff the same id can occur in two leaves.
+        // WindowServer returns one result per id. A duplicate slot would
+        // wait for a missing sample on every refresh.
+        uint64_t bit=UINT64_C(1)<<(w->id&63);
+        if(seen&bit) {
+            int j=0;
+            while(j<count && tiles[j].window!=w) ++j;
+            if(j<count) continue;
+        }
+        seen|=bit;
         if(count==capacity) {
             HWMNativeTile *more=malloc(sizeof(*more)*capacity*2);
             if(!more) { if(tiles!=local) free(tiles); return true; }

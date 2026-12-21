@@ -1209,7 +1209,11 @@ struct window *window_create(struct application *application, AXUIElementRef win
      * probe). What it does not answer in time is asked again off this
      * thread (admit_unread, ax_window_reread). 0 gives the element the
      * global timeout back. */
-    AXUIElementSetMessagingTimeout(window_ref, WINDOW_CREATE_TIMEOUT);
+    // Share one budget across the initial read and both capability probes.
+    // Registration keeps its normal deadline so a late app remains observed.
+    double budget = horizontal_interacting() ? .012 : .035;
+    uint64_t started = read_os_timer();
+    AXUIElementSetMessagingTimeout(window_ref, (float)budget);
     AXError read = attributes ? AXUIElementCopyMultipleAttributeValues(window_ref, attributes, 0, &values) : kAXErrorFailure;
     if (attributes) CFRelease(attributes);
     if (read != kAXErrorSuccess && values) { CFRelease(values); values = NULL; }
@@ -1237,16 +1241,17 @@ struct window *window_create(struct application *application, AXUIElementRef win
     }
 
     // An application that let the read time out would let these time out too.
-    AXError movable = read;
-    if (read != kAXErrorCannotComplete) {
+    bool deferred = read != kAXErrorSuccess || !window->role;
+    for (int i = 0; i < 2 && !deferred; ++i) {
+        double remaining = budget - (double)(read_os_timer() - started) / read_os_freq();
+        if (remaining < .001) { deferred = true; break; }
+        AXUIElementSetMessagingTimeout(window_ref, (float)remaining);
         Boolean settable = false;
-        movable = AXUIElementIsAttributeSettable(window->ref, kAXPositionAttribute, &settable);
-        if (movable == kAXErrorSuccess && settable) {
-            window_set_flag(window, WINDOW_MOVABLE);
-        }
-
-        if (window_ax_can_resize(window)) {
-            window_set_flag(window, WINDOW_RESIZABLE);
+        AXError result = AXUIElementIsAttributeSettable(window_ref, i ? kAXSizeAttribute : kAXPositionAttribute, &settable);
+        if (result == kAXErrorCannotComplete) deferred = true;
+        else if (result == kAXErrorSuccess && settable) {
+            if (i) window_set_flag(window, WINDOW_RESIZABLE);
+            else window_set_flag(window, WINDOW_MOVABLE);
         }
     }
     AXUIElementSetMessagingTimeout(window_ref, 0);
@@ -1256,7 +1261,7 @@ struct window *window_create(struct application *application, AXUIElementRef win
      * after an update relaunch, let the read time out, and its main window
      * floated for good as one that could not be moved. Asked again once it
      * answers (ax_window_reread). */
-    window->admit_unread = read != kAXErrorSuccess || !window->role || movable == kAXErrorCannotComplete;
+    window->admit_unread = deferred;
 
     if ((window_read_bool(values, WINDOW_READ_FULLSCREEN)) ||
         (space_is_fullscreen(window_space(window->id)))) {

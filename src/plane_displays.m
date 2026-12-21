@@ -90,6 +90,13 @@ static int hwm_planes_read(HWMDisplayNow *out)
     for(int i=0;i<count && n<HWM_DISPLAY_PLANES;i++) {
         uint32_t did=list[i];
         HWMDisplayNow d={.display=did,.space=display_space_id(did),.frame=hwm_planes_rect(CGDisplayBounds(did))};
+        // Sample on display changes, never on the border or drag hot path.
+        CGDisplayModeRef mode=CGDisplayCopyDisplayMode(did);
+        if(mode) {
+            size_t width=CGDisplayModeGetWidth(mode);
+            if(width) d.backing_scale=fmax(1,(double)CGDisplayModeGetPixelWidth(mode)/width);
+            CGDisplayModeRelease(mode);
+        }
         d.user=d.space && space_is_user(d.space);
         int spaces=0; uint64_t *sids=display_space_list(did,&spaces);
         for(int j=0;sids && j<spaces && d.space_count<HWM_DISPLAY_SPACES;j++) if(space_is_user(sids[j])) d.spaces[d.space_count++]=sids[j];
@@ -452,6 +459,110 @@ static int hwm_planes_for_display_uuid(NSString *uuid)
     return -1;
 }
 
+/* Disconnect memory for this login. UUIDs identify displays across a port
+ * change. Both the window object and process must still own each saved ID. */
+#define HWM_RECONNECT_WINDOWS 256
+struct hwm_reconnect_window {
+    uint32_t id; struct window *identity; pid_t pid; uint64_t fallback_space;
+    double x,y,width,height, fallback_x,fallback_y,fallback_width,fallback_height;
+    uint64_t column; int shelf; bool full_width, armed;
+};
+struct hwm_reconnect_display {
+    char uuid[128]; HWMDisplayPlane plane; int count;
+    struct hwm_reconnect_window windows[HWM_RECONNECT_WINDOWS];
+};
+static struct hwm_reconnect_display hwm_reconnect[HWM_DISPLAY_PLANES];
+
+/* Called for intentional user edits while a display is absent. */
+static void hwm_reconnect_forget(uint32_t wid)
+{
+    for(int i=0;i<HWM_DISPLAY_PLANES;i++) for(int j=0;j<hwm_reconnect[i].count;j++)
+        if(hwm_reconnect[i].windows[j].id==wid) hwm_reconnect[i].windows[j].id=0;
+}
+
+static void hwm_reconnect_capture(HWMDisplayPlane *plane)
+{
+    const char *key=plane->uuid;
+    if(!key[0]) return;
+    int slot=-1;
+    for(int i=0;i<HWM_DISPLAY_PLANES;i++) if(!strcmp(hwm_reconnect[i].uuid,key)) return;
+    if(slot<0) for(int i=0;i<HWM_DISPLAY_PLANES;i++) if(!hwm_reconnect[i].uuid[0]) { slot=i; break; }
+    if(slot<0) return;
+    struct hwm_reconnect_display *saved=&hwm_reconnect[slot];
+    memset(saved,0,sizeof(*saved)); strlcpy(saved->uuid,key,sizeof(saved->uuid)); saved->plane=*plane;
+    struct view *view=table_find(&g_space_manager.view,&plane->space);
+    if(!view || view->layout!=VIEW_STRIP) return;
+    for(struct window_node *n=window_node_find_first_leaf(view->root);n;n=window_node_find_next_leaf(n))
+        for(int j=0;j<n->window_count && saved->count<HWM_RECONNECT_WINDOWS;j++) {
+            struct window *w=window_manager_find_window(&g_window_manager,n->window_list[j]);
+            if(!w || !w->application || w->strip_fullscreen_away || window_check_flag(w,WINDOW_FULLSCREEN)) continue;
+            saved->windows[saved->count++]=(struct hwm_reconnect_window){.id=w->id,.identity=w,.pid=w->application->pid,
+                .x=w->strip_world_x,.y=w->strip_world_y,.width=w->strip_width,.height=w->strip_height,
+                .column=w->strip_column,.shelf=w->strip_shelf,.full_width=w->strip_full_width};
+        }
+}
+
+static void horizontal_display_removing(uint32_t did)
+{
+    if(!hwm_ready || hwm_paused) return;
+    int at=hwm_display_planes_for_display(&hwm_planes,did);
+    if(at<0) return;
+    hwm_planes_save_live();
+    hwm_reconnect_capture(&hwm_planes.plane[at]);
+}
+
+static void hwm_reconnect_arm(void)
+{
+    for(int i=0;i<HWM_DISPLAY_PLANES;i++) for(int j=0;j<hwm_reconnect[i].count;j++) {
+        struct hwm_reconnect_window *r=&hwm_reconnect[i].windows[j];
+        if(!r->id || r->armed || r->fallback_space) continue;
+        struct window *w=window_manager_find_window(&g_window_manager,r->id);
+        if(w!=r->identity || !w || !w->application || w->application->pid!=r->pid) continue;
+        struct view *v=window_manager_find_managed_window(&g_window_manager,w);
+        if(!v || v->sid==hwm_reconnect[i].plane.space) continue;
+        r->fallback_space=v->sid; r->fallback_x=w->strip_world_x; r->fallback_y=w->strip_world_y;
+        r->fallback_width=w->strip_width; r->fallback_height=w->strip_height; r->armed=true;
+    }
+}
+
+static void hwm_reconnect_restore(const HWMDisplayNow *now,int count)
+{
+    for(int i=0;i<HWM_DISPLAY_PLANES;i++) {
+        struct hwm_reconnect_display *s=&hwm_reconnect[i]; if(!s->uuid[0]) continue;
+        int at=hwm_planes_for_display_uuid([NSString stringWithUTF8String:s->uuid]);
+        if(at<0) continue;
+        HWMDisplayPlane *p=&hwm_planes.plane[at];
+        /* Fullscreen or a surviving old desktop on another display is not
+         * safe to take over, even if this UUID has returned. */
+        if(!p->visible) continue;
+        if(!hwm_display_reconnect_space_safe(s->plane.space,p->display,p->space,now,count)) {
+            memset(s,0,sizeof(*s)); continue;
+        }
+        struct view *dest=space_manager_find_view(&g_space_manager,p->space);
+        if(!dest || dest->layout!=VIEW_STRIP) continue;
+        p->camera=s->plane.camera; p->kept=s->plane.kept; p->fit=s->plane.fit; p->workspace=s->plane.workspace;
+        for(int j=0;j<s->count;j++) {
+            struct hwm_reconnect_window *r=&s->windows[j]; if(!r->id || !r->armed) continue;
+            struct window *w=window_manager_find_window(&g_window_manager,r->id);
+            if(!w || w!=r->identity || !w->application || w->application->pid!=r->pid ||
+               w->strip_fullscreen_away || window_check_flag(w,WINDOW_FULLSCREEN) || !window_manager_should_manage_window(w)) continue;
+            struct view *v=window_manager_find_managed_window(&g_window_manager,w);
+            if(!v || window_space(w->id)!=r->fallback_space ||
+               !hwm_display_reconnect_window_unchanged(
+                   (HWMReconnectWindowState){(uintptr_t)r->identity,r->pid,r->fallback_space,r->fallback_x,r->fallback_y,r->fallback_width,r->fallback_height},
+                   (HWMReconnectWindowState){(uintptr_t)w,w->application->pid,v->sid,w->strip_world_x,w->strip_world_y,w->strip_width,w->strip_height})) continue;
+            // A failed Space transfer must leave the fallback placement intact.
+            if(!scripting_addition_move_window_to_space(dest->sid,w->id)) continue;
+            w->strip_width=r->width; w->strip_height=r->height;
+            if(hwm_planes_place(w,dest,(HWMPlanePoint){r->x,r->y})) {
+                w->strip_column=r->column; w->strip_shelf=r->shelf; w->strip_full_width=r->full_width;
+            }
+        }
+        if(hwm_space==p->space) hwm_planes_load(at);
+        memset(s,0,sizeof(*s));
+    }
+}
+
 /* Keeps the planes in step with the displays: on start, and after any
  * display or Space change. */
 static void hwm_planes_refresh(void)
@@ -461,9 +572,21 @@ static void hwm_planes_refresh(void)
     if(!count) return; // Asleep or reconfiguring: keep what there is.
     hwm_planes_hidden_checked=-10;
     hwm_planes_save_live();
+    for(int i=0;i<hwm_planes.count;i++) {
+        bool present=false;
+        for(int j=0;j<count;j++) if(now[j].display==hwm_planes.plane[i].display) present=true;
+        if(!present) hwm_reconnect_capture(&hwm_planes.plane[i]);
+    }
     uint64_t removed[HWM_DISPLAY_PLANES]; int removed_count=0;
     int before=hwm_planes.count;
     hwm_display_planes_sync(&hwm_planes,now,count,removed,&removed_count);
+    for(int i=0;i<hwm_planes.count;i++) {
+        HWMDisplayPlane *p=&hwm_planes.plane[i];
+        CFStringRef uuid=display_uuid(p->display);
+        if(!uuid) continue;
+        CFStringGetCString(uuid,p->uuid,sizeof(p->uuid),kCFStringEncodingUTF8);
+        CFRelease(uuid);
+    }
     if(hwm_planes.count!=before || removed_count)
         debug("tana2d: %d plane%s on %d display%s\n",hwm_planes.count,hwm_planes.count==1?"":"s",hwm_planes.display_count,hwm_planes.display_count==1?"":"s");
     // The live plane went (its display was disconnected), or moved to a new desktop.
@@ -489,6 +612,8 @@ static void hwm_planes_refresh(void)
             for(int j=0;j<node->window_count && n<256;j++) ids[n++]=node->window_list[j];
         for(int j=0;j<n;j++) hwm_planes_rehome(window_manager_find_window(&g_window_manager,ids[j]));
     }
+    hwm_reconnect_arm();
+    hwm_reconnect_restore(now,count);
     HWMDisplayPlane *live=hwm_planes_live();
     uint32_t display=live && hwm_planes.display_count>1 ? live->display : 0;
     if(atomic_exchange(&hwm_live_display,display)!=display) atomic_fetch_add(&hwm_workspace_frame_epoch,1);

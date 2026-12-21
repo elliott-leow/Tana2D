@@ -36,6 +36,7 @@ static bool hwm_drag_present_plane(struct view *view,struct window *window,CGPoi
     if(ms>hwm_drag_present_max_ms) hwm_drag_present_max_ms=ms;
     window->strip_plane_scaled=ok; window->strip_transform_dirty=!ok;
     window->strip_last_plane_scale=scale;
+    if(ok && hwm_drag_native && hwm_drag_native_projected) hwm_drag_native_displayed=projected;
     if(!ok) { hwm_plane_border_drag_failed(); ++hwm_move_failures; hwm_backend_ok=false; return false; }
     window->strip_world_x=world.x; window->strip_world_y=world.y;
     window->strip_from_x=world.x; window->strip_from_y=world.y;
@@ -57,23 +58,45 @@ static bool hwm_drag_submit_plane(struct view *view,struct window *window,CGPoin
  * through the same projection path as a plane drag. A stationary native
  * anchor alone is not evidence of a drag: body selections remain untouched. */
 static bool hwm_drag_native_recovering;
-static double hwm_drag_native_finish_began,hwm_drag_native_finish_deadline;
-static CGRect hwm_drag_native_finish_frame;
-static unsigned hwm_drag_native_finish_stable;
+static double hwm_drag_native_finish_deadline;
+static bool hwm_drag_native_finish_offer;
 
 static double hwm_drag_native_sampled_at=-10;
 static bool hwm_drag_native_sync(struct view *view,struct window *window)
 {
     hwm_drag_native_sampled_at=hwm_now();
+    /* Once the plane owns the transform the pointer and camera fully
+     * specify the surface. Avoid a WindowServer query for every sample
+     * and every stationary tick. Release and recovery still reconcile
+     * the actual anchor, including any late AppKit changes. */
+    if(!view) return false;
     CGRect frame=CGRectNull,presented=CGRectNull;
+    CGPoint held;
+    bool tracking=hwm_drag_native_moved && !hwm_drag_native_finishing && !hwm_drag_native_recovering &&
+                  hwm_drag_pointer_generation && hwm_pointer_sample_active_point_for_generation(hwm_drag_pointer_generation,&held);
+    int sample=tracking && hwm_drag_native_projected ? -1 : hwm_drag_read_frames(window->id,&frame,&presented);
+    // Only a confirmed native move may fall back to the pointer when
+    // WindowServer is late. Recheck ownership after the bounded wait.
+    if(sample<0 && tracking && hwm_pointer_sample_active_point_for_generation(hwm_drag_pointer_generation,&held)) {
+        hwm_drag_native_projected=true;
+        hwm_drag_point=held;
+        CGPoint world=hwm_drag_world_at(view,held);
+        if(window->strip_transform_dirty || hwm_drag_move_pending || hwm_snap_easing ||
+           !CGPointEqualToPoint(world,hwm_drag_move)) {
+            hwm_drag_move=world; hwm_drag_move_pending=false;
+            return hwm_drag_submit_plane(view,window,world);
+        }
+        if(!hwm_group_drag_active()) hwm_drag_preview_update_at(view,window,world);
+        return true;
+    }
     /* Do not recover the displayed frame from SLSGetWindowTransform: AppKit
      * can retain the old requested plane matrix after it has moved the
      * displayed titlebar surface. Keep the last accepted position and retry
      * on the next tick. */
-    if(!view || !hwm_plane_window_frames(window->id,&frame,&presented) || CGRectIsNull(frame) ||
+    if(sample!=1 || CGRectIsNull(frame) ||
        !isfinite(frame.size.width) || !isfinite(frame.size.height) || frame.size.width<=0 || frame.size.height<=0 ||
        !hwm_plane_rect_drawn(presented)) {
-        hwm_drag_native_displayed=CGRectNull; return false;
+        return false; // Keep the last accepted outline until a fresh sample arrives.
     }
     CGPoint displayed=presented.origin;
     if(!isfinite(displayed.x) || !isfinite(displayed.y)) return false;
@@ -162,7 +185,7 @@ static bool hwm_drag_native_sync(struct view *view,struct window *window)
     CGRect visible=presented;
     bool own_batch=!hwm_batch_open; if(own_batch) scripting_addition_batch_begin();
     bool ok=hwm_plane_border_drag(window->id,visible);
-    if(own_batch) ok=scripting_addition_batch_end() && ok;
+    if(own_batch) ok=scripting_addition_batch_end_deferred() && ok;
     if(!ok) hwm_plane_border_drag_failed();
     /* Presentation acceptance and border delivery are independent facts. */
     return true;
@@ -179,7 +202,8 @@ static void hwm_drag_complete(struct view *view,struct window *window,bool snap)
     /* Let go over another display: the window joins that display's plane
      * (below), never docking or tiling with this one's windows first. A
      * cancelled drag (Escape) is put back on this plane instead. */
-    bool carried=!hwm_group_drag_active() && !hwm_drag_cancelled && hwm_planes_drag_elsewhere(hwm_drag_point);
+    bool carried=(!hwm_drag_native || hwm_drag_native_moved) && !hwm_group_drag_active() &&
+                 !hwm_drag_cancelled && hwm_planes_drag_elsewhere(hwm_drag_point);
     if(hwm_group_drag_active()) snap=false;
     hwm_group_drag_finish(view,window,hwm_drag_cancelled);
     if(carried) snap=false;
@@ -228,15 +252,13 @@ static void hwm_drag_complete(struct view *view,struct window *window,bool snap)
 
 /* A title-bar release is not immediately trustworthy: AppKit can publish the
  * terminal move after its mouse-up has reached our serialized event loop.
- * Retain native ownership for the entire 150 ms grace period. Two identical
- * early samples do not establish that AppKit has published its terminal move. */
+ * Free drops need the entire 150 ms grace period. For an absolute offer
+ * already shown at release, the first good sample is enough. */
 static void hwm_drag_native_finish_tick(struct view *view,struct window *window,double now)
 {
     if(!hwm_drag_native_finishing || !window || hwm_drag_window!=window->id || !hwm_drag_native) return;
     bool sampled=hwm_drag_native_sync(view,window);
-    if(sampled && CGRectEqualToRect(window->strip_last_frame,hwm_drag_native_finish_frame)) ++hwm_drag_native_finish_stable;
-    else if(sampled) { hwm_drag_native_finish_frame=window->strip_last_frame; hwm_drag_native_finish_stable=0; }
-    if(now>=hwm_drag_native_finish_deadline) {
+    if((sampled && hwm_drag_native_finish_offer) || now>=hwm_drag_native_finish_deadline) {
         /* A deadline keeps ownership bounded, but it is not evidence that
          * CGWindowList accepted a final displayed frame. Never snap an
          * unsampled native release. */
@@ -288,14 +310,21 @@ static void hwm_drag_release(struct view *view,struct window *window)
     if(hwm_drag_native) {
         if(hwm_drag_native_finishing) { hwm_drag_native_sync(view,window); hwm_wake(); return; }
         bool recovered=hwm_drag_native_recovering || hwm_drag_native_recovered;
-        hwm_drag_native_sync(view,window);
+        // A projected magnet already has an absolute landing. Only take
+        // the shortcut if the release confirms the same peer and point.
+        uint32_t peer=hwm_drag_native_projected && hwm_snap_window==window->id ? hwm_snap_neighbor : 0;
+        CGPoint landing=hwm_snap_point;
+        bool sampled=hwm_drag_native_sync(view,window);
+        bool held=peer && peer==hwm_snap_neighbor && hwm_snap_contact_count && CGPointEqualToPoint(landing,hwm_snap_point);
+        hwm_drag_native_finish_offer=!recovered && hwm_drag_native_moved && !hwm_snap_free && (held || hwm_tile_holding(window->id));
+        if(sampled && hwm_drag_native_finish_offer) {
+            hwm_drag_complete(view,window,true);
+            return;
+        }
         hwm_drag_native_recovering=false;
         if(!recovered) hwm_drag_native_recovered=false;
         hwm_drag_native_finishing=true;
-        hwm_drag_native_finish_began=hwm_now();
-        hwm_drag_native_finish_deadline=hwm_drag_native_finish_began+.15;
-        hwm_drag_native_finish_frame=window->strip_last_frame;
-        hwm_drag_native_finish_stable=0;
+        hwm_drag_native_finish_deadline=hwm_now()+.15;
         hwm_wake();
         return;
     }

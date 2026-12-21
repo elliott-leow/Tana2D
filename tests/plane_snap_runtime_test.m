@@ -373,10 +373,56 @@ static void test_spatial_index_rebuilds_after_peer_moves(void)
     assert(snap.peer==windows[1].id && snap.point.x==188);
 }
 
+static void test_confirmed_native_snap_commits_on_release(bool delayed)
+{
+    snap_scene(1,6);
+    struct window *w=&windows[0];
+    hwm_drag_native=hwm_drag_native_moved=hwm_drag_native_projected=true;
+    hwm_drag_scale=1;
+    actual[0]=w->frame=CGRectMake(206,151,100,100);
+    assert(hwm_drag_submit_plane(&view,w,CGPointMake(194,100)));
+    assert(hwm_snap_neighbor==windows[1].id && hwm_snap_point.x==188);
+    atomic_store(&hwm_drag_release_pending,true);
+    presentation_unavailable=delayed;
+    hwm_drag_release(&view,w);
+    if(delayed) {
+        assert(hwm_drag_native_finishing && !test_haptic_commits);
+        presentation_unavailable=false;
+        clock_now+=1.0/60;
+        hwm_drag_native_finish_tick(&view,w,clock_now);
+    }
+    assert(!hwm_drag_native_finishing && !hwm_drag_window && test_haptic_commits==1);
+    assert(w->strip_world_x==188 && w->strip_world_y==100);
+    hwm_drag_native_projected=false;
+}
+
+static void test_sliding_keeps_up_with_pointer(void)
+{
+    for(int vertical=0;vertical<2;vertical++) {
+        snap_scene(1,6); hwm_motion_scale=1; hwm_snap_ease_reset();
+        struct window *moving=&windows[0];
+        if(!vertical) { windows[1].strip_world_x=100; windows[1].strip_world_y=300; }
+        for(int i=0;i<12;i++) {
+            double along=120+4*i;
+            CGPoint raw=vertical ? CGPointMake(194,along) : CGPointMake(along,194);
+            clock_now+=1.0/120;
+            assert(hwm_drag_submit_plane(&view,moving,raw));
+            assert(hwm_snap_contact_count==1);
+            assert((vertical ? moving->strip_world_y : moving->strip_world_x)==along);
+        }
+        assert((vertical ? moving->strip_world_x : moving->strip_world_y)==188);
+        hwm_drag_release(&view,moving);
+    }
+    hwm_motion_scale=0;
+}
+
 int main(void)
 {
     hwm_motion_scale=0; // These check where the magnet places, not how it gets there.
     test_magnet_eases_onto_landing();
+    test_sliding_keeps_up_with_pointer();
+    test_confirmed_native_snap_commits_on_release(false);
+    test_confirmed_native_snap_commits_on_release(true);
     @autoreleasepool {
         test_held_magnet_releases_without_accumulating();
         test_held_drag_and_preview_target();

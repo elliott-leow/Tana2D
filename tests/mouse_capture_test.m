@@ -13,6 +13,9 @@ struct space_manager;
 enum window_node_split { TEST_WINDOW_NODE_SPLIT };
 enum window_node_child { TEST_WINDOW_NODE_CHILD };
 #include "../vendor/yabai/src/mouse_handler.h"
+#define SIDE_EVENTS ((1u<<kCGEventOtherMouseDown)|(1u<<kCGEventOtherMouseUp)|(1u<<kCGEventOtherMouseDragged))
+_Static_assert(((MOUSE_EVENT_MASK_FFM)&SIDE_EVENTS)==SIDE_EVENTS,"Side buttons require all phases with autofocus");
+_Static_assert(((MOUSE_EVENT_MASK)&SIDE_EVENTS)==SIDE_EVENTS,"Side buttons require all phases without autofocus");
 
 static CGEventRef mouse_event(CGEventType type, CGMouseButton button)
 {

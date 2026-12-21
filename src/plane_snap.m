@@ -67,7 +67,7 @@ static const double HWMSnapEngage=12,HWMSnapRelease=20;
  * displacement eases. While held the window stays exactly on the landing,
  * however the pointer moves inside the magnet's reach. The seams and the
  * commit use the landing itself. */
-#define HWM_SNAP_EASE_TAU .04
+#define HWM_SNAP_EASE_TAU .020
 static CGPoint hwm_snap_shown,hwm_snap_offset; // Shown position; shown less the pointer's position.
 static uint32_t hwm_snap_shown_for; static double hwm_snap_eased_time; static bool hwm_snap_easing,hwm_snap_was_snapped;
 static CGPoint hwm_snap_ease(uint32_t wid,CGPoint raw,bool snapped,CGPoint landing,double now)
@@ -79,6 +79,10 @@ static CGPoint hwm_snap_ease(uint32_t wid,CGPoint raw,bool snapped,CGPoint landi
         // From where it is shown: held on the landing it stays there; just
         // engaged (or the landing moved) it eases over.
         if(!hwm_snap_was_snapped) hwm_snap_shown=CGPointMake(raw.x+hwm_snap_offset.x,raw.y+hwm_snap_offset.y);
+        // Sliding along a seam changes the landing on its free axis on
+        // every sample. Only the displacement across the seam should ease.
+        if(landing.x==raw.x) hwm_snap_shown.x=raw.x;
+        if(landing.y==raw.y) hwm_snap_shown.y=raw.y;
         if(!CGPointEqualToPoint(hwm_snap_shown,landing)) {
             hwm_snap_shown.x+=(landing.x-hwm_snap_shown.x)*k; hwm_snap_shown.y+=(landing.y-hwm_snap_shown.y)*k;
             if(hypot(landing.x-hwm_snap_shown.x,landing.y-hwm_snap_shown.y)*px<.5) hwm_snap_shown=landing;
@@ -116,6 +120,8 @@ static bool hwm_tile_holding(uint32_t wid);
 static bool hwm_drag_snap_proposal_at(struct view *view,struct window *moving,CGPoint raw,HWMDragSnap *out)
 {
     if(!view || !moving || !out || hwm_snap_free || hwm_tile_holding(moving->id) || !isfinite(hwm_plane_scale) || hwm_plane_scale<=0) return false;
+    // Do not snag a passing seam while carrying a window across the plane.
+    if(hwm_now()-hwm_drag_edge_panned_at<.05) return false;
     /* Do not catch a target while the pointer is deliberately passing it.
      * Sampling is in screen points, independent of workspace zoom. */
     if(hwm_snap_speed_sample(&hwm_snap_speed,raw.x,raw.y,hwm_now(),hwm_plane_scale)>1400) return false;
@@ -193,7 +199,7 @@ static void hwm_drag_preview_apply(struct view *view,struct window *window,CGPoi
 {
     if(hwm_tile_preview(view,window,raw)) return;
     if(hwm_drag_window!=window->id || !snap) {
-        hwm_drag_snap_reset(); hwm_preview_hide_immediately(); return;
+        hwm_drag_snap_reset(); if(hwm_preview_visible) hwm_preview_hide_immediately(); return;
     }
     int edge=snap->edge;
     bool engaged=hwm_snap_window==window->id && hwm_snap_neighbor;

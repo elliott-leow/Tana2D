@@ -9,7 +9,7 @@
  * event point. */
 #define HWM_POINTER_SAMPLE_HISTORY 32
 typedef struct {
-    CGPoint last_point,last_drag_point;
+    CGPoint down_point,last_point,last_drag_point;
     uint64_t generation,down_time,terminal_time,last_drag_serial;
     bool active,aborted,valid_drag;
 } HWMPlanePointerPress;
@@ -89,6 +89,16 @@ static uint64_t hwm_pointer_sample_generation_for_event_ref(CGEventRef event)
     if(press && !press->aborted) generation=press->generation;
     os_unfair_lock_unlock(&hwm_pointer_sample_lock);
     return generation;
+}
+/* A drag from an unmanaged popover has no legacy mouse-down state. */
+static inline bool hwm_pointer_sample_down_point(uint64_t generation,CGPoint *point)
+{
+    os_unfair_lock_lock(&hwm_pointer_sample_lock);
+    HWMPlanePointerPress *press=hwm_pointer_sample_find_locked(0,generation);
+    bool valid=press && press->active && !press->aborted;
+    if(valid) *point=press->down_point;
+    os_unfair_lock_unlock(&hwm_pointer_sample_lock);
+    return valid;
 }
 /* Return a newer drag from this exact press.  A terminal mouse-up has no
  * point-bearing effect here, so the final valid drag remains available. */
@@ -211,7 +221,7 @@ static void hwm_pointer_sample_event(CGEventType type,CGEventRef event)
             }
             generation=++hwm_pointer_sample_next_generation;
             HWMPlanePointerPress *press=&hwm_pointer_sample_press[button][generation%HWM_POINTER_SAMPLE_HISTORY];
-            *press=(HWMPlanePointerPress){.last_point=point,.generation=generation,.down_time=time,.active=true};
+            *press=(HWMPlanePointerPress){.down_point=point,.last_point=point,.generation=generation,.down_time=time,.active=true};
             hwm_pointer_sample_active[button]=hwm_pointer_sample_last[button]=generation;
         }
         HWMPlanePointerPress *press=hwm_pointer_sample_find_locked(button,generation);

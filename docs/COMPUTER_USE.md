@@ -6,7 +6,7 @@ a particular document. This keeps its position on the plane.
 
 ## With a keyboard or a visual agent
 
-1. Press **Control + Option + Command + W**. The Tana2D menu also lists **Find window**.
+1. Press **Control + Option + Command + W**. The command palette also lists **Find window**.
 2. Type part of the app or document name. Check the location beside each result.
    Use the arrow keys to choose the matching window and press **Return**.
 3. Wait for the view to settle at 100%. Look at a fresh screenshot before

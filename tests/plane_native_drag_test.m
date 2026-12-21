@@ -326,6 +326,24 @@ static void test_native_finish_is_bounded_and_never_edgepans(void)
     assert(!hwm_drag_window && !hwm_drag_native);
 }
 
+static void test_late_drag_read_uses_only_a_confirmed_press(void)
+{
+    reset(); hwm_render(&view,clock_now);
+    struct window *w=&windows[0];
+    CGPoint shown=projected[0].origin;
+    drag_read_late=true;
+    native_press_and_motion(w,CGPointMake(shown.x+70,shown.y+14));
+    assert(!hwm_drag_native_moved && !hwm_drag_native_projected);
+    drag_read_late=false;
+    actual[0].origin.x+=8; projected[0].origin.x+=8;
+    assert(hwm_drag_native_sync(&view,w) && hwm_drag_native_moved && !hwm_drag_native_projected);
+    drag_read_late=true;
+    assert(hwm_drag_native_sync(&view,w) && hwm_drag_native_projected);
+    assert(fabs(projected[0].origin.x-shown.x-20)<1 && fabs(projected[0].origin.y-shown.y-10)<1);
+    drag_read_late=false;
+    hwm_drag_force_finalize(&view,false);
+}
+
 static void test_locked_native_surface_tracks_recorded_pointer(void)
 {
     reset(); hwm_render(&view,clock_now);
@@ -406,6 +424,7 @@ int main(void)
     test_unscaled_native_drag_ignores_camera_paint_lag();
     test_locked_native_without_pointer_uses_anchor_delta();
     test_locked_native_recovery_uses_anchor_delta();
+    test_late_drag_read_uses_only_a_confirmed_press();
     test_locked_native_surface_tracks_recorded_pointer();
     @autoreleasepool {
         test_next_native_press_finishes_the_previous_release();

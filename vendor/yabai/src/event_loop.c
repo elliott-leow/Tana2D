@@ -1271,7 +1271,11 @@ static EVENT_HANDLER(DISPLAY_CHANGED)
     debug("%s: %d %lld\n", __FUNCTION__, g_display_manager.current_display_id, g_space_manager.current_space_id);
     struct view *view = space_manager_find_view(&g_space_manager, g_space_manager.current_space_id);
 
-    if (space_manager_refresh_application_windows(&g_space_manager)) {
+    // Crossing between two already visible planes changes focus only. Retain
+    // full discovery for new Spaces, invalid views and missed focus events.
+    bool known = view && !view_is_invalid(view) && !g_window_manager.window_lost_focused_event.count &&
+                 horizontal_known_display(new_did, g_space_manager.current_space_id);
+    if (!known && space_manager_refresh_application_windows(&g_space_manager)) {
         struct window *focused_window = window_manager_focused_window(&g_window_manager);
         if (focused_window && window_manager_find_lost_focused_event(&g_window_manager, focused_window->id)) {
             window_did_receive_focus(&g_window_manager, &g_mouse_state, focused_window);
@@ -1280,7 +1284,7 @@ static EVENT_HANDLER(DISPLAY_CHANGED)
     }
 
     if (!mission_control_is_active() && space_is_user(g_space_manager.current_space_id)) {
-        window_manager_validate_and_check_for_windows_on_space(&g_space_manager, &g_window_manager, g_space_manager.current_space_id);
+        if (!known) window_manager_validate_and_check_for_windows_on_space(&g_space_manager, &g_window_manager, g_space_manager.current_space_id);
 
         if (view_is_invalid(view)) {
             view_update(view);
@@ -1308,6 +1312,7 @@ static EVENT_HANDLER(DISPLAY_REMOVED)
 {
     uint32_t did = (uint32_t)(intptr_t) context;
     debug("%s: %d\n", __FUNCTION__, did);
+    horizontal_display_removing(did);
     display_manager_remove_label_for_display(&g_display_manager, did);
     window_manager_handle_display_add_and_remove(&g_space_manager, &g_window_manager, display_manager_main_display_id());
     event_signal_push(SIGNAL_DISPLAY_REMOVED, context);

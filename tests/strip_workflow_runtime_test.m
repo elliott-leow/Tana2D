@@ -67,6 +67,7 @@ static struct window *hwm_action_window(void) { return window_manager_find_windo
 
 static void reset(void)
 {
+    for(size_t i=0;i<sizeof(hwm_histories)/sizeof(*hwm_histories);i++) hwm_history_reset(&hwm_histories[i]);
     free(hwm_workflow_undo.windows); free(hwm_workflow_undo.tabs); hwm_workflow_undo=(HWMUndoSnapshot){0};
     free(hwm_workflow_tabs); hwm_workflow_tabs=NULL; hwm_workflow_tab_count=0;
     free(hwm_workflow_utilities); hwm_workflow_utilities=NULL; hwm_workflow_utility_count=0; hwm_workflow_utility_cursor=0;

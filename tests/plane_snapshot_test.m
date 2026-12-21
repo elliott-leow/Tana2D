@@ -11,6 +11,13 @@ static void hwm_zoom_read_bounds(uint32_t *ids,int n,CGRect *native,CGRect *show
     if(!atomic_fetch_add(&reads,1)) dispatch_semaphore_wait(gate,DISPATCH_TIME_FOREVER);
     for(int i=0;i<n;i++) { native[i]=shown[i]=CGRectMake(ids[i],0,200,300); found[i]=true; }
 }
+static _Atomic int drag_reads;
+static bool hwm_plane_window_frames(uint32_t id,CGRect *native,CGRect *shown)
+{
+    if(!atomic_fetch_add(&drag_reads,1)) dispatch_semaphore_wait(gate,DISPATCH_TIME_FOREVER);
+    *native=*shown=CGRectMake(id,0,100,100);
+    return true;
+}
 #include "../src/plane_snapshot.m"
 int main(void) {
     gate=dispatch_semaphore_create(0);woke=dispatch_semaphore_create(0);
@@ -30,6 +37,14 @@ int main(void) {
     }
     assert(tiles[0].native.origin.x==300 && tiles[99].shown.origin.x==100);
     assert(reads==4);
+    CGRect native=CGRectNull,shown=CGRectNull;
+    for(int i=0;i<100;i++) assert(hwm_drag_read_frames(1,&native,&shown)==-1);
+    assert(CGRectIsNull(native) && CGRectIsNull(shown) && drag_reads<=1);
+    dispatch_semaphore_signal(gate);
+    for(int i=0;hwm_drag_read_frames(2,&native,&shown)!=1;i++) {
+        assert(i<200); usleep(1000);
+    }
+    assert(native.origin.x==2 && shown.origin.x==2 && drag_reads>=2);
     dispatch_release(gate); dispatch_release(woke);
     puts("bounded native snapshot and stale read rejection passed");
 }

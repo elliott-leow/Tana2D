@@ -103,6 +103,20 @@ int main(void) {
     ready=true; scripting_addition_batch_begin(); transform(6);
     assert(scripting_addition_batch_end_deferred() && receives==2 && packets==3 && !hwm_sa_plane_transform_count && !hwm_sa_plane_carried && hwm_sa_plane_pending_count==1);
     assert(scripting_addition_settle() && receives==3 && !hwm_sa_plane_pending_count);
+    /* The camera stops with a reveal held. Empty ticks must deliver it
+     * and retire its reply without waiting for a new pointer event. */
+    reset();
+    for (int i=1;i<=3;i++) {
+        scripting_addition_batch_begin(); transform(i);
+        assert(scripting_addition_batch_end_deferred());
+    }
+    assert(packets==2 && hwm_sa_plane_carried==1 && !receives);
+    scripting_addition_batch_begin();
+    assert(scripting_addition_batch_end_deferred() && packets==2 && hwm_sa_plane_carried==1 && !receives);
+    ready=true; scripting_addition_batch_begin();
+    assert(scripting_addition_batch_end_deferred() && packets==3 && !hwm_sa_plane_carried && hwm_sa_plane_pending_count==1);
+    scripting_addition_batch_begin();
+    assert(scripting_addition_batch_end_deferred() && receives==3 && !hwm_sa_plane_pending_count);
     /* Held records are applied, and waited for, before anything reads geometry. */
     reset(); scripting_addition_batch_begin(); transform(1); assert(scripting_addition_batch_end_deferred());
     scripting_addition_batch_begin(); transform(2); assert(scripting_addition_batch_end_deferred());

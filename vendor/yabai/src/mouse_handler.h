@@ -1,7 +1,8 @@
 #ifndef MOUSE_H
 #define MOUSE_H
 
-#define HORIZONTAL_EVENT_MASK ((1u << 29) | (1u << kCGEventScrollWheel) | (1u << kCGEventKeyDown) | (1u << kCGEventKeyUp))
+#define HORIZONTAL_EVENT_MASK ((1u << 29) | (1u << kCGEventScrollWheel) | (1u << kCGEventKeyDown) | (1u << kCGEventKeyUp) | \
+                               (1u << kCGEventOtherMouseDown) | (1u << kCGEventOtherMouseDragged) | (1u << kCGEventOtherMouseUp))
 
 #define MOUSE_EVENT_MASK_FFM HORIZONTAL_EVENT_MASK | (1 << kCGEventMouseMoved) | \
                              (1 << kCGEventLeftMouseDown) | \

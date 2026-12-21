@@ -1,6 +1,27 @@
 /* A WindowServer bounds call usually takes much less than a millisecond, but
  * it can block for half a second. Never wait that long on the input loop.
  * At most one copy is outstanding. Its worker owns only ids and values. */
+/* Native dragging needs the anchor and presentation from one instant.
+ * Bound the wait as for the camera below. Only the event thread submits
+ * work. If a read misses its deadline, leave that one worker alone and
+ * discard its answer: even the next mouse event may be a different press.
+ * Return -1 for a late read, 0 for a missing window, 1 for a fresh pair. */
+static int hwm_drag_read_frames(uint32_t wid,CGRect *native,CGRect *shown)
+{
+    static dispatch_group_t group;
+    static CGRect anchor,presentation;
+    static bool found;
+    if(!group) group=dispatch_group_create();
+    if(dispatch_group_wait(group,DISPATCH_TIME_NOW)) return -1;
+    dispatch_group_async(group,dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE,0),^{
+        found=hwm_plane_window_frames(wid,&anchor,&presentation);
+    });
+    if(dispatch_group_wait(group,dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_MSEC))) return -1;
+    if(!found) return 0;
+    *native=anchor; *shown=presentation;
+    return true;
+}
+
 typedef struct {
     uint32_t id;
     CGRect desired,native,shown;

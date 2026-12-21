@@ -480,8 +480,47 @@ static void test_zoom_detent(void)
     assert(!hwm_plane_zoom_detent(camera,anchor,true,NULL));
 }
 
+static void test_drag_overhang(void)
+{
+    HWMPlaneRect b={0,0,1200,900}, start={500,200,600,500};
+    HWMPlanePoint origin={600,250},held={800,250},v;
+    HWMPlaneEdgePan state={0};
+    // First coalesced event is already across the edge. The pointer is far inside.
+    v=hwm_plane_drag_pan(&state,b,b,held,1,.5,start,origin,true); near(v.x,0);
+    v=hwm_plane_drag_pan(&state,b,b,held,1.5,.5,start,origin,true);
+    assert(v.x>440 && v.x<1300 && !v.y);
+    v=hwm_plane_drag_pan(&state,b,b,(HWMPlanePoint){788,250},1.55,.5,start,origin,true);
+    assert(!v.x && !v.y); // Pull back without returning the whole window.
+    v=hwm_plane_drag_pan(&state,b,b,held,2,.5,start,origin,false);
+    assert(!v.x && !v.y); // Active split.
+    start=(HWMPlaneRect){-200,-150,800,1100};
+    for(int i=0;i<2;i++) {
+        v=hwm_plane_drag_pan(&state,b,b,(HWMPlanePoint){630,250},3+i,1,start,origin,true);
+        assert(!v.x && !v.y); // Already outside, moving inward.
+    }
+    for(int i=0;i<2;i++)
+        v=hwm_plane_drag_pan(&state,b,b,(HWMPlanePoint){500,150},5+i,1,start,origin,true);
+    assert(v.x<0 && v.y<0);
+    v=hwm_plane_drag_pan(&state,b,b,(HWMPlanePoint){-100,250},7,1,start,origin,true);
+    assert(!v.x && !v.y); // On the next display.
+    state=(HWMPlaneEdgePan){0};
+    for(int i=0;i<2;i++)
+        v=hwm_plane_drag_pan(&state,b,b,(HWMPlanePoint){1199,250},9+i,1,start,origin,false);
+    assert(v.x>1300); // Seed the band from the press, not the first tick.
+}
+
 int main(void)
 {
+    near(hwm_drop_camera_axis(0,900,1,860,480,1200),140);
+    near(hwm_drop_camera_axis(0,70,1,-300,450,1200),-300);
+    near(hwm_drop_camera_axis(0,480,.5,820,480,1200),480);
+    HWMPlaneEdgePan slow={0}; HWMPlaneRect display={0,0,1200,900};
+    hwm_edge_pan_delay=.45; hwm_edge_pan_sensitivity=.5;
+    hwm_plane_edge_pan(&slow,display,(HWMPlanePoint){500,500},1,1);
+    hwm_plane_edge_pan(&slow,display,(HWMPlanePoint){0,500},1.1,1);
+    near(hwm_plane_edge_pan(&slow,display,(HWMPlanePoint){0,500},1.5,1).x,0);
+    near(hwm_plane_edge_pan(&slow,display,(HWMPlanePoint){0,500},1.9,1).x,-750);
+    hwm_edge_pan_delay=HWM_EDGE_PAN_DELAY; hwm_edge_pan_sensitivity=1;
     const double requested_zooms[]={.000001,.001,.1,.25,.5,1,1.001,2,4,DBL_MAX};
     for(size_t i=0;i<sizeof(requested_zooms)/sizeof(requested_zooms[0]);i++)
         near(hwm_plane_zoom_clamp(requested_zooms[i]),fmin(1,requested_zooms[i]));
@@ -519,6 +558,7 @@ int main(void)
     near(fallback.x,from.x); near(fallback.y,from.y); near(fallback.scale,from.scale);
     fallback=hwm_plane_camera_mix(from,to,1200,900,NAN);
     near(fallback.x,from.x); near(fallback.y,from.y); near(fallback.scale,from.scale);
+    test_drag_overhang();
     test_edge_pan_hold();
     test_edge_pan_other_display();
     test_camera_launch();

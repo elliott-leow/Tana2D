@@ -37,7 +37,7 @@ static inline void hwm_plane_tile_intent_reset(HWMPlaneTileIntent *state)
 {
     if(state) *state=(HWMPlaneTileIntent){0};
 }
-/* Display points per second over roughly the last 60 ms, or -1 while there
+/* Display points per second over roughly the last 25 ms, or -1 while there
  * is not yet enough history to tell. */
 static inline double hwm_plane_tile_intent_speed(const HWMPlaneTileIntent *state,double now)
 {
@@ -45,7 +45,7 @@ static inline double hwm_plane_tile_intent_speed(const HWMPlaneTileIntent *state
     unsigned last=state->count-1;
     for(unsigned i=0;i<state->count;i++) {
         double elapsed=now-state->time[i];
-        if(elapsed>.06 && i<last) continue;
+        if(elapsed>.025 && i<last) continue;
         // The newest sample at least 16 ms old, so equal frame samples are not mistaken for rest.
         unsigned from=i;
         while(from>0 && now-state->time[from]<.016) --from;

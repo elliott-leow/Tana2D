@@ -28,10 +28,30 @@ static int SLSSpaceGetType(int c,uint64_t s) { (void)c;(void)s;return 0; }
 static int SLSGetSpaceManagementMode(int c) { (void)c; return 1; }
 #include "../src/tana_setup.m"
 #import "../src/tana_config.m"
+#include "../src/plane_shortcuts.h"
+static NSArray *hwm_pinch_default_apps(void) { return @[@"com.apple.Maps"]; }
 
 int main(void)
 {
     @autoreleasepool {
+        NSString *testDir=[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+        NSString *testPath=[testDir stringByAppendingPathComponent:@"config.json"];
+        [NSFileManager.defaultManager createDirectoryAtPath:testDir withIntermediateDirectories:YES attributes:nil error:NULL];
+        [@"{\"settings\":{\"border\":{\"radius\":9}},\"appRules\":{\"example\":{\"floating\":true}}}" writeToFile:testPath atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+        TanaSetup *editor=[[[TanaSetup alloc] init] autorelease];
+        [editor savePreferences:@{@"settings":@{@"border.width":@3,@"pinchApps":@[@"com.example.App"]},@"shortcuts":@{@"redo":@"ctrl+alt+cmd+shift+z"}} path:testPath];
+        NSDictionary *saved=[NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:testPath] options:0 error:NULL];
+        assert([saved[@"settings"][@"border"][@"radius"] intValue]==9 && [saved[@"settings"][@"border"][@"width"] intValue]==3);
+        assert([saved[@"appRules"][@"example"][@"floating"] boolValue]);
+        NSData *before=[NSData dataWithContentsOfFile:testPath];
+        [editor savePreferences:@{@"settings":@{@"edgePanDelay":@9},@"shortcuts":@{}} path:testPath];
+        assert([before isEqual:[NSData dataWithContentsOfFile:testPath]]);
+        [editor savePreferences:@{@"settings":@{},@"shortcuts":@{@"redo":@"ctrl+alt+cmd+left"}} path:testPath];
+        assert([before isEqual:[NSData dataWithContentsOfFile:testPath]]);
+        [@"{bad" writeToFile:testPath atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+        [editor savePreferences:@{@"settings":@{},@"shortcuts":@{}} path:testPath];
+        assert([[NSString stringWithContentsOfFile:testPath encoding:NSUTF8StringEncoding error:NULL] isEqual:@"{bad"]);
+        [NSFileManager.defaultManager removeItemAtPath:testDir error:NULL];
         __block unsigned polls=0;
         /* 1,200 half-second ticks model ten minutes locked: the former
          * 120-second deadline would leave this launch stuck in setup. */
