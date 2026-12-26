@@ -48,6 +48,44 @@ int main(void)
         assert([before isEqual:[NSData dataWithContentsOfFile:testPath]]);
         [editor savePreferences:@{@"settings":@{},@"shortcuts":@{@"redo":@"ctrl+alt+cmd+left"}} path:testPath];
         assert([before isEqual:[NSData dataWithContentsOfFile:testPath]]);
+        /* The same monitor can return with a new display number. Overrides
+         * follow its UUID, inherit untouched keys and reset independently. */
+        NSString *first=NSUUID.UUID.UUIDString,*second=NSUUID.UUID.UUIDString;
+        NSString *zoom=[NSString stringWithFormat:@"displays.%@.wheelGain",first];
+        NSString *delay=[NSString stringWithFormat:@"displays.%@.edgePanDelay",second];
+        NSString *highlight=[NSString stringWithFormat:@"displays.%@.pointerHighlight",first];
+        NSDictionary *patch=@{@"settings":@{zoom:@1.8,delay:@0.7,highlight:@"off",@"wheelGain":@1.2,@"motionStrength":@.8,
+                                             @"autofocus":@"after-scroll",@"border.enabled":@NO,@"border.radius":@40},@"shortcuts":@{}};
+        assert([editor savePreferences:patch path:testPath]);
+        TanaConfig *configReader=[[[TanaConfig alloc] initWithPath:testPath defaultShortcuts:hwm_default_shortcuts()] autorelease];
+        assert([configReader reload:NULL]);
+        TanaConfigSnapshot *live=[configReader copySnapshot];
+        assert(tana_display_number(live,first,@"wheelGain",1)==1.8 && tana_display_number(live,second,@"wheelGain",1)==1.2);
+        assert(tana_display_number(live,first,@"edgePanDelay",.18)==.18 && tana_display_number(live,second,@"edgePanDelay",.18)==.7);
+        assert(tana_display_indicator(live,first)==TanaLocatorOff && tana_display_indicator(live,second)==TanaLocatorEntry);
+        TanaLocatorScreen zone={.display=2,.mode=TanaLocatorEntry};
+        assert(!tana_locator_trigger(zone,2) && tana_locator_trigger(zone,1));
+        zone.mode=TanaLocatorMoving; assert(tana_locator_trigger(zone,2));
+        zone.mode=TanaLocatorOff; assert(!tana_locator_trigger(zone,1));
+        (void)tana_locator_configure; (void)tana_locator_sample;
+        [live release];
+        before=[NSData dataWithContentsOfFile:testPath];
+        for(NSDictionary *bad in @[@{zoom:@4},@{delay:@YES},@{highlight:@1},@{@"displays.unknown.wheelGain":@1},@{@"border.radius":@41}]) {
+            assert(![editor savePreferences:(@{@"settings":bad,@"shortcuts":@{}}) path:testPath]);
+            assert([before isEqual:[NSData dataWithContentsOfFile:testPath]]);
+        }
+        assert(![editor savePreferences:(@{@"settings":@{zoom:@1},@"shortcuts":@{},@"originals":@{zoom:@2}}) path:testPath]);
+        assert([before isEqual:[NSData dataWithContentsOfFile:testPath]]);
+        assert([editor savePreferences:(@{@"settings":@{@"keyboardMode":@YES,zoom:NSNull.null,@"border.enabled":NSNull.null},
+                                          @"shortcuts":@{@"redo":NSNull.null},@"originals":@{zoom:@1.8}}) path:testPath]);
+        assert([configReader reload:NULL]); live=[configReader copySnapshot];
+        assert(live.motionStrength==0 && live.autofocusMode==TanaAutofocusOff && ![live hasValueAt:@"border.enabled"]);
+        assert(tana_display_number(live,first,@"wheelGain",1)==1.2 && tana_display_number(live,second,@"edgePanDelay",.18)==.7);
+        assert(!tana_display_indicator(live,first)); [live release];
+        assert(![editor savePreferences:(@{@"settings":@{@"motionStrength":@1},@"shortcuts":@{}}) path:testPath]);
+        assert([editor savePreferences:(@{@"settings":@{@"keyboardMode":@NO},@"shortcuts":@{}}) path:testPath]);
+        assert([configReader reload:NULL]); live=[configReader copySnapshot];
+        assert(live.motionStrength==.8 && live.autofocusMode==TanaAutofocusAfterScroll); [live release];
         [@"{bad" writeToFile:testPath atomically:YES encoding:NSUTF8StringEncoding error:NULL];
         [editor savePreferences:@{@"settings":@{},@"shortcuts":@{}} path:testPath];
         assert([[NSString stringWithContentsOfFile:testPath encoding:NSUTF8StringEncoding error:NULL] isEqual:@"{bad"]);
@@ -75,16 +113,23 @@ int main(void)
         assert([modified[@"shortcuts"][@"left"] isEqual:@"cmd+l"]);
         assert(!original[@"settings"][@"motionStrength"]);
         /* Keyboard mode is marked explicitly and turning it off restores
-         * exactly what it replaced; the trackpad style turns on hover focus. */
+         * the focus choice and shortcuts it replaced. */
         NSDictionary *mine=@{@"settings":@{@"autofocus":@"after-scroll",@"gaps":@{@"inner":@17}},@"shortcuts":@{@"close":@"cmd+w"}};
         NSDictionary *keyboard=tana_accessible_configuration(mine);
         assert(tana_keyboard_mode(keyboard) && !tana_keyboard_mode(mine) && !tana_keyboard_mode(original));
         assert([tana_accessible_configuration(keyboard)[@"settings"][@"keyboardModeRestore"] isEqual:keyboard[@"settings"][@"keyboardModeRestore"]]);
         NSDictionary *restored=tana_trackpad_configuration(keyboard);
         assert(!tana_keyboard_mode(restored) && !restored[@"settings"][@"keyboardModeRestore"]);
-        assert([restored[@"settings"][@"autofocus"] isEqual:@"pointer-movement"] && !restored[@"settings"][@"motionStrength"]);
+        assert([restored[@"settings"][@"autofocus"] isEqual:@"after-scroll"] && !restored[@"settings"][@"motionStrength"]);
         assert([restored[@"shortcuts"][@"close"] isEqual:@"cmd+w"] && !restored[@"shortcuts"][@"commands"]);
         assert([restored[@"settings"][@"gaps"] isEqual:mine[@"settings"][@"gaps"]]);
+        NSMutableDictionary *custom=tana_accessible_configuration(mine);
+        custom[@"settings"][@"motionStrength"]=@.65;
+        custom[@"shortcuts"][@"close"]=@"alt+cmd+q";
+        assert(!tana_keyboard_manages(custom,@"motionStrength",NO) && tana_keyboard_manages(custom,@"autofocus",NO));
+        NSDictionary *withoutProfile=tana_trackpad_configuration(custom);
+        assert([withoutProfile[@"settings"][@"motionStrength"] isEqual:@.65]);
+        assert([withoutProfile[@"shortcuts"][@"close"] isEqual:@"alt+cmd+q"]);
         NSString *folder=[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
         [NSFileManager.defaultManager createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:NULL];
         NSString *config=[folder stringByAppendingPathComponent:@"config.json"];

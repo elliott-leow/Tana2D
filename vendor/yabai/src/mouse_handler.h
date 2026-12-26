@@ -13,7 +13,8 @@
                              (1 << kCGEventRightMouseDragged) | \
                              (1 << /* kCGSEventDockControl */ 30)
 
-#define MOUSE_EVENT_MASK     HORIZONTAL_EVENT_MASK | (1 << kCGEventLeftMouseDown) | \
+/* Pointer location on monitor crossings is independent of hover focus. */
+#define MOUSE_EVENT_MASK     HORIZONTAL_EVENT_MASK | (1 << kCGEventMouseMoved) | (1 << kCGEventLeftMouseDown) | \
                              (1 << kCGEventLeftMouseUp) | \
                              (1 << kCGEventLeftMouseDragged) | \
                              (1 << kCGEventRightMouseDown) | \

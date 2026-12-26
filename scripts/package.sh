@@ -25,7 +25,9 @@ chmod 0755 "$stage_app/Contents/Helpers/tana2d-window-helper"
 cp "$root_dir/scripts/tana2d-agent.py" "$stage_app/Contents/Resources/tana2d-agent.py"
 cp "$root_dir/vendor/yabai/LICENSE.txt" "$stage_app/Contents/Resources/THIRD-PARTY-NOTICES.txt"
 if [ -f "$root_dir/docs/SETUP.html" ]; then cp "$root_dir/docs/SETUP.html" "$stage_app/Contents/Resources/SETUP.html"; fi
-cp "$root_dir/src/setup_ui/onboarding.html" "$stage_app/Contents/Resources/onboarding.html"
+for resource in onboarding.html settings.css settings.js; do
+    cp "$root_dir/src/setup_ui/$resource" "$stage_app/Contents/Resources/$resource"
+done
 if [ -f "$root_dir/assets/Tana2D.icns" ]; then cp "$root_dir/assets/Tana2D.icns" "$stage_app/Contents/Resources/Tana2D.icns"; fi
 cat > "$stage_app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>

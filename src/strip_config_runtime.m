@@ -55,9 +55,8 @@ static bool hwm_config_reload(bool announce)
     hwm_magnetic_centering=[snapshot boolAt:@"magneticCentering" fallback:NO];
     hwm_auto_center=[snapshot boolAt:@"autoCenter" fallback:YES];
     hwm_pan_momentum=[snapshot boolAt:@"panMomentum" fallback:YES];
-    hwm_wheel_gain=[snapshot numberAt:@"wheelGain" fallback:1 minimum:.4 maximum:3];
-    hwm_edge_pan_delay=[snapshot numberAt:@"edgePanDelay" fallback:HWM_EDGE_PAN_DELAY minimum:0 maximum:.8];
-    hwm_edge_pan_sensitivity=[snapshot numberAt:@"edgePanSensitivity" fallback:1 minimum:.25 maximum:3];
+    hwm_display_preferences();
+    dispatch_async(dispatch_get_main_queue(),^{ tana_locator_configure(snapshot); });
     hwm_set_mouse_mode([snapshot boolAt:@"mouseMode" fallback:NO]);
     NSString *gestureActivation=[[snapshot stringAt:@"gestureActivation" fallback:@"unmodified"] lowercaseString];
     atomic_store(&hwm_gesture_requires_fn,![gestureActivation isEqual:@"unmodified"]);
@@ -67,8 +66,6 @@ static bool hwm_config_reload(bool announce)
     hwm_auto_center_radius=[snapshot numberAt:@"autoCenterDistance" fallback:200 minimum:20 maximum:400];
     hwm_zoom_click_threshold=[snapshot numberAt:@"zoomClickThreshold" fallback:.5 minimum:0 maximum:1];
     hwm_label_zoom=[snapshot numberAt:@"windowLabels" fallback:.6 minimum:0 maximum:1];
-    hwm_swipe_gain=[snapshot numberAt:@"swipeGain" fallback:1.15 minimum:.4 maximum:3];
-    hwm_pinch_gain=[snapshot numberAt:@"pinchGain" fallback:1.35 minimum:.4 maximum:3];
     id pinchApps=[snapshot valueAt:@"pinchApps"];
     if(pinchApps && ![pinchApps isKindOfClass:[NSArray class]]) { [problems addObject:@"settings.pinchApps must be a list of bundle identifiers"]; pinchApps=nil; }
     hwm_pinch_apps_set(pinchApps ?: hwm_pinch_default_apps());

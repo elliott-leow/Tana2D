@@ -347,6 +347,9 @@ static void parse_arguments(int argc, char **argv)
 #ifndef TESTS
 int main(int argc, char **argv)
 {
+    if(argc==2 && !strcmp(argv[1],"--apply-desktop-preferences")) {
+        @autoreleasepool { return !is_root() && tana_installed_desktop_preferences() ? 0 : 1; }
+    }
     BOOL setup=argc==2 && !strcmp(argv[1],"--setup");
     BOOL preview=argc==2 && !strcmp(argv[1],"--setup-preview");
     if (argc > 1 && !setup && !preview) parse_arguments(argc, argv);

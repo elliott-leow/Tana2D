@@ -27,6 +27,21 @@ static HWMDisplayPlane *hwm_planes_live(void)
     int i=hwm_display_planes_for_space(&hwm_planes,hwm_space);
     return i>=0 ? &hwm_planes.plane[i] : NULL;
 }
+
+/* The active camera and its input settings change together. Read the snapshot
+ * only when switching displays, loading settings or changing topology. */
+static void hwm_display_preferences(void)
+{
+    HWMDisplayPlane *plane=hwm_planes_live();
+    NSString *uuid=plane && plane->uuid[0] ? [NSString stringWithUTF8String:plane->uuid] : nil;
+    TanaConfigSnapshot *config=[hwm_config copySnapshot];
+    hwm_wheel_gain=tana_display_number(config,uuid,@"wheelGain",1);
+    hwm_swipe_gain=tana_display_number(config,uuid,@"swipeGain",1.15);
+    hwm_pinch_gain=tana_display_number(config,uuid,@"pinchGain",1.35);
+    hwm_edge_pan_delay=tana_display_number(config,uuid,@"edgePanDelay",HWM_EDGE_PAN_DELAY);
+    hwm_edge_pan_sensitivity=tana_display_number(config,uuid,@"edgePanSensitivity",1);
+    [config release];
+}
 static bool hwm_planes_is_plane_space(uint64_t sid)
 {
     return sid && (sid==hwm_space || hwm_display_planes_for_space(&hwm_planes,sid)>=0);
@@ -123,6 +138,7 @@ static void hwm_planes_load(int index)
     if(index<0 || index>=hwm_planes.count) return;
     HWMDisplayPlane *p=&hwm_planes.plane[index];
     hwm_space=p->space;
+    hwm_display_preferences();
     struct view *view=hwm_view();
     double y=p->kept ? p->camera.y : 0, scale=p->kept ? hwm_plane_zoom_clamp(p->camera.scale) : 1;
     if(!isfinite(y)) y=0;
@@ -614,6 +630,11 @@ static void hwm_planes_refresh(void)
     }
     hwm_reconnect_arm();
     hwm_reconnect_restore(now,count);
+    hwm_display_preferences();
+    dispatch_async(dispatch_get_main_queue(),^{
+        TanaConfigSnapshot *config=[hwm_config copySnapshot];
+        tana_locator_configure(config); [config release];
+    });
     HWMDisplayPlane *live=hwm_planes_live();
     uint32_t display=live && hwm_planes.display_count>1 ? live->display : 0;
     if(atomic_exchange(&hwm_live_display,display)!=display) atomic_fetch_add(&hwm_workspace_frame_epoch,1);

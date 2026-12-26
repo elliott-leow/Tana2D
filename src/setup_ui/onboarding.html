@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src data:">
 <title>Tana2D Setup</title>
 <style>
 :root{
@@ -52,14 +52,6 @@ button{font:inherit;color:inherit}
   transition:transform .55s var(--ease),opacity .4s var(--ease)}
 #panel.out{transform:translateY(14px);opacity:0}
 #panel.wide{width:min(560px,calc(100vw - 64px))}
-#panel.settings{max-height:calc(100vh - 72px);overflow:auto;bottom:24px}
-#panel.settings .row div{min-width:0;overflow-wrap:anywhere}
-@media(max-height:620px){
-  #panel.settings{padding:16px 22px}
-  #panel.settings .row{padding:6px 14px}
-  #panel.settings .actions{margin-top:14px}
-  #panel.settings .body{margin-top:4px}
-}
 #panel.center{left:50%;transform:translateX(-50%)}
 #panel.center.out{transform:translate(-50%,14px)}
 .eyebrow{font-size:12px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-3);margin-bottom:8px;display:flex;gap:8px;align-items:center}
@@ -106,19 +98,6 @@ kbd{font:600 12.5px -apple-system,sans-serif;display:inline-flex;align-items:cen
 .choice svg{flex:1;width:100%}
 .choice strong{font-size:17px}
 .choice span{font-size:13px;color:var(--ink-3)}
-
-/* ---------- settings rows ---------- */
-.rows{margin-top:14px;border-radius:14px;background:rgba(255,255,255,.06);overflow:hidden}
-.row{display:flex;align-items:center;gap:12px;padding:12px 14px;border-top:1px solid rgba(255,255,255,.07)}
-.row:first-child{border-top:0}
-.row div{flex:1}
-.row small{display:block;color:var(--ink-3);font-size:12.5px}
-.switch{appearance:none;width:42px;height:25px;border-radius:99px;background:rgba(255,255,255,.2);position:relative;cursor:pointer;border:0;transition:background .25s;flex:none}
-.switch::after{content:"";position:absolute;top:2px;left:2px;width:21px;height:21px;border-radius:50%;background:#fff;transition:transform .25s var(--ease);box-shadow:0 1px 3px rgba(0,0,0,.4)}
-.switch[aria-checked=true]{background:var(--good)}
-.switch[aria-checked=true]::after{transform:translateX(17px)}
-.mini{appearance:none;border:0;border-radius:9px;padding:6px 12px;background:rgba(255,255,255,.12);cursor:pointer;font-size:13px;font-weight:600}
-.mini:hover{background:rgba(255,255,255,.2)}
 
 /* ---------- mock macOS chrome used in illustrations ---------- */
 .mac{background:rgba(30,32,40,.92);border:1px solid rgba(255,255,255,.12);border-radius:14px;box-shadow:0 40px 90px rgba(0,0,0,.55),0 0 0 .5px rgba(0,0,0,.6);overflow:hidden;color:#e9ebf2;font-size:13px}
@@ -180,19 +159,8 @@ kbd{font:600 12.5px -apple-system,sans-serif;display:inline-flex;align-items:cen
   #print code{font:600 13pt Menlo,monospace;background:#eee;padding:2pt 5pt}
 }
 
-#editor{position:fixed;inset:36px 20px 20px;z-index:12;display:none;background:#111726;border:1px solid var(--glass-line);border-radius:20px;box-shadow:0 20px 80px #000b;overflow:hidden;flex-direction:column}
-#editor.open{display:flex} #editor header,#editor footer{padding:14px 22px;display:flex;align-items:center;gap:12px;background:#191f30} #editor h2{font-size:20px;margin:0;flex:1} #editor main{overflow:auto;padding:12px 22px 28px;user-select:text;-webkit-user-select:text} #editor h3{margin:24px 0 8px;font-size:16px} #editor .field{display:grid;grid-template-columns:minmax(160px,1fr) minmax(160px,1fr);align-items:center;gap:16px;padding:9px 0;border-bottom:1px solid #ffffff12} #editor label{font-weight:500} #editor input,#editor select,#editor textarea{width:100%;font:inherit;color:var(--ink);background:#252c40;border:1px solid #ffffff35;border-radius:8px;padding:7px} #editor input[type=checkbox]{width:20px;height:20px;justify-self:start} #editor textarea{min-height:80px;resize:vertical} #editor .hint{color:var(--ink-2);font-size:13px} #editor .error{color:#ffbdab;flex:1} #editor button{flex:none} #editor .shortcut-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(370px,1fr));gap:0 24px} #editor .shortcut-grid .field{grid-template-columns:1fr minmax(192px,1.3fr)} @media(max-width:600px){#editor .field{grid-template-columns:1fr;gap:4px}}
-#editor header,#editor footer{flex-shrink:0}
-#editor main{flex:1;min-height:0}
-#editor input[type=text],#editor input[type=number]{font-variant-numeric:tabular-nums}
-#editor input:focus-visible,#editor textarea:focus-visible,#editor select:focus-visible{outline:2px solid #77b8ff;outline-offset:2px}
-#editor .swatch{display:grid;grid-template-columns:38px minmax(95px,1fr) 1fr;align-items:center;gap:10px}
-#editor .swatch input[type=color]{height:32px;padding:1px;cursor:pointer}
-#editor .swatch input[type=range]{padding:0;accent-color:#72a9ff}
-#editor .shortcut-grid label::first-letter{text-transform:uppercase}
-#editor .shortcut-grid input{font:13px ui-monospace,monospace}
-#panel[inert]{visibility:hidden}
 </style>
+<link rel="stylesheet" href="settings.css">
 </head>
 <body>
 <div id="stage" aria-hidden="true"></div>
@@ -207,8 +175,8 @@ kbd{font:600 12.5px -apple-system,sans-serif;display:inline-flex;align-items:cen
   <div class="actions" id="actions"></div>
 </section>
 <div id="print"></div>
-<section id="editor" role="dialog" aria-modal="true" aria-labelledby="editorTitle"><header><h2 id="editorTitle">Settings</h2><button class="mini" id="cancelEditor">Cancel</button></header><main id="editorFields"></main><footer><span class="error" id="editorError" role="status"></span><button class="btn primary" id="saveEditor">Save changes</button></footer></section>
-
+<div id="preferences" hidden></div>
+<script src="settings.js"></script>
 <script>
 "use strict";
 /* ======================================================================
@@ -326,7 +294,7 @@ const scenes = {
     <style>@keyframes rise{0%{opacity:0;transform:translateY(14px)}18%,82%{opacity:1;transform:none}100%{opacity:0}}</style>`,
   tour: () => sky(222, 268, 190) + `<div class="plane" id="tourPlane"></div>`,
   done: () => sky(222, 268, 190, "--h3:150") + `<div class="plane" id="donePlane"></div>`,
-  settings: () => sky(222, 268, 190) + `<div class="plane" id="setPlane"></div>`,
+
 };
 function arch() { return st ? st.arch : "arm64"; }
 function laptopArt(appleSilicon) {
@@ -623,16 +591,7 @@ function screens() {
       title: s.step === "ready" ? "Tana2D is ready" : "One step left",
       body: s.step === "ready" ? "Your windows will spread out onto the canvas. Choose <b>Quit and restore windows</b> in the command palette to put them back." : "Something still needs your attention before Tana2D can start.",
       extra: s.step === "ready" ? cheatSheet() : "",
-      primary: s.step === "ready" ? {label: s.startup ? "Start Tana2D" : "Done", act: s.startup ? "start" : "close"} : {label:"Fix It", go:"next"}}),
-    settings: () => ({scene:"settings", wide:true, eyebrow:`Tana2D ${esc(s.version || "")}`, title:"Settings",
-      body: s.canStart ? "Tana2D is set up and running." : "Tana2D needs a setup step.",
-      extra:`<div class="rows">
-        <div class="row"><div>Open at login<small>Start Tana2D when you sign in</small></div><button class="switch" role="switch" aria-checked="${!!s.loginEnabled}" aria-label="Open at login" data-act="login" data-toggle="${!s.loginEnabled}"></button></div>
-        <div class="row"><div>Keyboard &amp; screen reader mode<small>${s.keyboardMode ? "On: no hover focus, reduced motion, palette on ⌃⌘P" : "Turn on to disable hover focus and reduce motion"}</small></div>${s.keyboardMode ? `<button class="mini" data-act="style" data-value="trackpad" aria-label="Turn off keyboard and screen reader mode">Turn Off</button>` : `<button class="mini" data-act="style" data-value="keyboard" aria-label="Turn on keyboard and screen reader mode">Turn On</button>`}</div>
-        <div class="row"><div>Controls and appearance<small>Adjust gestures, colors, and shortcuts</small></div><button class="mini" data-act="editPreferences">Edit</button></div>
-        <div class="row"><div>Settings file and rules<small>${s.configPath ? esc(s.configPath) : "Edit the settings file"}</small></div><button class="mini" data-act="openConfig" aria-label="Open the settings file">Open</button></div>
-        <div class="row"><div>Quick tour<small>Learn the gestures again</small></div><button class="mini" data-go="tour1">Start</button></div></div>`,
-      primary: s.canStart ? {label:"Done", act:"close"} : {label:"Fix Setup", go:"next"}}),
+      primary: s.step === "ready" ? (s.startup ? {label:"Start Tana2D", act:"start"} : {label:"Back to Settings", go:"settings"}) : {label:"Fix It", go:"next"}}),
   };
 }
 function cheatSheet() {
@@ -697,7 +656,19 @@ function fitArt(scene) {
 }
 addEventListener("resize", () => document.querySelectorAll("#stage .scene").forEach(fitArt));
 function show(id, {soft = false} = {}) {
-  const def = screens()[id](); const changed = id !== screen;
+  const changed = id !== screen;
+  document.body.classList.toggle("in-settings", id === "settings");
+  $("preferences").hidden = id !== "settings";
+  if (id === "settings") {
+    if (changed) {
+      screen = id; currentScene = shownFor = null;
+      mountScenePlane(null); drawChoices(false); $("stage").replaceChildren();
+      style = st.keyboardMode ? "keyboard" : "trackpad";
+    }
+    preferences.update(st, changed);
+    return;
+  }
+  const def = screens()[id]();
   const req = /^(recoveryWhy|rec|recReady)$/.test(id) ? "recovery" : id;
   screen = id; shownFor = st && st.missing && st.missing.includes(req) ? req : null;
   const sceneChanged = setScene(def.scene);
@@ -705,7 +676,7 @@ function show(id, {soft = false} = {}) {
   const panel = $("panel");
   const render = () => {
     const focused = !changed && document.activeElement && panel.contains(document.activeElement) ? [...panel.querySelectorAll("button")].indexOf(document.activeElement) : -1;
-    panel.className = (id === "settings" ? "settings " : "") + (def.wide ? "wide " : "") + (def.center ? "center" : "");
+    panel.className = (def.wide ? "wide " : "") + (def.center ? "center" : "");
     $("eyebrow").innerHTML = def.eyebrow || ""; $("title").textContent = def.title; $("body").innerHTML = def.body || "";
     $("extra").innerHTML = def.extra || ""; $("extra").style.display = def.extra ? "" : "none";
     const msg = st && st.message ? `<div class="note">${esc(st.message)}</div>` : "";
@@ -721,7 +692,6 @@ function show(id, {soft = false} = {}) {
     }
     panel.querySelectorAll("[data-act],[data-go]").forEach(el => el.onclick = () => {
       if (el.dataset.go) return go(el.dataset.go);
-      if (el.dataset.act === "editPreferences") return openEditor();
       send(el.dataset.act, el.dataset.toggle !== undefined ? el.dataset.toggle === "true" : el.dataset.value);
     });
     drawChoices(def.choices);
@@ -729,7 +699,7 @@ function show(id, {soft = false} = {}) {
     if (changed) $("title").focus({preventScroll: true});
     else if (focused >= 0) { const again = panel.querySelectorAll("button")[focused]; if (again) again.focus({preventScroll: true}); }
   };
-  if (changed && !soft) { panel.classList.add("out"); setTimeout(() => { render(); panel.classList.remove("out"); }, reduceMotion ? 0 : 220); }
+  if (changed && !soft) { panel.classList.add("out"); setTimeout(() => { if (screen === id) { render(); panel.classList.remove("out"); } }, reduceMotion ? 0 : 220); }
   else render();
   drawProgress();
   if (id.startsWith("tour") && (changed || sceneChanged)) placeHint(id);
@@ -754,7 +724,7 @@ function mountScenePlane(scene) {
   if (scene === "welcome") mountPlane("heroPlane", {interactive: false, scale: .62}, p => p.autoplay());
   else if (scene === "tour") mountPlane("tourPlane", {onEvent: tourEvent});
   else if (scene === "done") mountPlane("donePlane", {interactive: false}, p => p.flyTo(p.overviewCam(), 1600));
-  else if (scene === "settings") mountPlane("setPlane", {interactive: false, scale: .62}, p => p.autoplay());
+
   else if (plane) { plane.destroy(); plane = null; }
 }
 function tourEvent(kind, amount) {
@@ -794,64 +764,8 @@ function typeOut(text) {
 
 const shortcutDefaults = {"left": "ctrl+alt+cmd+left", "right": "ctrl+alt+cmd+right", "up": "ctrl+alt+cmd+up", "down": "ctrl+alt+cmd+down", "move-left": "ctrl+shift+alt+cmd+left", "move-right": "ctrl+shift+alt+cmd+right", "move-up": "ctrl+shift+alt+cmd+up", "move-down": "ctrl+shift+alt+cmd+down", "maximize": "cmd+shift+return", "tile-screen": "ctrl+alt+cmd+e", "fullscreen": "f11", "select-window": "ctrl+alt+cmd+return", "select-window-alt": "ctrl+alt+cmd+s", "fit-focused": "ctrl+alt+cmd+f", "actual-size": "ctrl+alt+cmd+0", "float": "ctrl+alt+cmd+space", "float-alt": "ctrl+shift+alt+cmd+space", "center": "ctrl+alt+cmd+c", "home": "ctrl+alt+cmd+h", "close": "ctrl+alt+cmd+q", "terminal": "ctrl+alt+cmd+t", "browser": "cmd+shift+w", "previous": "ctrl+alt+cmd+tab", "undo": "ctrl+alt+cmd+z", "redo": "ctrl+shift+alt+cmd+z", "spring-browse": "ctrl+alt+cmd+v", "preset-width": "ctrl+alt+cmd+r", "find-window": "ctrl+alt+cmd+w", "tidy": "ctrl+alt+cmd+a", "view-back": "ctrl+alt+cmd+b", "view-forward": "ctrl+alt+cmd+n", "save-view": "ctrl+alt+cmd+d", "recall-view": "ctrl+alt+cmd+j", "return-window": "ctrl+alt+cmd+u", "mark-window": "ctrl+alt+cmd+m", "group-windows": "ctrl+alt+cmd+g", "clear-marks": "ctrl+alt+cmd+shift+m", "tile-marked": "ctrl+alt+cmd+shift+e", "commands": "ctrl+alt+cmd+p", "pause": "ctrl+shift+alt+cmd+p", "reload-config": "ctrl+shift+alt+cmd+r"};
 
-function openEditor() {
- const c = (st && st.configuration) || {}, settings = c.settings || {}, border = settings.border || {}, shortcuts = c.shortcuts || {};
-
- const field = (key,label,type,def,attrs="") => { const val = key.startsWith("border.") ? (border[key.slice(7)] ?? (key === "border.activeEnd" ? border.active : undefined)) : settings[key]; const value = val === undefined ? def : val;
-  return `<div class="field"><label for="pref-${esc(key)}">${esc(label)}</label>${type === "checkbox" ? `<input id="pref-${esc(key)}" data-setting="${esc(key)}" type="checkbox" ${value ? "checked" : ""}>` : `<input id="pref-${esc(key)}" data-setting="${esc(key)}" type="${type}" value="${esc(value)}" ${attrs}>`}</div>`; };
- const select = (key,label,options,def,disabled=false) => `<div class="field"><label for="pref-${key}">${label}</label><select id="pref-${key}" data-setting="${key}" ${disabled ? "disabled" : ""}>${options.map(([v,n])=>`<option value="${v}" ${(settings[key] ?? def) === v ? "selected" : ""}>${n}</option>`).join("")}</select></div>`;
- $("editorFields").innerHTML = `<h3>Mouse and trackpad</h3>${field("mouseMode","Mouse Mode button","checkbox",false)}${select("gestureActivation","Gesture activation",[["unmodified","Always"],["fn","Hold Fn / Globe"]],"unmodified")}${field("swipeGain","Trackpad pan speed","number",1.15,'min="0.4" max="3" step="0.05"')}${field("wheelGain","Wheel zoom speed","number",1,'min="0.4" max="3" step="0.05"')}${field("panMomentum","Pan momentum","checkbox",true)}${field("pinchGain","Pinch zoom speed","number",1.35,'min="0.4" max="3" step="0.05"')}${select("autofocus","Focus on pointer movement",[["pointer-movement","On"],["after-scroll","After scrolling"],["off","Off"]],"pointer-movement",!!st.keyboardMode)}${st.keyboardMode ? '<p class="hint">Keyboard and screen reader mode controls autofocus and some shortcuts.</p>' : ''}
- <h3>Edge pan</h3>${field("edgePanSensitivity","Sensitivity","number",1,'min="0.25" max="3" step="0.05"')}${field("edgePanDelay","Delay (seconds)","number",.18,'min="0" max="0.8" step="0.01"')}
- <h3>Window borders</h3><p class="hint">Pick a color and drag the slider to adjust opacity.</p>${field("border.width","Thickness","number",2,'min="0.5" max="12" step="0.5"')}${field("border.active","Active color","text","#66b8ff")}${field("border.activeEnd","Active gradient end","text","#b58cff")}${field("border.inactive","Inactive color","text","#ffffff24")}
- <h3>App pinch exceptions</h3><p class="hint">Apps listed here receive two-finger pinch. Enter one bundle identifier per line. Three fingers zoom the workspace.</p><label for="pinchApps">Bundle identifiers</label><textarea id="pinchApps" data-setting="pinchApps">${esc((Array.isArray(settings.pinchApps) ? settings.pinchApps : st.pinchDefaults || ["com.apple.Maps","com.apple.Preview","com.apple.Photos","com.apple.freeform","com.google.GoogleEarthPro","com.figma.Desktop","com.bohemiancoding.sketch3"]).join("\n"))}</textarea><p class="hint">These defaults apply until you customize the list.</p>
- <h3>Keyboard shortcuts</h3><p class="hint">Use names such as ctrl+alt+cmd+left, or disabled. Changes apply when saved.</p><div class="shortcut-grid">${Object.keys(st.shortcutDefaults || shortcutDefaults).sort().map(k=>`<div class="field"><label for="short-${k}">${esc(k.replace(/-/g," "))}</label><input id="short-${k}" data-shortcut="${k}" value="${esc(shortcuts[k] === false ? "disabled" : (shortcuts[k] ?? (st.shortcutDefaults || shortcutDefaults)[k]))}" ${st.keyboardMode && ["float-alt","float","close","commands"].includes(k) ? "disabled" : ""}></div>`).join("")}</div>`;
- for (const text of $("editorFields").querySelectorAll('input[type=text][data-setting^="border."]')) {
-  const wrap=document.createElement("div"); wrap.className="swatch";
-  const name=text.labels[0].textContent;
-  const picker=document.createElement("input"); picker.type="color"; picker.setAttribute("aria-label",name);
-  const alpha=document.createElement("input"); alpha.type="range"; alpha.min=0; alpha.max=255; alpha.setAttribute("aria-label",name+" opacity");
-  text.before(wrap); wrap.append(picker,text,alpha);
-  const sync=()=>{
-   let hex=text.value.trim();
-   if(/^#[a-f0-9]{3,4}$/i.test(hex)) hex="#"+[...hex.slice(1)].map(c=>c+c).join("");
-   if(!/^#([a-f0-9]{6}|[a-f0-9]{8})$/i.test(hex)) return;
-   picker.value=hex.slice(0,7); alpha.value=parseInt(hex.slice(7)||"ff",16);
-   alpha.title=alpha.ariaValueText=Math.round(alpha.value*100/255)+"% opacity";
-  };
-  sync(); text.addEventListener("input",sync);
-  picker.oninput=alpha.oninput=()=>{text.value=picker.value+Number(alpha.value).toString(16).padStart(2,"0"); text.dataset.changed="1"; sync();};
- }
- $("panel").inert=true; $("editorFields").scrollTop=0;
- $("editorError").textContent=""; $("editor").classList.add("open"); $("cancelEditor").focus();
-}
-function closeEditor() {
- $("editor").classList.remove("open"); $("panel").inert=false;
- document.querySelector('[data-act="editPreferences"]')?.focus();
-}
-$("cancelEditor").onclick=closeEditor;
-$("saveEditor").onclick=()=>{
- const settings={}, shortcuts={}; let error="";
- document.querySelectorAll("[data-setting]").forEach(el=>{ if(el.disabled || !el.dataset.changed) return; const k=el.dataset.setting; let v=el.type==="checkbox" ? el.checked : el.type==="number" ? Number(el.value) : el.value.trim();
-  if(el.type==="number" && (!el.value || !el.validity.valid || !Number.isFinite(v))) error=`Check ${k}.`;
-  if(k.startsWith("border.") && k!=="border.width" && !/^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(v)) error=`Check ${k}: use a hex color.`;
-  if(k==="pinchApps") v=v.split(/\n/).map(x=>x.trim()).filter(Boolean);
-  settings[k]=v;
- });
- document.querySelectorAll("[data-shortcut]").forEach(el=>{if(el.dataset.changed && !el.disabled) shortcuts[el.dataset.shortcut]=el.value.trim().toLowerCase();});
- if(error){ $("editorError").textContent=error; return; }
- $("saveEditor").disabled=true;
- send("savePreferences",{settings,shortcuts});
-};
-$("editorFields").addEventListener("input", e=>{if(e.target.dataset.setting || e.target.dataset.shortcut) e.target.dataset.changed="1";});
-$("editorFields").addEventListener("change", e=>{if(e.target.dataset.setting || e.target.dataset.shortcut) e.target.dataset.changed="1";});
-
 /* Native state arrives once a second, and immediately after any action. */
 window.tanaUpdate = next => {
-  if($("saveEditor").disabled && next.message) {
-    $("saveEditor").disabled=false;
-    if(next.message==="Settings saved.") closeEditor();
-    else $("editorError").textContent=next.message;
-  }
   const first = !st; const prevMissing = st ? st.missing.join() : ""; st = next;
   document.getElementById("preview").style.display = st.preview ? "block" : "none";
   if (first) { show(st.startup ? "welcome" : (st.canStart ? "settings" : "welcome")); return; }
@@ -868,10 +782,15 @@ window.tanaUpdate = next => {
   if (!inReq && prevMissing !== st.missing.join() && st.step !== "ready" && /^(style|login|tour\d)$/.test(screen)) { buildPlan(); go(nextScreen()); return; }
   show(screen, {soft: true});
 };
-window.tanaReset = () => { closeEditor(); plan = []; screen = null; currentScene = null; tourDone = {pan:false, overview:false, jump:false}; panTotal = 0; if (st) show(st.startup ? "welcome" : "settings"); };
+window.tanaReset = () => {
+  preferences.reset(); st = screen = currentScene = null; plan = [];
+  tourDone = {pan:false, overview:false, jump:false}; panTotal = 0;
+};
+window.tanaRequestClose = () => { if (screen === "settings") preferences.close(); else send("close"); };
 
 /* Return activates the main button; Escape goes back. */
 addEventListener("keydown", e => {
+  if (screen === "settings") return preferences.keydown(e);
   if (screen && screen.startsWith("tour") && plane) {
     if (e.ctrlKey && e.altKey && e.metaKey && !e.shiftKey && (e.key === "Enter" || e.key.toLowerCase() === "s")) { e.preventDefault(); plane.toggleOverview(); return; }
     if (e.ctrlKey && e.altKey && e.metaKey && !e.shiftKey && e.key.startsWith("Arrow")) {
@@ -884,7 +803,7 @@ addEventListener("keydown", e => {
       return;
     }
   }
-  if ($("editor").classList.contains("open")) { if(e.key==="Escape") closeEditor(); return; }
+
   if (e.key === "Enter" && !e.ctrlKey && !(document.activeElement && document.activeElement.tagName === "BUTTON")) {
     const p = document.querySelector("#actions .btn.primary"); if (p && !p.disabled) { e.preventDefault(); p.click(); }
   }
@@ -903,7 +822,13 @@ const mock = {
       arch:"arm64", otherManager:"", loginEnabled:false, loginNeedsApproval:false, resumed:false, completed:false, keyboardMode:false, version:"0.7.0"};
     if (kind === "intel") base.arch = "x86_64";
     if (kind === "ready" || kind === "settings") Object.assign(base, {accessibility:true, security:true, backend:true, sip:true, arm64e:true, inApplications:true, helperInstalled:true});
-    if (kind === "settings") base.startup = false;
+    if (kind === "settings") Object.assign(base, {startup:false, loginEnabled:true, shortcutDefaults, configuration:{settings:{mouseMode:true, autofocus:"pointer-movement"}}, pinchDefaults:["com.apple.Maps","com.apple.Preview","com.apple.Photos","com.apple.freeform","com.google.GoogleEarthPro","com.figma.Desktop","com.bohemiancoding.sketch3"]});
+    if (kind === "settings") {
+      base.screens=["Built-in Retina Display","Sceptre F27 (1)","Sceptre F27 (2)"].map((name,i)=>({
+        name,uuid:"00000000-0000-0000-0000-00000000000"+i,main:i===0,x:[0,1710,3630][i],y:0,width:i ? 1920 : 1710,height:i ? 1080 : 1112
+      }));
+      base.desktop={active:true,changed:false};
+    }
     if (kind === "preview") base.preview = true;
     this.s = base; this.push();
   },
@@ -924,7 +849,22 @@ const mock = {
     if (a === "enableBootArgs") { s.busy = true; this.push(); later(() => { s.busy = false; s.bootArgsPending = true; }); }
     if (a === "restart") later(() => { s.arm64e = true; s.bootArgsPending = false; s.security = true; });
     if (a === "installHelper") { s.busy = true; this.push(); later(() => { s.busy = false; s.helperInstalled = true; s.backend = true; }); }
-    if (a === "savePreferences") { s.message="Settings saved."; const c=s.configuration || (s.configuration={}); c.settings ||= {}; c.shortcuts ||= {}; for (const [key,value] of Object.entries(v.settings)) { if (key.startsWith("border.")) { c.settings.border ||= {}; c.settings.border[key.slice(7)] = value; } else c.settings[key] = value; } Object.assign(c.shortcuts,v.shortcuts); this.push(); }
+    if (a === "savePreferences") {
+      const c=s.configuration ||= {}; c.settings ||= {}; c.shortcuts ||= {};
+      for (const [key,value] of Object.entries(v.settings)) {
+        const dest = key.startsWith("displays.") ? ((c.settings.displays ||= {})[key.split(".")[1]] ||= {}) :
+          key.startsWith("border.") ? (c.settings.border ||= {}) : c.settings;
+        const field = key.split(".").pop();
+        if (value === null) delete dest[field]; else dest[field] = value;
+      }
+      for (const [key,value] of Object.entries(v.shortcuts)) {
+        if (value === null) delete c.shortcuts[key]; else c.shortcuts[key] = value;
+      }
+      s.keyboardMode = !!c.settings.keyboardMode;
+      s.saveResult = {id:v.id, ok:true}; this.push();
+    }
+    if (a === "desktopPreferences") { s.desktop.active=v; this.push(); }
+    if (a === "chooseApp") preferences.addApp("com.apple.Safari");
     if (a === "login") { s.loginEnabled = !!v; this.push(); }
     if (a === "style") { s.keyboardMode = v === "keyboard"; this.push(); }
     if (a === "start") { s.completed = true; document.body.style.transition = "opacity .6s"; document.body.style.opacity = 0; }

@@ -1926,6 +1926,8 @@ static void hwm_drag_decline_docking(void);
 static bool horizontal_event(CGEventType type, CGEventRef event)
 {
     if (!hwm_ready) return false;
+    if(!hwm_paused && !hwm_suspended && (type==kCGEventMouseMoved || type==kCGEventLeftMouseDragged))
+        tana_locator_sample(CGEventGetLocation(event));
     if(type==kCGEventMouseMoved && atomic_load(&hwm_input_guard.down) &&
        !CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState,kCGMouseButtonLeft))
         hwm_guard_up(&hwm_input_guard,hwm_now()); // macOS sometimes takes the final up of a drag.
@@ -3106,6 +3108,11 @@ static NSArray *hwm_palette_commands(void)
 - (void)browse:(id)sender
 {
     (void)sender;
+    if(NSApp.currentEvent.type==NSEventTypeRightMouseUp ||
+       (NSApp.currentEvent.modifierFlags & NSEventModifierFlagControl)) {
+        [[TanaSetup shared] showForStartup:NO preview:NO];
+        return;
+    }
     event_loop_post(&g_event_loop,HORIZONTAL_INPUT,strdup("select-window"),HWM_NAMED_ACTION);
 }
 @end
@@ -3123,6 +3130,7 @@ static void hwm_mouse_button(bool enabled,bool browsing,bool paused,bool lost)
         tana_application_delegate.mouseItem=[NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
         tana_application_delegate.mouseItem.button.target=tana_application_delegate;
         tana_application_delegate.mouseItem.button.action=@selector(browse:);
+        [tana_application_delegate.mouseItem.button sendActionOn:NSEventMaskLeftMouseUp|NSEventMaskRightMouseUp];
     }
     NSStatusBarButton *button=tana_application_delegate.mouseItem.button;
     NSString *label=browsing ? @"Return to previous view" : @"Browse workspace with mouse";
@@ -3135,7 +3143,7 @@ static void hwm_mouse_button(bool enabled,bool browsing,bool paused,bool lost)
     button.toolTip=lost ? @"Open Tana2D to reconnect the window helper." :
                    paused ? @"Tana2D is paused. Choose Resume Tana2D in the command palette." :
                    browsing ? @"Drag to pan, wheel to zoom, click a window to enter. Click here to return."
-                            : @"Browse workspace with mouse";
+                            : @"Click to browse the workspace. Right-click for Settings.";
 }
 static void hwm_menu_status(void)
 {

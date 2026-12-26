@@ -34,4 +34,10 @@ cp -R "$app_source" "$stage_dir/Tana2D.app"
 if [ -e "$destination" ]; then mv "$destination" "$backup"; fi
 if ! mv "$stage_dir/Tana2D.app" "$destination"; then printf '%s\n' "install.sh: could not replace $destination; the previous app will be restored." >&2; exit 1; fi
 installed=1; rm -rf "$backup"; printf '%s\n' "installed $destination"
+case "$destination" in
+    /Applications/*.app|"$HOME"/Applications/*.app)
+        if ! "$destination/Contents/MacOS/tana2d" --apply-desktop-preferences; then
+            printf '%s\n' "install.sh: could not update desktop preferences. Retry in Tana2D Settings." >&2
+        fi ;;
+esac
 if [ "$no_open" -eq 0 ] && ! "$open_command" "$destination"; then printf '%s\n' "install.sh: installed Tana2D, but could not open it. Open $destination manually." >&2; exit 1; fi

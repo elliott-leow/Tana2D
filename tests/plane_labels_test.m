@@ -118,6 +118,7 @@ static void label_schedule(void *label,void (*work)(void *))
 static void run_deferred(void) { void (*work)(void *)=deferred_work; deferred_work=NULL; work(deferred_label); }
 #define HWM_LABEL_SCHEDULE(label,work) label_schedule(label,work)
 #define HWM_LABELS_CORE_ONLY 1
+static _Atomic uint32_t tana_locator_wid;
 #include "../src/plane_labels.m"
 
 static const CGRect screen={{0,38},{1710,1074}};
@@ -310,6 +311,7 @@ int main(void)
 
     /* Hit tests look through every pill and the outline to the window under them. */
     face=front_of(500);
+    tana_locator_wid=751; assert(hwm_plane_overlay_owns(751));
     assert(hwm_plane_labels_own(face->id) && hwm_plane_overlay_owns(face->id) && hwm_plane_overlay_owns(9999));
     assert(!hwm_plane_labels_own(500) && !hwm_plane_labels_own(0));
     stack[0].id=face->id; stack[0].owner=g_connection; stack[1].id=9999; stack[1].owner=g_connection;

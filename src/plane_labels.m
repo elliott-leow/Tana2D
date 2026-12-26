@@ -97,7 +97,7 @@ static bool hwm_plane_labels_own(uint32_t id)
     for(int i=0;i<HWM_LABELS*2;i++) if(atomic_load_explicit(&hwm_label_ids[i],memory_order_relaxed)==id) return true;
     return false;
 }
-static bool hwm_plane_overlay_owns(uint32_t id) { return hwm_plane_border_owns(id) || hwm_plane_labels_own(id); }
+static bool hwm_plane_overlay_owns(uint32_t id) { return hwm_plane_border_owns(id) || hwm_plane_labels_own(id) || (id && id==tana_locator_wid); }
 /* Step below our click-through overlays at `point` to the window under them.
  * More than one can lie there: a pill over the edge of the focus outline. */
 static void hwm_plane_overlay_look_through(CGPoint *point,CGPoint *local,uint32_t *id,int *owner)

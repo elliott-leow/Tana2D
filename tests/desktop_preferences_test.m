@@ -1,0 +1,32 @@
+#import <Foundation/Foundation.h>
+#import "../src/tana_desktop_preferences.h"
+#include <assert.h>
+int main(void) { @autoreleasepool {
+    NSString *suffix = NSUUID.UUID.UUIDString;
+    NSString *domain = [@"dev.tana2d.test.desktop." stringByAppendingString:suffix];
+    NSString *book = [@"dev.tana2d.test.book." stringByAppendingString:suffix];
+    NSString *wall = @"EnableStandardClickToShowDesktop", *edge = @"EnableTilingByEdgeDrag";
+    tana_dp_write(domain, wall, @YES); assert(tana_dp_sync(domain));
+    assert(tana_dp_apply(domain, book, 14, NO));
+    assert([tana_dp_read(domain, wall) isEqual:@NO]);
+    assert(tana_dp_read(domain, edge) == nil);
+    assert(tana_dp_apply(domain, book, 15, NO));
+    assert([tana_dp_read(domain, edge) isEqual:@NO]);
+    tana_dp_write(domain, wall, @2); assert(tana_dp_sync(domain));
+    assert([tana_dp_status(domain, book)[@"changed"] boolValue]);
+    assert(tana_dp_apply(domain, book, 15, NO));
+    assert([tana_dp_read(domain, wall) isEqual:@2]);
+    assert(tana_dp_restore(domain, book));
+    assert([tana_dp_read(domain, wall) isEqual:@2]);
+    assert(tana_dp_read(domain, edge) == nil);
+    assert(tana_dp_apply(domain, book, 15, NO));
+    assert([tana_dp_read(domain, wall) isEqual:@2]);
+    assert(tana_dp_apply(domain, book, 15, YES));
+    assert(tana_dp_apply(domain, book, 15, YES));
+    assert(tana_dp_restore(domain, book));
+    assert([tana_dp_read(domain, wall) isEqual:@2]);
+    assert(tana_dp_read(domain, edge) == nil);
+    for (NSString *key in tana_dp_keys(15)) tana_dp_write(domain, key, nil);
+    tana_dp_write(book, TanaDesktopPreferencesRecordsKey, nil);
+    assert(tana_dp_sync(domain) && tana_dp_sync(book));
+} return 0; }

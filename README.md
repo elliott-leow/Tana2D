@@ -10,10 +10,35 @@ behavior and remaining limits. In particular, there are many performance issues 
 
 Using a mouse? Turn on [**Mouse Mode**](#mouse-mode) in the command palette
 to get a one-click workspace button. Drag to pan and turn the wheel to zoom.
-Reopen Tana2D from Applications, then choose **Controls and appearance → Edit**
-to adjust mouse and trackpad sensitivity, momentum, focus, border colors and
-opacity, app pinch exceptions, and keyboard shortcuts. Save applies the changes
-immediately. Existing app rules and unrelated settings are preserved.
+
+## Settings
+
+Reopen Tana2D from Applications, choose **Setup & Settings** in the command
+palette, or right-click the menu bar mouse icon. Press **⌘F** to find a
+control or shortcut. **⌘S** applies your changes. **Revert** discards pending
+edits across all sections. Login and macOS desktop controls apply immediately.
+
+![General settings showing the focus preview, Mouse Mode, VoiceOver, login and macOS desktop options](docs/images/settings.png)
+
+- **General** lets you try window focus on miniature windows, enable Mouse
+  Mode, set login behavior and restore your [macOS desktop preferences](docs/INSTALL.md#macos-desktop-settings).
+- **Navigation** controls wheel zoom, trackpad speed, momentum and how quickly
+  the workspace pans when you hold a drag near an edge.
+- **Displays** maps your screens. Choose **Identify displays** to match each
+  number to a monitor. Select a screen to adjust its speeds and edge delay,
+  or use **Move pointer here** to bring the arrow to its center. The pointer
+  ring defaults to **On entry**. Choose **While moving** for extra visibility
+  or **Off** to hide the ring. Restore defaults here affects only that screen.
+- **Appearance** previews border colors, thickness, opacity and corner radius.
+- **Shortcuts** lets you record, disable or restore an action's key combination.
+- **App gestures** lets you choose apps that handle two-finger pinch themselves.
+
+Display overrides are stored by hardware UUID in `settings.displays`. Each
+screen inherits the global speeds until you customize them. Changes to screen
+arrangement and resolution use **Arrange in macOS**. The **Settings file**
+button opens the JSON file for advanced rules.
+
+## Moving around the workspace
 
 Choose **Show workspace** in the command palette to browse with one hand.
 Scroll with two fingers or drag the background to pan, pinch to zoom, and click a

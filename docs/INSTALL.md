@@ -70,11 +70,12 @@ are never imported automatically. Tana2D requires its own Accessibility grant.
 
 ## Everyday use and accessibility
 
-- Open **Setup & Settings** from the command palette or reopen Tana2D to
-  manage login startup, keyboard mode, the settings file, and the tour.
+- Open **Setup & Settings** from the command palette, reopen Tana2D, or
+  right-click the Mouse Mode icon. See the [settings guide](../README.md#settings)
+  for display controls, gestures and keyboard shortcuts.
 - Press **Control + Option + Command + P** to open the command palette.
   Choose **Mouse Mode** there to add the workspace button to the menu bar.
-- **Keyboard** in setup, or **Keyboard & screen reader mode** in Settings, turns off hover focus, reduces
+- **Keyboard** in setup, or **Keyboard & VoiceOver** in Settings, turns off hover focus, reduces
   motion, disables haptics, and shows the menu bar. It keeps Spotlight and app Quit
   on their usual keys and changes the palette to **Control + Command + P**. Other
   settings, rules, and unrelated shortcuts are preserved. These preferences are
@@ -135,6 +136,21 @@ Old development-machine launch agents are not automatically deleted. Disable an
 old `dev.horizontalwm.login` launcher before enabling native Login Items to avoid
 duplicate startup attempts. `scripts/login.sh` remains a compatibility wrapper
 that simply opens Tana2D, without running yabai.
+
+## macOS desktop settings
+
+The installer adjusts the current user's macOS desktop preferences. A copy
+installed through Finder makes these changes on first launch from Applications.
+Wallpaper clicks reveal the desktop only in Stage Manager. On macOS 15 or later,
+dragging windows to screen edges or the menu bar and holding Option while
+dragging no longer invoke macOS tiling. macOS can take time to apply these changes.
+
+In **Settings → General → macOS desktop**, use **Restore** to restore the values
+saved before Tana2D changed them. If you changed a setting afterward, Restore
+leaves your newer value alone. **Apply** turns off these behaviors again and
+saves the current values for a later restore. Use **Restore** before removing
+Tana2D if you want the previous behavior back.
+Restore them before removing the app if you want the earlier values back.
 
 ## Remove Tana2D
 
