@@ -66,6 +66,12 @@ static uint32_t hwm_planes_display_of(uint64_t sid)
     return i>=0 ? hwm_planes.plane[i].display : 0;
 }
 
+static bool hwm_planes_overlaps_other(CGRect frame)
+{
+    return hwm_planes.display_count>1 &&
+           hwm_display_overlaps_other(&hwm_planes,atomic_load(&hwm_live_display),hwm_planes_rect(frame));
+}
+
 /* Whether a frame drawn on the live plane lies mostly on another display.
  * macOS gives a window to the display holding most of it, so the live plane
  * never puts a native frame there: such a window is drawn by its transform
@@ -154,7 +160,7 @@ static void hwm_planes_load(int index)
         view->strip_scrolling=false; view->strip_target_offset=view->strip_from_offset=view->strip_offset;
     }
     hwm_scroll_initial_velocity=hwm_scroll_current_velocity=0;
-    hwm_rubber=0; hwm_settle_pending=false; hwm_zoom_detent_armed=false;
+    hwm_rubber=0; hwm_settle_pending=false; hwm_scroll_pan_held=false; hwm_scroll_pan_until=0; hwm_zoom_detent_armed=false;
     hwm_zoom_rest_focus_armed=false; hwm_focus_after_scroll=false;
     hwm_rendered_offset=view ? view->strip_offset : 0; hwm_rendered_camera_y=y;
     // Every cache of the live display's geometry is the other display's now.

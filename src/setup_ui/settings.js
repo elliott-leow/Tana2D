@@ -9,7 +9,7 @@ const preferences = (() => {
     displays: ["Displays", "Select a screen to customize its controls."],
     appearance: ["Appearance", "Customize window borders and motion."],
     shortcuts: ["Shortcuts", "Select a shortcut to record new keys, disable it, or restore its default."],
-    apps: ["App gestures", "Choose which apps keep their own two-finger pinch."]
+    apps: ["App gestures", "Choose which apps keep their own gestures."]
   };
   const paths = {
     displays: "M3 4h18v13H3zM8 21h8M12 17v4",
@@ -63,6 +63,9 @@ const preferences = (() => {
         ["pinchGain", "Pinch zoom speed", "", 1.35, [.4,3,.05]],
         ["panMomentum", "Momentum", "Let the workspace coast after you lift your fingers.", true],
         ["haptics", "Trackpad feedback", "Use haptics on supported trackpads.", true]],
+      "Centering": [
+        ["autoCenter", "Auto-center windows", "Center the window under the pointer at 100% wheel zoom and finish nearby pans.", true],
+        ["autoCenterDistance", "Pan centering distance", "Applies when a pan approaches a window’s center.", 200, [20,400,5,"pt"]]],
       "Drag to the edge": [
         ["edgePanDelay", "Wait before moving", "Start panning after holding a drag at the screen edge.", .18, [0,.8,.01,"ms"]],
         ["edgePanSensitivity", "Edge pan speed", "Applies to windows and items dragged between apps.", 1, [.25,3,.05]]]
@@ -82,7 +85,7 @@ const preferences = (() => {
         ["windowLabels", "Show window labels below", "Show app icons and names when zoomed out.", .6, [0,1,.05]],
         ["hud", "On-screen hints", "Show workspace controls and status messages.", true]]
     },
-    apps: {"Two-finger pinch": [["pinchApps", "App gestures", "Pinch to zoom inside specific applications.", []]]}
+    apps: {"Two-finger pinch": [["pinchApps", "Two-finger pinch", "Pinch to zoom inside specific applications.", []]], "Mouse Mode": [["mouseApps", "Mouse Mode exceptions", "Use middle button and Command-wheel inside specific applications.", []]]}
   };
   const commands = {
     "Essentials": {commands:"Open command palette", "select-window":"Show workspace", "select-window-alt":"Show workspace (alternate)", "spring-browse":"Hold to browse", "find-window":"Find window", previous:"Previous window", pause:"Pause or resume Tana2D"},
@@ -104,7 +107,7 @@ const preferences = (() => {
   }
 
   let state, section = "general", draft = new Map(), pending = null, closeAfterSave = false;
-  let message = "", recording = null, focused = 1;
+  let message = "", recording = null, focused = 1, appTarget = "pinchApps";
   const appInfo = new Map();
   const root = () => $("preferences");
   const search = () => $("pref-search");
@@ -147,7 +150,7 @@ const preferences = (() => {
       if (draft.has(key)) current = draft.get(key).value ?? undefined;
     }
     if (action && (current === null || current === false || current === "disabled")) return "disabled";
-    if (key === "pinchApps" && !Array.isArray(current)) return fallback(key);
+    if (["pinchApps","mouseApps"].includes(key) && !Array.isArray(current)) return fallback(key);
     return current ?? fallback(key);
   }
   function stage(key, next) {
@@ -305,25 +308,26 @@ const preferences = (() => {
   }
 
   const knownApps = {"com.apple.Maps":"Maps","com.apple.Preview":"Preview","com.apple.Photos":"Photos","com.apple.freeform":"Freeform","com.google.GoogleEarthPro":"Google Earth Pro","com.figma.Desktop":"Figma","com.bohemiancoding.sketch3":"Sketch","com.apple.Safari":"Safari"};
-  function appList() {
-    const apps = value("pinchApps").filter(id => typeof id==="string");
+  function appList(key) {
+    const pinch = key === "pinchApps";
+    const apps = value(key).filter(id => typeof id==="string");
     const missing = apps.filter(id => !appInfo.has(id));
     if (native && missing.length && !state.preview) {
       missing.forEach(id => appInfo.set(id,{}));
       send("describeApps",missing);
     }
-    return `<section data-row="pinchApps"><div class="section-title"><h2>Pinch inside these apps</h2>
-      <button class="small" data-task="choose" ${state.preview ? "disabled" : ""}>${icon("plus")}Add app…</button></div>
+    return `<section data-row="${key}"><div class="section-title"><h2>${pinch ? "Pinch inside these apps" : "Mouse controls inside these apps"}</h2>
+      <button class="small" data-task="choose" data-app-target="${key}" ${state.preview ? "disabled" : ""}>${icon("plus")}Add app…</button></div>
       <div class="group">${apps.map((id,i) => {
         const info = appInfo.get(id);
         const name = info?.name || knownApps[id] || id.split(".").pop();
         return `<div class="setting app-line">
           ${info?.image ? `<img width="32" height="32" alt="" src="data:image/png;base64,${info.image}">` : `<span class="tray">${icon("app")}</span>`}
           <div class="caption"><label>${esc(name)}</label><small>${esc(id)}</small></div>
-          <button class="remove" data-remove="${i}" title="Remove ${esc(name)}" aria-label="Remove ${esc(name)}">${icon("minus")}</button>
+          <button class="remove" data-remove="${i}" data-app-target="${key}" title="Remove ${esc(name)}" aria-label="Remove ${esc(name)}">${icon("minus")}</button>
         </div>`;
-      }).join("") || '<div class="empty">Two-finger pinch zooms the workspace in every app.</div>'}</div>
-      <div class="app-note"><span>Three fingers always zoom the workspace.</span><button class="plain" data-task="manual">Add by bundle ID…</button></div></section>`;
+      }).join("") || `<div class="empty">${pinch ? 'Two-finger pinch zooms the workspace in every app.' : 'Mouse Mode controls work in every app.'}</div>`}</div>
+      <div class="app-note"><span>${pinch ? 'Three fingers always zoom the workspace.' : 'At 100%, middle button and ⌘ + wheel go to these apps outside workspace browsing.'}</span><button class="plain" data-task="manual" data-app-target="${key}">Add by bundle ID…</button></div></section>`;
   }
   function describeApps(info) {
     for (const [id,data] of Object.entries(info)) appInfo.set(id,data);
@@ -332,11 +336,11 @@ const preferences = (() => {
   function addApp(id) {
     id=id.trim();
     if (!id || /\s/.test(id)) return "Enter a bundle ID without spaces.";
-    const list=value("pinchApps");
+    const list=value(appTarget).filter(item => typeof item === "string");
     if (list.includes(id)) { message="That app is already in the list."; status(); return message; }
-    stage("pinchApps",[...list,id]);
+    stage(appTarget,[...list,id]);
     render(false);
-    root().querySelector(".app-line:last-child")?.scrollIntoView({block:"nearest"});
+    root().querySelector(`[data-row="${appTarget}"] .app-line:last-child`)?.scrollIntoView({block:"nearest"});
     return "";
   }
 
@@ -353,7 +357,8 @@ const preferences = (() => {
       for (const [tab,[name]] of Object.entries(sections)) {
         const matches = [...fields.values()].filter(field => {
           if (field.section!==tab) return false;
-          const names = tab==="apps" ? [...value("pinchApps"),...value("pinchApps").map(id => appInfo.get(id)?.name || knownApps[id])] : [];
+          const apps = tab==="apps" ? value(field.key).filter(id => typeof id === "string") : [];
+          const names = [...apps,...apps.map(id => appInfo.get(id)?.name || knownApps[id])];
           if (field.uuid && !state.screens.some(s=>s.uuid===field.uuid)) return false;
           const words = [name,field.setting || field.key,field.screen,field.uuid && "monitor",field.group,field.title,field.hint,field.action && value(field.key),...names].join(" ").toLowerCase();
           return parts.every(word => words.includes(word));
@@ -363,7 +368,7 @@ const preferences = (() => {
           `<button class="match" data-jump="${f.key}">${f.title}${f.screen ? " · "+esc(f.screen) : ""}${f.action ? keyCaps(value(f.key)) : ""}${icon("next")}</button>`).join("")}</div>`;
       }
       if (!count) html='<div class="empty">No matching settings. Try “border”, “mouse” or an app name.</div>';
-    } else if (section==="apps") html = appList();
+    } else if (section==="apps") html = appList("pinchApps") + appList("mouseApps");
     else if (section==="displays") html=displayList();
     else {
       if (section==="general" || section==="appearance") html=preview(section==="general" ? "autofocus" : "border.enabled");
@@ -690,7 +695,8 @@ const preferences = (() => {
     }
     if (data.record) return record(data.record);
     if (data.remove!==undefined) {
-      stage("pinchApps",value("pinchApps").filter((_,i)=>i!==Number(data.remove)));
+      const key=data.appTarget;
+      stage(key,value(key).filter(id=>typeof id==="string").filter((_,i)=>i!==Number(data.remove)));
       render(false); return;
     }
     switch (data.task) {
@@ -709,8 +715,9 @@ const preferences = (() => {
         tourDone={pan:false,overview:false,jump:false}; panTotal=0;
         go(data.task==="repair" ? "next" : "tour1"); break;
       case "file": send("openConfig"); break;
-      case "choose": send("chooseApp"); break;
+      case "choose": appTarget=data.appTarget; send("chooseApp"); break;
       case "manual":
+        appTarget=data.appTarget;
         dialog("Add by bundle ID",'<input id="bundle" type="text" aria-label="Bundle identifier" placeholder="com.apple.Maps" spellcheck="false">',[["cancel","Cancel"],["add","Add app","primary-action"]]); break;
       case "add": confirmApp(); break;
       case "assign": case "disable": case "default": assign(data.task); break;

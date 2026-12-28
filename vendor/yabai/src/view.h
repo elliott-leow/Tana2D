@@ -216,6 +216,7 @@ struct view
     uint32_t auto_balance;
     uint64_t flags;
     double strip_offset, strip_from_offset, strip_target_offset, strip_scroll_start, strip_last_time;
+    double strip_projected_until;
     bool strip_scrolling;
 };
 

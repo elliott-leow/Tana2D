@@ -29,6 +29,10 @@ static bool managed[3];
 static struct window_node node={2,{1,3},NULL};
 static struct view plane={&node};
 static double clock_now=10,hwm_plane_scale=1,hwm_duration=.3;
+static bool direct_pan;
+static bool hwm_mouse_pan_active(double now) { (void)now; return direct_pan; }
+static double hwm_pixel(double x) { return round(x*2)/2; }
+static bool hwm_planes_spills(CGRect frame) { (void)frame; return false; }
 static bool in_motion,hwm_ready=true,job_busy;
 static int native_reads,job_state=1,ax_moves,reset_calls,rides,transforms,alpha_changes,floated,hwm_move_failures,layer_calls;
 static uint32_t hwm_drag_window;
@@ -102,6 +106,23 @@ static void reset(void)
 }
 /* The tile renderer drawing the owner at a new place this frame. */
 static void owner_drawn(double x,double y,double scale) { windows[0].strip_last_frame.origin=CGPointMake(x,y); windows[0].strip_last_plane_scale=scale; }
+
+static void test_panel_during_mouse_pan(void)
+{
+    reset();
+    struct window *d=&windows[1];
+    hwm_satellite_adopt(d);
+    direct_pan=in_motion=job_busy=true;
+    for(int i=0;i<16;i++) {
+        double y=i%2?-150.5:90.5;
+        owner_drawn(50.5+i,y,1);
+        if(i==5) { job_busy=false; native[1].origin=CGPointMake(999,300); }
+        hwm_render_satellites(&plane,clock_now+=.016);
+        assert(d->strip_plane_scaled && !d->strip_native_riding && !rides && !ax_moves);
+        assert(d->strip_sat_shown.x==250.5+i && d->strip_sat_shown.y==y+100);
+    }
+    direct_pan=false;
+}
 
 static void test_owner_and_pan(void)
 {
@@ -209,7 +230,7 @@ static void test_transient_is_not_a_satellite(void)
 int main(void)
 {
     @autoreleasepool {
-        test_owner_and_pan(); test_zoom_and_visibility(); test_user_move_and_top_edge(); test_release_and_late_parent();
+        test_panel_during_mouse_pan(); test_owner_and_pan(); test_zoom_and_visibility(); test_user_move_and_top_edge(); test_release_and_late_parent();
         test_transient_is_not_a_satellite();
         puts("plane satellite tests passed");
     }

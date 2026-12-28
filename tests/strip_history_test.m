@@ -32,6 +32,22 @@ int main(void)
         for(int i=0;i<32;i++) assert(hwm_redo_restore());
         assert(!hwm_redo_restore() && windows[0].strip_width==450);
         reset();
+        hwm_undo_capture();
+        /* Window 2 closes; remaining windows have been rearranged. */
+        nodes[0].window_list[0]=4; nodes[1].window_list[0]=3;
+        nodes[2].window_list[0]=1; nodes[2].next=NULL;
+        assert(hwm_undo_restore());
+        assert(nodes[0].window_list[0]==1 && nodes[1].window_list[0]==3 && nodes[2].window_list[0]==4);
+        reset();
+        /* A stacked leaf counts as one slot, even with two saved windows. */
+        nodes[0].window_list[1]=2; nodes[0].window_count=2;
+        nodes[0].next=&nodes[2];
+        hwm_undo_capture();
+        window_node_swap_window_list(&nodes[0],&nodes[2]);
+        assert(hwm_undo_restore());
+        assert(nodes[0].window_count==2 && nodes[0].window_list[0]==1 && nodes[0].window_list[1]==2);
+        assert(nodes[2].window_list[0]==3 && nodes[3].window_list[0]==4);
+        reset();
     }
     return 0;
 }

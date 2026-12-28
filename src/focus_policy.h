@@ -4,6 +4,13 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+/* Hover can focus only in pointer-follow mode. A camera-rest target is
+ * separately permitted by after-scroll mode, and is still subject to guards. */
+static inline bool hwm_focus_hover_allowed(bool autofocus, bool pointer_follow, bool camera_rest)
+{
+    return autofocus && (pointer_follow || camera_rest);
+}
+
 /* A delayed focus target is either automatic (camera/gesture follow) or an
  * explicit request (keyboard/selection).  Suppression may discard only the
  * former.  Keep this small state transition shared by Tana and its tests. */

@@ -32,6 +32,7 @@ static void hwm_planes_refresh(void);
 static void hwm_plane_border_displays_changed(void);
 static bool hwm_planes_make_live(struct view *view);
 static bool hwm_planes_spills(CGRect frame);
+static bool hwm_planes_overlaps_other(CGRect frame);
 static CVDisplayLinkRef hwm_display_link;
 static _Atomic bool hwm_ca_clock_running;
 static _Atomic double hwm_ca_target_time;
@@ -124,6 +125,7 @@ static double hwm_swipe_gain = 1.15; // Strip travel per unit of finger travel.
 static double hwm_pinch_gain = 1.35; // Zoom (in log scale) per unit of trackpad magnification.
 static int hwm_focus_follow = 2; // After the strip is moved: 0 leave focus, 1 focus the window brought to the centre, 2 the one under the pointer.
 static void hwm_focus_follow_to(struct view *view,double offset);
+static bool hwm_scroll_pan_held;
 static bool hwm_settle_pending; // A wheel pan has no release event; settle when it goes quiet.
 static uint32_t hwm_nav_window; // Keyboard navigation cursor; leads the reported focus.
 static double hwm_nav_time;
@@ -131,7 +133,6 @@ static bool hwm_nav_pending;
 static bool hwm_nav_automatic;
 static void hwm_nav_flush(void);
 static bool hwm_place(struct view *view,uint32_t source,uint32_t target,HStripPlacement placement,bool commit,CGRect *preview);
-static double hwm_snap_target(struct view *view,double desired,double viewport);
 static NSString *hwm_terminal_command, *hwm_browser_command;
 static double hwm_config_mtime;
 static void hwm_config_poll(void);
@@ -221,7 +222,9 @@ typedef struct {
     double time,delta; int phase; uint64_t generation;
     CGPoint pointer; bool has_pointer;
 } HWMPlanePinchFrame;
-static HWMPlaneCamera hwm_plane_pan_origin;
+static HWMPlaneCamera hwm_plane_pan_origin,hwm_scroll_pan_origin;
+static bool hwm_plane_pan_release(struct view *view,HWMPlaneCamera start,HWMPlanePoint velocity);
+static bool hwm_wheel_center(struct view *view,CGPoint pointer,HWMPlaneCamera *target);
 static HWMPlaneVelocity hwm_plane_pan_velocity;
 static HWMPlaneSelectionGesture hwm_selection_gesture;
 static HWMPlaneTriPinch hwm_tri_pinch; // The three-finger zoom; see plane_gesture.h.
@@ -481,7 +484,7 @@ static uint64_t hwm_adopt_asks,hwm_adopt_late_placed,hwm_alpha_repairs,hwm_revea
 enum hwm_action { HWM_EVENT, HWM_MARK_CLICK, HWM_TOUCH_FRAME, HWM_PINCH_FRAME, HWM_PLANE_PICK, HWM_PLANE_RESIZE, HWM_PLANE_INTERRUPT, HWM_LEFT, HWM_RIGHT, HWM_MOVE_LEFT, HWM_MOVE_RIGHT,
                   HWM_FLOAT, HWM_FULL, HWM_CENTER, HWM_HOME, HWM_PAUSE, HWM_REFLOW, HWM_QUIT, HWM_CLOSE, HWM_TERMINAL, HWM_BROWSER,
                   HWM_MOVE_FIRST, HWM_MOVE_LAST, HWM_OVERVIEW_FILTER, HWM_OVERVIEW_DRAG, HWM_OVERVIEW_HIGHLIGHT, HWM_OVERVIEW, HWM_OVERVIEW_GESTURE, HWM_OVERVIEW_CANCEL, HWM_OVERVIEW_POINTER, HWM_OVERVIEW_KEY, HWM_CANCEL_DRAG, HWM_NAMED_ACTION, HWM_APPLY_RULE, HWM_TAB_SELECT, HWM_MARK_KEY, HWM_ATTENTION, HWM_APPLY_RULE_LATE, HWM_POPUP_READY, HWM_FIREFOX_UNAVAILABLE,
-                  HWM_SPRING_BEGIN, HWM_SPRING_END, HWM_SPRING_CANCEL, HWM_BROWSE_BACK, HWM_BROWSE_FORWARD, HWM_FIND_MATCHES, HWM_MIDDLE_PAN };
+                  HWM_SPRING_BEGIN, HWM_SPRING_END, HWM_SPRING_CANCEL, HWM_BROWSE_BACK, HWM_BROWSE_FORWARD, HWM_FIND_MATCHES, HWM_MIDDLE_PAN, HWM_PAN_LIFT, HWM_PAN_ABORT };
 
 static double hwm_now(void) { return (double) read_os_timer() / (double) read_os_freq(); }
 #include "plane_multitouch.m"
@@ -675,6 +678,7 @@ static void hwm_plane_set_camera(struct view *view,double x,double y,bool animat
      * pixel when the handoff to native frames follows. */
     if(animate && hwm_plane_scale==1) { x=round(x); y=round(y); }
     double now=hwm_clock();
+    hwm_settle_pending=hwm_scroll_pan_held=false;
     hwm_scroll(view,x,animate);
     if(fabs(y-hwm_plane_y_target)>.25) hwm_zoom_cancel_native();
     hwm_plane_y_from=hwm_plane_camera_y(now); hwm_plane_y_target=y;
@@ -690,6 +694,7 @@ static void hwm_plane_transition_to(struct view *view,double x,double y,double s
     if(!view || !hwm_view_live(view) || (hwm_plane_pointer_owned() && !hwm_drag_camera_owned) || !isfinite(x) || !isfinite(y) || !isfinite(scale) || scale<=0) return;
     scale=hwm_plane_zoom_clamp(scale);
     if(animate && scale==1) { x=round(x); y=round(y); } // See hwm_plane_set_camera.
+    hwm_settle_pending=hwm_scroll_pan_held=false;
     hwm_zoom_workspace=scale<1; hwm_zoom_detent_armed=false;
     double now=hwm_clock();
     double current_x=hwm_offset(view,now),current_y=hwm_plane_camera_y(now);
@@ -919,12 +924,16 @@ static void hwm_mouse_wheel_zoom(struct view *view,double steps,CGPoint pointer)
     HWMPlaneCamera shown=hwm_place_now(view);
     double base=hwm_camera_animating && hwm_camera_wheel ? hwm_camera_target.scale : shown.scale;
     double scale=hwm_mouse_wheel_scale(base,steps*hwm_wheel_gain,hwm_pinch_floor_for(view));
-    if(scale==base && (!hwm_camera_animating || hwm_camera_wheel)) return;
+    // Extra notches must not retarget a centering animation as the next
+    // window passes underneath a stationary pointer.
+    if(scale==base && hwm_camera_animating && hwm_camera_wheel) return;
     HWMPlaneCamera target=hwm_plane_zoom_about(shown,scale,hwm_bounds(view),pointer);
+    bool center=steps>0 && scale==1 && hwm_wheel_center(view,pointer,&target);
+    if(scale==base && !hwm_camera_animating && (!center || (target.x==shown.x && target.y==shown.y))) return;
     hwm_last_input=hwm_now(); hwm_click_navigation(hwm_last_input);
     hwm_plane_transition_to(view,target.x,target.y,target.scale,true);
     hwm_camera_wheel=true;
-    hwm_camera_duration=.14;
+    if(!center || hypot(target.x-shown.x,target.y-shown.y)<200) hwm_camera_duration=.14;
 }
 /* After the newest report the lead carries on for one report interval, then
  * runs back to nothing over this long: the zoom comes to rest exactly where
@@ -1100,7 +1109,8 @@ static double hwm_rendered_offset,hwm_rendered_camera_y;
 #include "native_zoom.m"
 #include "plane_resize.m"
 #include "plane_pinch_zone.m"
-static bool hwm_plane_pointer_owned(void) { return hwm_drag_window || hwm_item_drag.confirmed || hwm_edge_window || hwm_resize_owned; }
+static bool hwm_window_pointer_owned(void) { return hwm_drag_window || hwm_item_drag.confirmed || hwm_edge_window || hwm_resize_owned; }
+static bool hwm_plane_pointer_owned(void) { return hwm_window_pointer_owned() || hwm_middle_panning(); }
 #include "plane_pick_event.m"
 /* Called by the tap before forwarding the first content drag/up. Events
  * posted through its proxy skip this tap, so enqueue the retained down for
@@ -1284,12 +1294,13 @@ static void horizontal_tick(void)
     // Applied once the keys or fingers rest; a swipe still in progress may yet go further.
     if(hwm_nav_pending && start-hwm_nav_time>.07 && !__atomic_load_n(&__pending_gesture,__ATOMIC_RELAXED)) hwm_nav_flush();
     // A wheel pan that has been quiet for 90 ms is taken as "this is where I want to be".
-    if(hwm_settle_pending && start-hwm_last_input>.09) {
+    if(hwm_settle_pending && start>=hwm_scroll_pan_until) {
         hwm_settle_pending=false;
-        if(!hwm_drag_window && !__atomic_load_n(&__pending_gesture,__ATOMIC_RELAXED)) {
-            hwm_scroll(view,hwm_snap_target(view,view->strip_offset,hwm_bounds(view).size.width),true);
-            hwm_focus_follow_to(view,view->strip_target_offset);
-        }
+        if(!hwm_plane_pointer_owned() && !g_mouse_state.window && !hwm_plane_gesture.active &&
+           !atomic_load(&hwm_input_guard.down) && !hwm_pinch_button_down() && !hwm_overview_active &&
+           !hwm_camera_animating && !hwm_suspended && !atomic_load(&hwm_plane_hidden) &&
+           !__atomic_load_n(&__pending_gesture,__ATOMIC_RELAXED))
+            hwm_plane_pan_release(view,hwm_scroll_pan_origin,(HWMPlanePoint){0,0});
     }
     // A pinch toward 100% that rests just short of it finishes the zoom.
     if(hwm_zoom_detent_armed && start-hwm_zoom_pinch_time>=.15) {
@@ -1378,7 +1389,7 @@ static void horizontal_tick(void)
         if(hwm_pointer_focus) { hwm_hold_focus(); }
         // This is focus inferred from a completed gesture, never an explicit
         // click.  Do not let it dismiss a just-opened menu or popup.
-        if (!hwm_guarded() && !hwm_pointer_focus && !hwm_focus_follow && !menu_focus_suppressed() && !popup_focus_suppressed()) {
+        if (g_window_manager.ffm_mode!=FFM_DISABLED && !hwm_guarded() && !hwm_pointer_focus && !hwm_focus_follow && !menu_focus_suppressed() && !popup_focus_suppressed()) {
             CGPoint cursor; SLSGetCurrentCursorLocation(g_connection,&cursor);
             struct window *target;
             EVENT_SECTION("settle_window_at_point", target = window_manager_find_window_at_point(&g_window_manager,cursor));
@@ -2030,7 +2041,7 @@ static bool horizontal_event(CGEventType type, CGEventRef event)
     }
     if(!hwm_plane_select_click && [NSRunLoop.currentRunLoop.currentMode isEqualToString:NSEventTrackingRunLoopMode]) return false;
     if((hwm_plane_selecting || atomic_load(&hwm_workspace_browsing)) && !hwm_plane_select_click &&
-       (type==kCGEventLeftMouseDown || type==kCGEventLeftMouseUp || type==kCGEventRightMouseDown || type==kCGEventRightMouseUp || type==kCGEventScrollWheel) &&
+       (type==kCGEventLeftMouseDown || type==kCGEventLeftMouseUp || type==kCGEventRightMouseDown || type==kCGEventRightMouseUp) &&
        !hwm_zoom_workspace_contains(CGEventGetLocation(event))) return false;
     // Never take over a press which began in an application.
     if(type==kCGEventOtherMouseUp || type==kCGEventOtherMouseDragged) return false;
@@ -2217,9 +2228,14 @@ static bool horizontal_event(CGEventType type, CGEventRef event)
         }
         bool eligible=!hwm_pinch_button_down() && !atomic_load(&hwm_native_touch_active) &&
             (atomic_load(&hwm_workspace_browsing) || (flags&kCGEventFlagMaskSecondaryFn)) &&
-            !(flags&(kCGEventFlagMaskAlternate|kCGEventFlagMaskCommand|kCGEventFlagMaskControl));
-        if(hwm_plane_scroll_claim(&ownership,phase,momentum,eligible)) {
-            if(eligible) event_loop_post(&g_event_loop,HORIZONTAL_INPUT,(void *)CFRetain(event),HWM_EVENT);
+            !(flags&(kCGEventFlagMaskAlternate|kCGEventFlagMaskCommand|kCGEventFlagMaskControl)) &&
+            hwm_zoom_workspace_contains(CGEventGetLocation(event));
+        HWMScrollRoute route=hwm_scroll_route(&ownership,phase,momentum,eligible);
+        if(route!=HWM_SCROLL_PASS) {
+            if(route==HWM_SCROLL_DELIVER)
+                event_loop_post(&g_event_loop,HORIZONTAL_INPUT,(void *)CFRetain(event),HWM_EVENT);
+            else if(route==HWM_SCROLL_LIFT || route==HWM_SCROLL_ABORT)
+                event_loop_post(&g_event_loop,HORIZONTAL_INPUT,NULL,route==HWM_SCROLL_LIFT ? HWM_PAN_LIFT : HWM_PAN_ABORT);
             return true;
         }
         // Actual app scrolling is deliberate interaction; hover is not.
@@ -2319,52 +2335,19 @@ static bool horizontal_event(CGEventType type, CGEventRef event)
     return false;
 }
 
-/* Column extents in strip order; the caller frees both arrays. */
-static size_t hwm_columns(struct view *view,double **lefts_out,double **widths_out)
+static void hwm_scroll_pan_finish(bool cancelled)
 {
-    size_t capacity=0,count=0;
-    for(struct window_node *n=window_node_find_first_leaf(view->root);n;n=window_node_find_next_leaf(n)) capacity+=n->window_count;
-    double *lefts=calloc(capacity?capacity:1,sizeof(double)),*widths=calloc(capacity?capacity:1,sizeof(double));
-    if(lefts && widths) for(struct window_node *n=window_node_find_first_leaf(view->root);n;n=window_node_find_next_leaf(n)) for(int i=0;i<n->window_count;i++) {
-        struct window *w=hwm_tile(n->window_list[i]);
-        if(!w || w->strip_close_ghost || !w->strip_initialized || (count && lefts[count-1]==w->strip_world_x)) continue;
-        lefts[count]=w->strip_world_x; widths[count++]=w->strip_width;
-    }
-    *lefts_out=lefts; *widths_out=widths;
-    return lefts && widths ? count : 0;
+    if(cancelled) hwm_settle_pending=hwm_scroll_pan_held=false;
+    if(!hwm_scroll_pan_held) return;
+    hwm_scroll_pan_held=false;
+    hwm_scroll_pan_until=hwm_now()+.09;
+    hwm_settle_pending=hwm_auto_center && hwm_plane_scale==1 && !hwm_paused && !hwm_suspended;
+    hwm_wake();
 }
-/* Where the strip should come to rest near `desired`: a column centred (or
- * flush, in column mode). The decision is made the instant the fingers lift,
- * from where the release velocity was already taking the strip. After a swipe
- * it is directional: going a modest share of the way toward the next column
- * commits to it, so changing window takes a short flick, not a long drag. */
-static double hwm_snap_target(struct view *view,double desired,double viewport)
-{
-    if(!hwm_snap) return desired;
-    double *lefts,*widths; size_t count=hwm_columns(view,&lefts,&widths);
-    double end=hwm_max_offset(), result=desired;
-    if(hwm_snap==2 && count) {
-        // Resting offsets in ascending order: each column centred, then the empty end.
-        double *rests=calloc(count+1,sizeof(double)); size_t n=0;
-        if(rests) {
-            for(size_t i=0;i<count;i++) {
-                double c=hstrip_snap_center(lefts[i]+widths[i]*.5-viewport*.5,viewport,lefts+i,widths+i,1);
-                if(!n || c>rests[n-1]+.5) rests[n++]=c;
-            }
-            if(isfinite(end) && end>rests[n-1]+.5) rests[n++]=end;
-            result=hstrip_snap_directional(desired,desired,rests,n,hwm_snap_threshold);
-            free(rests);
-        }
-    } else if(count) {
-        result=hstrip_snap_offset(desired,viewport,lefts,widths,count,viewport*.5);
-        // The empty desktop past the last window is a resting place too.
-        if(isfinite(end) && fabs(end-desired)<fabs(result-desired)) result=end;
-    }
-    free(lefts); free(widths);
-    return result;
-}
+
 static void horizontal_input(void *context, int action)
 {
+    if(action==HWM_PAN_LIFT || action==HWM_PAN_ABORT) { hwm_scroll_pan_finish(action==HWM_PAN_ABORT); return; }
     if(action==HWM_MIDDLE_PAN) { hwm_middle_apply(context); return; }
     if(action==HWM_FIND_MATCHES) {
         [hwm_guide_matches release]; hwm_guide_matches=context;
@@ -2645,10 +2628,24 @@ static void horizontal_input(void *context, int action)
                 hwm_mouse_wheel_zoom(view,steps,pointer);
             CFRelease(event); return;
         }
+        int phase=(int)CGEventGetIntegerValueField(event,kCGScrollWheelEventScrollPhase);
+        int momentum=(int)CGEventGetIntegerValueField(event,kCGScrollWheelEventMomentumPhase);
+        HWMScrollPanPhase state=hwm_scroll_pan_phase(phase,momentum);
+        if(state==HWM_SCROLL_CANCEL || (phase&1)) hwm_scroll_pan_finish(true);
         if(hwm_plane_selecting || atomic_load(&hwm_workspace_browsing) ||
            (CGEventGetFlags(event)&kCGEventFlagMaskSecondaryFn)) {
-            if(!isfinite(dx) || !isfinite(dy)) { CFRelease(event); return; }
-            if(dx || dy) { hwm_click_navigation(now); hwm_scroll_pan_until=now+.09; }
+            if(!isfinite(dx) || !isfinite(dy) || hwm_plane_pointer_owned() ||
+               hwm_planes_drag_elsewhere(CGEventGetLocation(event))) {
+                hwm_scroll_pan_finish(true); CFRelease(event); return;
+            }
+            if(state==HWM_SCROLL_CANCEL || (!dx && !dy)) {
+                if(state==HWM_SCROLL_END) hwm_scroll_pan_finish(false);
+                CFRelease(event); return;
+            }
+            bool continuing=hwm_scroll_pan_held || (hwm_settle_pending && now<hwm_scroll_pan_until);
+            if(!continuing || (phase&1) || (state==HWM_SCROLL_WHEEL && hwm_scroll_pan_held))
+                hwm_scroll_pan_origin=hwm_place_now(view);
+            hwm_click_navigation(now); hwm_scroll_pan_until=now+.09;
             hwm_zoom_workspace=true;
             double gain=hwm_plane_scroll_pan_speed(hwm_plane_scale);
             /* Scrolls integrate onto the last one; the first during a glide
@@ -2659,8 +2656,13 @@ static void horizontal_input(void *context, int action)
                 hwm_plane_camera_stop(view,now); base_x=hwm_offset(view,now); base_y=hwm_plane_camera_y(now);
             }
             hwm_plane_set_camera(view,base_x+dx*gain/hwm_plane_scale,base_y+dy*gain/hwm_plane_scale,false);
+            // Never infer a release during a stationary finger hold. A
+            // momentum tail arriving after lift cancels the tentative settle.
+            hwm_scroll_pan_held=state==HWM_SCROLL_HELD;
+            hwm_settle_pending=hwm_auto_center && hwm_plane_scale==1 && !hwm_scroll_pan_held;
             hwm_last_input=now; CFRelease(event); return;
         }
+        hwm_scroll_pan_finish(true);
         // Browsing closed while this scroll was queued. Its original
         // owner is gone. Never reinterpret the tail as a window resize.
     }

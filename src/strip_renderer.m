@@ -11,10 +11,13 @@ static bool hwm_projection_missing(CGRect desired,CGRect shown,CGRect screen,boo
                                                                 fmin(2,desired.size.height*.25)),screen)) return false;
     return hidden || CGRectIsEmpty(shown) || !CGRectIntersectsRect(shown,desired);
 }
+// A layout animation already drawn in motion must finish before native
+// landing, which uses the final world coordinates without interpolation.
 static bool hwm_native_placement_ready(struct view *view,double now)
 {
     bool carrying=(hwm_drag_window || hwm_item_drag.confirmed) && now-hwm_drag_edge_panned_at<.05;
     return hwm_plane_scale==1 && !carrying && !hwm_camera_animating && !view->strip_scrolling &&
+           now>=view->strip_projected_until &&
            !hwm_plane_y_scrolling && !__atomic_load_n(&__pending_gesture,__ATOMIC_RELAXED) && !hwm_mouse_pan_active(now);
 }
 static bool hwm_render(struct view *view, double now)
@@ -43,6 +46,10 @@ static bool hwm_render(struct view *view, double now)
     // after a frame does not need that frame: only what can be seen is moved.
     // Everything is brought up to date once the strip rests.
     bool travelling=hwm_view_in_motion(view,now);
+    // Use a single presentation path throughout a grab, including when a
+    // window crosses the menu bar or the boundary between two displays.
+    bool direct_pan=hwm_mouse_pan_active(now);
+    view->strip_projected_until=0;
     if(hwm_shelf_moving(now)) active=true;
     hwm_visibility_prepare(view,now);
     CGRect screen=hwm_screen(view);
@@ -118,7 +125,12 @@ static bool hwm_render(struct view *view, double now)
             double y = hwm_window_sample(window->strip_from_y,window->strip_world_y,window->strip_vel_y,elapsed,hwm_window_zeta,&unused);
             double height = hwm_window_sample(window->strip_from_height,window->strip_height,window->strip_vel_height,elapsed,1,&unused);
             double width = hwm_window_sample(window->strip_from_width,window->strip_width,window->strip_vel_width,elapsed,1,&unused);
-            if (t < 1) active = true;
+            if(t<1) {
+                active=true;
+                if(fabs(x-window->strip_world_x)>.5 || fabs(y-window->strip_world_y)>.5 ||
+                   fabs(width-window->strip_width)>.5 || fabs(height-window->strip_height)>.5)
+                    view->strip_projected_until=fmax(view->strip_projected_until,window->strip_start+hwm_duration);
+            }
             /* The application's native frame stays fixed. Only its compositor
              * transform projects it onto the plane, so AppKit cannot clamp a
              * pan back onto the menu-bar edge. strip_last_frame stores displayed
@@ -161,7 +173,9 @@ static bool hwm_render(struct view *view, double now)
             // Drawn off screen it is already out of sight. Hiding it waits
             // for rest, so a window that the camera sweeps out of view and
             // back costs no helper command in the middle of the motion.
-            if(hidden && travelling && !window->strip_offscreen) active=true;
+            // Off this display can still mean on the adjacent desktop.
+            // Hide in the movement transaction before skipping distant frames.
+            if(hidden && travelling && !window->strip_offscreen && !hwm_planes_overlaps_other(frame)) active=true;
             else if(hidden && (!window->strip_offscreen || hwm_visibility_has_companion(window->id))) {
                 if(!batched) { hwm_batch_begin_plane(); batched=true; }
                 hwm_visibility_set(window,true,frame);
@@ -197,7 +211,7 @@ static bool hwm_render(struct view *view, double now)
              * menu bar AppKit would push the frame back down, and a window
              * completely off screen is pulled back to the edge: those, and
              * any resize, keep the presentation transform. */
-            bool ride=plane_scale==1 && !resize && !anchor_moved && !hidden && !window->strip_size_pending &&
+            bool ride=!direct_pan && plane_scale==1 && !resize && !anchor_moved && !hidden && !window->strip_size_pending &&
                       !window->strip_native_resize_pending && frame.origin.y>=screen.origin.y-.5 &&
                       !hwm_planes_spills(frame) && scripting_addition_plane_native_supported();
             bool send=ride ? move || window->strip_transform_dirty || !window->strip_native_riding :

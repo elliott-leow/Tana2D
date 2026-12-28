@@ -8,6 +8,7 @@
     "autoCenterDistance": 200,
     "panMomentum": true,
     "mouseMode": false,
+    "mouseApps": [],
     "wheelGain": 1,
     "edgePanDelay": 0.18,
     "edgePanSensitivity": 1,

@@ -23,6 +23,16 @@ static void hwm_group_forget(uint32_t id)
         hwm_groups[i]=hwm_groups[--hwm_group_count]; return;
     }
 }
+/* Entries without a selection or group carry no state and must not consume
+ * the fixed-size registry after a window is deselected or ungrouped. */
+static void hwm_group_prune(void)
+{
+    for(size_t i=0;i<hwm_group_count;) {
+        if(!hwm_groups[i].marked && !hwm_groups[i].group)
+            hwm_groups[i]=hwm_groups[--hwm_group_count];
+        else i++;
+    }
+}
 static NSArray *hwm_group_export(void)
 {
     NSMutableArray *entries=[NSMutableArray array];
@@ -63,7 +73,9 @@ static bool hwm_group_toggle_window(struct view *view,uint32_t id)
     struct hwm_group_entry *e=hwm_group_entry(id,true);
     if(!e) { hwm_hud(@"Too many selected windows"); return false; }
     e->marked=!e->marked;
-    hwm_hud(e->marked ? @"Window selected" : @"Window deselected");
+    bool marked=e->marked;
+    if(!marked && !e->group) hwm_group_forget(id);
+    hwm_hud(marked ? @"Window selected" : @"Window deselected");
     return true;
 }
 static bool hwm_group_action(struct view *view,const char *name)
@@ -73,6 +85,7 @@ static bool hwm_group_action(struct view *view,const char *name)
     if(!strcmp(name,"mark-window")) return hwm_group_toggle_window(view,focused);
     if(!strcmp(name,"clear-marks")) {
         for(size_t i=0;i<hwm_group_count;i++) hwm_groups[i].marked=false;
+        hwm_group_prune();
         hwm_hud(@"Selection cleared"); return true;
     }
     if(!strcmp(name,"tile-marked")) {
@@ -90,10 +103,12 @@ static bool hwm_group_action(struct view *view,const char *name)
             if(!e || !e->group) { hwm_hud(@"Select at least two windows"); return true; }
             uint32_t old=e->group;
             for(size_t i=0;i<hwm_group_count;i++) if(hwm_groups[i].group==old) hwm_groups[i].group=0;
+            hwm_group_prune();
             hwm_hud(@"Group dissolved"); return true;
         }
         if(allsame && same) {
             for(size_t i=0;i<hwm_group_count;i++) if(hwm_groups[i].group==same) { hwm_groups[i].group=0; hwm_groups[i].marked=false; }
+            hwm_group_prune();
             hwm_hud(@"Group dissolved"); return true;
         }
         uint32_t group=hwm_group_next++;

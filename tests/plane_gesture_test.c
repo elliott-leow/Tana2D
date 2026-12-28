@@ -69,6 +69,24 @@ static void test_scroll_ownership(void) {
     assert(hwm_plane_scroll_claim(&s,1,0,true));
     assert(hwm_plane_scroll_claim(&s,8,0,false)); // Cancel ends ownership.
     assert(!hwm_plane_scroll_claim(&s,2,0,true));
+    assert(hwm_scroll_route(&s,1,0,true)==HWM_SCROLL_DELIVER);
+    assert(hwm_scroll_route(&s,2,0,true)==HWM_SCROLL_DELIVER);
+    assert(hwm_scroll_route(&s,2,0,false)==HWM_SCROLL_SUPPRESS);
+    assert(hwm_scroll_route(&s,4,0,false)==HWM_SCROLL_LIFT);
+    assert(hwm_scroll_route(&s,0,1,false)==HWM_SCROLL_SUPPRESS);
+    assert(hwm_scroll_route(&s,0,3,false)==HWM_SCROLL_LIFT);
+    assert(hwm_scroll_route(&s,1,0,false)==HWM_SCROLL_PASS);
+    assert(hwm_scroll_route(&s,4,0,true)==HWM_SCROLL_PASS);
+    assert(hwm_scroll_route(&s,1,0,true)==HWM_SCROLL_DELIVER);
+    assert(hwm_scroll_route(&s,8,0,false)==HWM_SCROLL_ABORT);
+    assert(hwm_scroll_pan_phase(0,0)==HWM_SCROLL_WHEEL);
+    assert(hwm_scroll_pan_phase(1,0)==HWM_SCROLL_HELD);
+    assert(hwm_scroll_pan_phase(2,0)==HWM_SCROLL_HELD);
+    assert(hwm_scroll_pan_phase(4,0)==HWM_SCROLL_END);
+    assert(hwm_scroll_pan_phase(8,0)==HWM_SCROLL_CANCEL);
+    assert(hwm_scroll_pan_phase(4,1)==HWM_SCROLL_HELD);
+    assert(hwm_scroll_pan_phase(0,2)==HWM_SCROLL_HELD);
+    assert(hwm_scroll_pan_phase(0,3)==HWM_SCROLL_END);
     assert(hwm_plane_scroll_claim(&s,0,0,true)); // Unphased mouse wheel.
     assert(!hwm_plane_scroll_claim(&s,0,0,false));
     assert(hwm_plane_scroll_claim(&s,1,0,true));

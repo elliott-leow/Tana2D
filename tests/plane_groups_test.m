@@ -64,4 +64,26 @@ int main(void) { @autoreleasepool {
     hwm_group_resize_finish(&v,&windows[0]);
     assert(windows[1].strip_world_x==400 && windows[1].strip_width==160);
     assert(!hwm_group_action(&v,"unknown"));
+
+    /* Deselection, clearing and dissolving must release registry slots. */
+    hwm_group_count=0;
+    for(uint32_t id=10;id<10+HWM_GROUP_LIMIT;id++) {
+        struct hwm_group_entry *e=hwm_group_entry(id,true);
+        assert(e); e->marked=true;
+    }
+    assert(hwm_group_action(&v,"clear-marks"));
+    assert(hwm_group_count==0);
+    assert(hwm_group_toggle_window(&v,1));
+    assert(hwm_group_toggle_window(&v,1));
+    assert(hwm_group_count==0);
+    hwm_group_entry(1,true)->group=123;
+    hwm_group_entry(2,true)->group=123;
+    assert(hwm_group_action(&v,"group-windows"));
+    assert(hwm_group_count==0);
+    hwm_group_entry(1,true)->group=124;
+    hwm_group_entry(1,false)->marked=true;
+    hwm_group_entry(2,true)->group=124;
+    hwm_group_entry(2,false)->marked=true;
+    assert(hwm_group_action(&v,"group-windows"));
+    assert(hwm_group_count==0);
 } return 0; }

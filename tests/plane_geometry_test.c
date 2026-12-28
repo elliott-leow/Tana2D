@@ -390,6 +390,9 @@ static void test_auto_center(void)
     assert(hwm_plane_auto_center((HWMPlaneCamera){700,50,1},(HWMPlaneCamera){760,50,1},targets,2,120)==-1); // Escape.
     assert(hwm_plane_auto_center((HWMPlaneCamera){640,50,1},(HWMPlaneCamera){642,50,1},targets,2,120)==-1); // A touch.
     assert(hwm_plane_auto_center(start,(HWMPlaneCamera){700,50,1},targets,2,120)==-1); // Already centered.
+    HWMPlanePoint neighbors[]={{745,50},{700,50}};
+    assert(hwm_plane_auto_center(start,(HWMPlaneCamera){700,50,1},neighbors,2,120)==-1);
+    assert(hwm_plane_auto_center(start,(HWMPlaneCamera){745,50,1},neighbors,2,120)==-1);
     assert(hwm_plane_auto_center(start,(HWMPlaneCamera){640,80,1},NULL,2,120)==-1);
     // A modest crossing near center still captures; leaving center does not.
     assert(hwm_plane_auto_center((HWMPlaneCamera){684,50,1},(HWMPlaneCamera){718,50,1},targets,2,120)==0);
@@ -588,6 +591,13 @@ int main(void)
     HWMPlaneCamera revealed={0,0,1}, next;
     assert(hwm_plane_reveal(revealed,(HWMPlaneRect){1300,-400,400,300},viewport,&next));
     near(next.x,700); near(next.y,-400);
+    HWMPlaneRect oversized={-10,-20,1800,1000};
+    assert(!hwm_plane_reveal(revealed,oversized,viewport,&next));
+    assert(hwm_plane_reveal((HWMPlaneCamera){1000,-100,1},oversized,viewport,&next));
+    near(next.x,790); near(next.y,-20);
+    assert(!hwm_plane_reveal(next,oversized,viewport,&revealed));
+    assert(!hwm_plane_reveal((HWMPlaneCamera){0,0,1},(HWMPlaneRect){0,0,1000,727},viewport,&next));
+    revealed=(HWMPlaneCamera){0,0,1};
     next=(HWMPlaneCamera){7,9,1};
     assert(!hwm_plane_reveal(revealed,(HWMPlaneRect){DBL_MAX,0,DBL_MAX,1},viewport,&next));
     near(next.x,revealed.x); near(next.y,revealed.y); near(next.scale,revealed.scale);

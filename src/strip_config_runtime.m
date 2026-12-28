@@ -35,7 +35,12 @@ static bool hwm_config_reload(bool announce)
     }
     TanaConfigSnapshot *snapshot=[hwm_config copySnapshot];
     NSMutableArray *problems=[NSMutableArray arrayWithArray:snapshot.diagnostics];
-    hwm_pointer_focus=snapshot.autofocusMode==TanaAutofocusPointerMovement;
+    bool pointer=snapshot.autofocusMode==TanaAutofocusPointerMovement;
+    if(pointer!=hwm_pointer_focus || (snapshot.autofocusMode==TanaAutofocusOff)!=(g_window_manager.ffm_mode==FFM_DISABLED)) {
+        hwm_hover_reset();
+        hwm_focus_after_scroll=false;
+    }
+    hwm_pointer_focus=pointer;
     window_manager_set_focus_follows_mouse(&g_window_manager,snapshot.autofocusMode==TanaAutofocusOff ? FFM_DISABLED : FFM_AUTOFOCUS);
     window_manager_set_menubar_opacity(&g_window_manager,[snapshot boolAt:@"showMenuBar" fallback:YES] ? 1.0f : 0.0f);
     hwm_motion_scale=[NSWorkspace sharedWorkspace].accessibilityDisplayShouldReduceMotion?0:snapshot.motionStrength;
@@ -67,6 +72,9 @@ static bool hwm_config_reload(bool announce)
     hwm_auto_center_radius=[snapshot numberAt:@"autoCenterDistance" fallback:200 minimum:20 maximum:400];
     hwm_zoom_click_threshold=[snapshot numberAt:@"zoomClickThreshold" fallback:.5 minimum:0 maximum:1];
     hwm_label_zoom=[snapshot numberAt:@"windowLabels" fallback:.6 minimum:0 maximum:1];
+    id mouseApps=[snapshot valueAt:@"mouseApps"];
+    if(mouseApps && ![mouseApps isKindOfClass:[NSArray class]]) { [problems addObject:@"settings.mouseApps must be a list of bundle identifiers"]; mouseApps=nil; }
+    hwm_gesture_apps_set(&hwm_mouse_apps,mouseApps);
     id pinchApps=[snapshot valueAt:@"pinchApps"];
     if(pinchApps && ![pinchApps isKindOfClass:[NSArray class]]) { [problems addObject:@"settings.pinchApps must be a list of bundle identifiers"]; pinchApps=nil; }
     hwm_pinch_apps_set(pinchApps ?: hwm_pinch_default_apps());

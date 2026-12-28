@@ -32,6 +32,9 @@ int main(void)
     assert(set.plane[0].visible && set.plane[0].backing_scale==2);
     assert(set.plane[1].visible && set.plane[1].backing_scale==1);
     assert(set.count==2 && removed_count==0);
+    assert(hwm_display_overlaps_other(&set,1,(HWMPlaneRect){1710,-500,400,301}));
+    assert(!hwm_display_overlaps_other(&set,1,(HWMPlaneRect){1710,-500,400,300}));
+    assert(!hwm_display_overlaps_other(&set,2,(HWMPlaneRect){1710,-500,400,301}));
     assert(set.plane[0].space==11 && set.plane[0].kept && near(set.plane[0].camera.x,400));
     assert(set.plane[1].space==21 && set.plane[1].display==2 && !set.plane[1].kept);
     assert(hwm_display_planes_for_space(&set,21)==1 && hwm_display_planes_for_display(&set,1)==0);

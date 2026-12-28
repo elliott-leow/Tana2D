@@ -15,6 +15,27 @@ static inline bool hwm_plane_scroll_claim(HWMPlaneScrollOwnership *s,int phase,i
     if((phase&8) || momentum==3) *s=(HWMPlaneScrollOwnership){0};
     return owned;
 }
+typedef enum { HWM_SCROLL_WHEEL,HWM_SCROLL_HELD,HWM_SCROLL_END,HWM_SCROLL_CANCEL } HWMScrollPanPhase;
+static inline HWMScrollPanPhase hwm_scroll_pan_phase(int phase,int momentum)
+{
+    if(phase&8) return HWM_SCROLL_CANCEL;
+    if(momentum) return momentum==3 ? HWM_SCROLL_END : HWM_SCROLL_HELD;
+    if(phase&4) return HWM_SCROLL_END;
+    return phase ? HWM_SCROLL_HELD : HWM_SCROLL_WHEEL;
+}
+
+/* After Fn is released, suppress movement but deliver the end of a
+ * gesture we already own. No part of its tail belongs to an application. */
+typedef enum { HWM_SCROLL_PASS,HWM_SCROLL_SUPPRESS,HWM_SCROLL_DELIVER,HWM_SCROLL_LIFT,HWM_SCROLL_ABORT } HWMScrollRoute;
+static inline HWMScrollRoute hwm_scroll_route(HWMPlaneScrollOwnership *s,int phase,int momentum,bool eligible)
+{
+    if(!hwm_plane_scroll_claim(s,phase,momentum,eligible)) return HWM_SCROLL_PASS;
+    HWMScrollPanPhase state=hwm_scroll_pan_phase(phase,momentum);
+    if(state==HWM_SCROLL_CANCEL) return HWM_SCROLL_ABORT;
+    if(eligible) return HWM_SCROLL_DELIVER;
+    return state==HWM_SCROLL_END ? HWM_SCROLL_LIFT : HWM_SCROLL_SUPPRESS;
+}
+
 typedef struct { int id; double x,y; } HWMPlaneContact;
 typedef struct {
     bool active;

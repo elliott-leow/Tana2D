@@ -57,7 +57,7 @@ typedef NS_ENUM(NSInteger, TanaAutofocusMode) {
 @property(nonatomic, readonly) TanaAutofocusMode autofocusMode;
 @property(nonatomic, readonly) BOOL showStripMap;
 @property(nonatomic, readonly, copy) NSArray *stripWidths;
-@property(nonatomic, readonly, copy) NSDictionary *shortcuts; /* action -> TanaShortcutBinding */
+@property(nonatomic, readonly, copy) NSDictionary *shortcuts; /* action -> TanaShortcutBinding; extra exec/jump bindings may use distinct keys */
 @property(nonatomic, readonly, copy) NSArray *shortcutConflicts; /* action names rejected as duplicate */
 /* Human-readable problems found while reading the file: unreadable bindings,
  * duplicate shortcuts, and values of the wrong type. Empty when clean. */

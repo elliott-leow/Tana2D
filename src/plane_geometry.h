@@ -151,10 +151,12 @@ static inline bool hwm_plane_reveal(HWMPlaneCamera camera,HWMPlaneRect world,HWM
     if(!isfinite(visible_w) || !isfinite(visible_h) ||
        !isfinite(camera.x+visible_w) || !isfinite(camera.y+visible_h)) return false;
     HWMPlaneCamera next=camera;
-    if(world.x<camera.x) next.x=world.x;
-    else if(world.x+world.width>camera.x+visible_w) next.x=world.x+world.width-visible_w;
-    if(world.y<camera.y) next.y=world.y;
-    else if(world.y+world.height>camera.y+visible_h) next.y=world.y+world.height-visible_h;
+    // For oversized windows the viewport may already fit inside the
+    // window. Revealing it again must not toggle between opposite edges.
+    double right=world.x+world.width-visible_w,bottom=world.y+world.height-visible_h;
+    if(!isfinite(right) || !isfinite(bottom)) return false;
+    next.x=fmax(fmin(world.x,right),fmin(camera.x,fmax(world.x,right)));
+    next.y=fmax(fmin(world.y,bottom),fmin(camera.y,fmax(world.y,bottom)));
     if(!hwm_plane_camera_valid(next)) return false;
     *out=next;
     return next.x!=camera.x || next.y!=camera.y;
@@ -801,7 +803,9 @@ static inline long hwm_plane_auto_center(HWMPlaneCamera start,HWMPlaneCamera end
     long best=-1; double nearest=radius;
     for(size_t i=0;i<count;i++) {
         double distance=hypot(targets[i].x-end.x,targets[i].y-end.y);
-        if(!isfinite(distance) || distance<.5 || distance>=nearest ||
+        // A perfect landing wins even when another center falls within reach.
+        if(distance<.5) return -1;
+        if(!isfinite(distance) || distance>=nearest ||
            !hwm_plane_center_approached(start,end,targets[i],distance)) continue;
         nearest=distance; best=(long)i;
     }

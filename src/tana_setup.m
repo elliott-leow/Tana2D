@@ -7,8 +7,11 @@
 #import "tana_config.h"
 #import "tana_display_settings.h"
 #import "tana_desktop_preferences.h"
-static TanaShortcutBinding *tana_parse_binding(NSString *, NSString *);
+static TanaShortcutBinding *tana_parse_binding(NSString *, NSString *, NSUInteger);
+static NSUInteger tana_parse_modifiers(NSString *);
 static NSDictionary *tana_key_codes(void);
+static BOOL tana_file_absent(NSString *);
+static BOOL tana_private_atomic_write(NSString *, NSData *, NSError **);
 static NSDictionary *hwm_default_shortcuts(void);
 static NSArray *hwm_pinch_default_apps(void);
 
@@ -414,6 +417,16 @@ static NSString *const TanaSetupResumeLoginKey=@"TanaSetupResumeLoginItem";
 /* The page is drawn edge to edge; this strip keeps the title bar draggable. */
 @interface TanaSetupDragStrip : NSView
 @end
+static BOOL tana_prepare_configuration(NSString *path, NSError **error)
+{
+    NSData *existing=[NSData dataWithContentsOfFile:path options:0 error:error];
+    if (existing) return YES;
+    if (!tana_file_absent(path)) return NO;
+    if (error) *error=nil;
+    NSData *initial=[@"{\n  \"settings\": {},\n  \"shortcuts\": {}\n}\n" dataUsingEncoding:NSUTF8StringEncoding];
+    return tana_private_atomic_write(path,initial,error);
+}
+
 @implementation TanaSetupDragStrip
 - (BOOL)mouseDownCanMoveWindow { return YES; }
 - (void)mouseDown:(NSEvent *)event { if(event.clickCount==2) [self.window performZoom:nil]; else [self.window performWindowDragWithEvent:event]; }
@@ -809,10 +822,11 @@ static NSString *tana_other_manager_name(NSDictionary *s)
 }
 - (void)configuration
 {
-    NSString *path=tana_settings_path(); NSFileManager *fm=NSFileManager.defaultManager;
-    if(![fm fileExistsAtPath:path]) {
-        [fm createDirectoryAtPath:path.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions:@0700} error:NULL];
-        [@"{\n  \"settings\": {},\n  \"shortcuts\": {}\n}\n" writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL]; chmod(path.fileSystemRepresentation,0600);
+    NSString *path=tana_settings_path();
+    NSError *error=nil;
+    if (!tana_prepare_configuration(path,&error)) {
+        self.message=error.localizedDescription ?: @"Could not open the settings file.";
+        return;
     }
     /* Use the editor chosen for JSON files. TextEdit (the fallback for an
      * unknown type) turns straight quotes into curly ones and breaks the file,
@@ -829,7 +843,7 @@ static NSString *tana_other_manager_name(NSDictionary *s)
 {
     if (![patch isKindOfClass:NSDictionary.class]) { self.message=@"Invalid settings."; return NO; }
     NSData *data=[NSData dataWithContentsOfFile:path];
-    id decoded=data ? [NSJSONSerialization JSONObjectWithData:data options:NSJSONReadingMutableContainers error:NULL] : ([NSFileManager.defaultManager fileExistsAtPath:path] ? nil : [NSMutableDictionary dictionary]);
+    id decoded=data ? [NSJSONSerialization JSONObjectWithData:data options:NSJSONReadingMutableContainers error:NULL] : (tana_file_absent(path) ? [NSMutableDictionary dictionary] : nil);
     if (![decoded isKindOfClass:NSMutableDictionary.class] || (decoded[@"settings"] && ![decoded[@"settings"] isKindOfClass:NSDictionary.class]) || (decoded[@"shortcuts"] && ![decoded[@"shortcuts"] isKindOfClass:NSDictionary.class])) { self.message=@"Your settings file is invalid and was left unchanged. Open it to fix it first."; return NO; }
     NSDictionary *changes=patch[@"settings"], *bindings=patch[@"shortcuts"];
     if (![changes isKindOfClass:NSDictionary.class] || ![bindings isKindOfClass:NSDictionary.class]) { self.message=@"Invalid settings."; return NO; }
@@ -862,8 +876,8 @@ static NSString *tana_other_manager_name(NSDictionary *s)
             decoded=[mode boolValue] ? tana_accessible_configuration(decoded) : tana_trackpad_configuration(decoded);
     }
     NSMutableDictionary *ranges=[NSMutableDictionary dictionaryWithDictionary:tana_display_ranges()];
-    [ranges addEntriesFromDictionary:@{@"border.width":@[@.5,@12],@"border.radius":@[@0,@40],@"motionStrength":@[@0,@1],@"windowLabels":@[@0,@1]}];
-    NSArray *flags=@[@"mouseMode",@"panMomentum",@"border.enabled",@"border.travel",@"hud",@"haptics"];
+    [ranges addEntriesFromDictionary:@{@"border.width":@[@.5,@12],@"border.radius":@[@0,@40],@"autoCenterDistance":@[@20,@400],@"motionStrength":@[@0,@1],@"windowLabels":@[@0,@1]}];
+    NSArray *flags=@[@"mouseMode",@"panMomentum",@"autoCenter",@"border.enabled",@"border.travel",@"hud",@"haptics"];
     NSMutableDictionary *settings=[[decoded[@"settings"] mutableCopy] autorelease] ?: [NSMutableDictionary dictionary];
     for(NSString *key in changes) {
         if([key isEqual:@"keyboardMode"]) continue;
@@ -879,14 +893,14 @@ static NSString *tana_other_manager_name(NSDictionary *s)
         else if([flags containsObject:key]) valid=[v isKindOfClass:NSNumber.class] && CFGetTypeID((CFTypeRef)v)==CFBooleanGetTypeID();
         else if([key isEqual:@"gestureActivation"]) valid=[@[@"fn",@"unmodified"] containsObject:v];
         else if([key isEqual:@"autofocus"]) valid=[@[@"off",@"pointer-movement",@"after-scroll"] containsObject:v];
-        else if([key isEqual:@"pinchApps"]) {
+        else if([@[@"pinchApps",@"mouseApps"] containsObject:key]) {
             valid=[v isKindOfClass:NSArray.class];
             if(valid) for(id app in v) if(![app isKindOfClass:NSString.class] || ![app length] || [app rangeOfCharacterFromSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].location!=NSNotFound) { valid=NO; break; }
         }
         else if([@[@"border.active",@"border.activeEnd",@"border.inactive"] containsObject:key]) {
             double rgba[4]; valid=[v isKindOfClass:NSString.class] && TanaParseColor(v,rgba);
         }
-        if(v==NSNull.null && (ranges[key] || [flags containsObject:key] || [@[@"pinchApps",@"border.active",@"border.activeEnd",@"border.inactive",@"autofocus",@"gestureActivation"] containsObject:key])) valid=YES;
+        if(v==NSNull.null && (ranges[key] || [flags containsObject:key] || [@[@"pinchApps",@"mouseApps",@"border.active",@"border.activeEnd",@"border.inactive",@"autofocus",@"gestureActivation"] containsObject:key])) valid=YES;
         if(!valid) { self.message=[NSString stringWithFormat:@"Invalid value for %@. Nothing was saved.",key]; return NO; }
         NSMutableDictionary *dest=settings;
         NSString *field=key;
@@ -898,6 +912,8 @@ static NSString *tana_other_manager_name(NSDictionary *s)
         }
         if(v==NSNull.null) [dest removeObjectForKey:field]; else dest[field]=v;
     }
+    NSUInteger modMask=tana_parse_modifiers(settings[@"mod"] ?: @"alt+cmd");
+    if (!modMask) modMask=NSEventModifierFlagOption|NSEventModifierFlagCommand;
     NSMutableDictionary *shortcuts=[[decoded[@"shortcuts"] mutableCopy] autorelease] ?: [NSMutableDictionary dictionary];
     for(NSString *key in bindings) {
         id v=bindings[key];
@@ -905,7 +921,7 @@ static NSString *tana_other_manager_name(NSDictionary *s)
             self.message=@"A shortcut is invalid or controlled by keyboard mode."; return NO;
         }
         if(v==NSNull.null) { [shortcuts removeObjectForKey:key]; continue; }
-        if(![v isKindOfClass:NSString.class] || (![[v lowercaseString] isEqual:@"disabled"] && !tana_parse_binding(v,key))) {
+        if(![v isKindOfClass:NSString.class] || (![[v lowercaseString] isEqual:@"disabled"] && !tana_parse_binding(v,key,modMask))) {
             self.message=@"Check the shortcut and try again."; return NO;
         }
         shortcuts[key]=v;
@@ -913,34 +929,52 @@ static NSString *tana_other_manager_name(NSDictionary *s)
     NSMutableDictionary *effective=[NSMutableDictionary dictionaryWithDictionary:hwm_default_shortcuts()];
     [effective addEntriesFromDictionary:shortcuts];
     for (NSString *key in bindings) {
-        TanaShortcutBinding *candidate=tana_parse_binding(effective[key],key); if (!candidate) continue;
+        TanaShortcutBinding *candidate=tana_parse_binding(effective[key],key,modMask); if (!candidate) continue;
         for (NSString *other in effective) {
             if ([other isEqual:key]) continue;
-            TanaShortcutBinding *existing=tana_parse_binding(effective[other],other);
+            TanaShortcutBinding *existing=tana_parse_binding(effective[other],other,modMask);
             if (existing && existing.keyCode==candidate.keyCode && existing.modifiers==candidate.modifiers) { self.message=[NSString stringWithFormat:@"Shortcut %@ conflicts with %@. Nothing was saved.",key,other]; return NO; }
+        }
+        for (NSString *section in @[@"exec",@"jump"]) {
+            NSDictionary *entries=[decoded[section] isKindOfClass:NSDictionary.class] ? decoded[section] : nil;
+            for (NSString *text in entries) {
+                id target=entries[text];
+                if ([section isEqual:@"exec"]) {
+                    if (![target isKindOfClass:NSString.class] || ![target length]) continue;
+                } else {
+                    NSDictionary *details=[target isKindOfClass:NSDictionary.class] ? target : nil;
+                    id app=[target isKindOfClass:NSString.class] ? target : details[@"app"];
+                    id launch=details[@"launch"];
+                    if (![app isKindOfClass:NSString.class] || ![app length] || [app rangeOfString:@"\t"].location!=NSNotFound || (launch && ![launch isKindOfClass:NSString.class])) continue;
+                }
+                TanaShortcutBinding *existing=tana_parse_binding(text,section,modMask);
+                if (existing && existing.keyCode==candidate.keyCode && existing.modifiers==candidate.modifiers) {
+                    self.message=[NSString stringWithFormat:@"Shortcut %@ conflicts with %@ binding %@. Nothing was saved.",key,section,text]; return NO;
+                }
+            }
         }
     }
     decoded[@"settings"]=settings; decoded[@"shortcuts"]=shortcuts;
     NSError *error=nil; NSData *out=[NSJSONSerialization dataWithJSONObject:decoded options:NSJSONWritingPrettyPrinted error:&error];
-    [NSFileManager.defaultManager createDirectoryAtPath:path.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions:@0700} error:&error];
-    if(!out || ![out writeToFile:path options:NSDataWritingAtomic error:&error]) { self.message=error.localizedDescription ?: @"Could not save preferences."; return NO; }
-    chmod(path.fileSystemRepresentation,0600); self.message=@"Settings saved.";
+    if(!out || !tana_private_atomic_write(path,out,&error)) { self.message=error.localizedDescription ?: @"Could not save preferences."; return NO; }
+    self.message=@"Settings saved.";
     if(!self.startup && [path isEqual:tana_settings_path()])
         [NSNotificationCenter.defaultCenter postNotificationName:@"TanaSettingsSaved" object:self];
     return YES;
 }
-- (void)applyStyle:(BOOL)keyboard
+- (BOOL)applyStyle:(BOOL)keyboard path:(NSString *)path
 {
-    NSString *path=tana_settings_path(); NSData *data=[NSData dataWithContentsOfFile:path];
-    id decoded=data ? [NSJSONSerialization JSONObjectWithData:data options:NSJSONReadingMutableContainers error:NULL] : [NSMutableDictionary dictionary];
-    if(![decoded isKindOfClass:NSMutableDictionary.class] || (decoded[@"settings"] && ![decoded[@"settings"] isKindOfClass:NSDictionary.class]) || (decoded[@"shortcuts"] && ![decoded[@"shortcuts"] isKindOfClass:NSDictionary.class])) { self.message=@"Your settings file has a mistake in it, so it was left unchanged. Fix it in Edit Settings File."; return; }
+    NSError *error=nil;
+    NSData *data=[NSData dataWithContentsOfFile:path options:0 error:&error];
+    id decoded=data ? [NSJSONSerialization JSONObjectWithData:data options:NSJSONReadingMutableContainers error:NULL] : (tana_file_absent(path) ? [NSMutableDictionary dictionary] : nil);
+    if(![decoded isKindOfClass:NSMutableDictionary.class] || (decoded[@"settings"] && ![decoded[@"settings"] isKindOfClass:NSDictionary.class]) || (decoded[@"shortcuts"] && ![decoded[@"shortcuts"] isKindOfClass:NSDictionary.class])) { self.message=@"Your settings file has a mistake in it, so it was left unchanged. Fix it in Edit Settings File."; return NO; }
     decoded=keyboard ? tana_accessible_configuration(decoded) : tana_trackpad_configuration(decoded);
-    NSError *error=nil; NSData *output=[NSJSONSerialization dataWithJSONObject:decoded options:NSJSONWritingPrettyPrinted error:&error];
-    [NSFileManager.defaultManager createDirectoryAtPath:path.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions:@0700} error:&error];
-    if(!output || ![output writeToFile:path options:NSDataWritingAtomic error:&error]) { self.message=error.localizedDescription ?: @"Could not save preferences."; return; }
-    chmod(path.fileSystemRepresentation,0600);
-    if(!self.startup) [NSNotificationCenter.defaultCenter postNotificationName:@"TanaSettingsSaved" object:self];
+    error=nil; NSData *output=[NSJSONSerialization dataWithJSONObject:decoded options:NSJSONWritingPrettyPrinted error:&error];
+    if(!output || !tana_private_atomic_write(path,output,&error)) { self.message=error.localizedDescription ?: @"Could not save preferences."; return NO; }
+    if(!self.startup && [path isEqual:tana_settings_path()]) [NSNotificationCenter.defaultCenter postNotificationName:@"TanaSettingsSaved" object:self];
+    return YES;
 }
+- (void)applyStyle:(BOOL)keyboard { [self applyStyle:keyboard path:tana_settings_path()]; }
 - (void)startTana
 {
     if(self.startup && !tana_setup_can_start(tana_setup_status())) { self.message=@"Something changed. Tana2D needs one more step first."; return; }

@@ -91,6 +91,15 @@ static inline bool hwm_display_planes_elsewhere(const HWMDisplayPlanes *set,HWMP
     return false;
 }
 
+/* A tile entirely outside its own display can still have a corner on
+ * another display even when its center lies outside all displays. */
+static inline bool hwm_display_overlaps_other(const HWMDisplayPlanes *set,uint32_t own,HWMPlaneRect frame)
+{
+    for(int i=0;i<set->display_count;i++)
+        if(set->display_id[i]!=own && hwm_plane_rects_overlap(frame,set->display_frame[i])) return true;
+    return false;
+}
+
 static inline bool hwm_display_now_has_space(const HWMDisplayNow *d,uint64_t space)
 {
     for(int i=0;i<d->space_count && i<HWM_DISPLAY_SPACES;i++) if(d->spaces[i]==space) return true;

@@ -27,9 +27,9 @@ static NSDictionary *tana_key_codes(void)
     return codes;
 }
 
-static NSUInteger tana_mod_mask=NSEventModifierFlagOption|NSEventModifierFlagCommand;
 static NSUInteger tana_parse_modifiers(NSString *text)
 {
+    if (![text isKindOfClass:[NSString class]]) return 0;
     NSUInteger mods=0;
     for (NSString *raw in [text componentsSeparatedByString:@"+"]) { NSString *part=tana_lower(raw);
         if ([part isEqual:@"cmd"] || [part isEqual:@"command"]) mods|=NSEventModifierFlagCommand;
@@ -41,18 +41,18 @@ static NSUInteger tana_parse_modifiers(NSString *text)
     return mods;
 }
 
-static TanaShortcutBinding *tana_parse_binding(NSString *text, NSString *action)
+static TanaShortcutBinding *tana_parse_binding(NSString *text, NSString *action, NSUInteger modMask)
 {
     if (![text isKindOfClass:[NSString class]] || ![action length]) return nil;
     NSArray *parts=[text componentsSeparatedByString:@"+"]; NSUInteger mods=0; NSNumber *code=nil;
     for (NSString *raw in parts) { NSString *part=tana_lower(raw); if (![part length]) return nil;
-        if ([part isEqual:@"mod"]) mods|=tana_mod_mask;
+        if ([part isEqual:@"mod"]) mods|=modMask;
         else if ([part isEqual:@"cmd"] || [part isEqual:@"command"]) mods|=NSEventModifierFlagCommand;
         else if ([part isEqual:@"ctrl"] || [part isEqual:@"control"]) mods|=NSEventModifierFlagControl;
         else if ([part isEqual:@"alt"] || [part isEqual:@"option"]) mods|=NSEventModifierFlagOption;
         else if ([part isEqual:@"shift"]) mods|=NSEventModifierFlagShift;
         else if ([part isEqual:@"fn"] || [part isEqual:@"function"]) mods|=NSEventModifierFlagFunction;
-        else if (!code) { code=[tana_key_codes() objectForKey:part]; if (!code && [part hasPrefix:@"keycode:"]) { NSString *digits=[part substringFromIndex:8]; NSScanner *scanner=[NSScanner scannerWithString:digits]; unsigned long long n=0; if ([digits length] && [scanner scanUnsignedLongLong:&n] && [scanner isAtEnd] && n<=127) code=@(n); } }
+        else if (!code) { code=[tana_key_codes() objectForKey:part]; if (!code && [part hasPrefix:@"keycode:"]) { NSString *digits=[part substringFromIndex:8]; NSScanner *scanner=[NSScanner scannerWithString:digits]; unsigned long long n=0; if ([digits length] && [scanner scanUnsignedLongLong:&n] && [scanner isAtEnd] && n<=127) code=@(n); } if (!code) return nil; }
         else return nil;
     }
     return code ? [[[TanaShortcutBinding alloc] initWithKeyCode:[code unsignedShortValue] modifiers:mods action:action] autorelease] : nil;
@@ -112,6 +112,8 @@ NSString *TanaBindingDescription(TanaShortcutBinding *binding)
         if (app && ![app isEqual:bundleIdentifier]) continue;
         if (regex && (!title || ![regex firstMatchInString:title options:0 range:NSMakeRange(0,[title length])])) continue;
         if (!out) out=[NSMutableDictionary dictionary];
+        if ([rule objectForKey:@"width"]) [out removeObjectForKey:@"autoWidth"];
+        if ([rule objectForKey:@"autoWidth"]) [out removeObjectForKey:@"width"];
         for (NSString *key in rule) if (![key isEqual:@"app"] && ![key isEqual:@"titleRegex"]) [out setObject:[rule objectForKey:key] forKey:key];
         if (regex) [out setObject:@YES forKey:@"titleMatched"];
         break;
@@ -158,13 +160,20 @@ static NSDictionary *tana_rule_properties(NSDictionary *raw, NSString *label, NS
     return out;
 }
 
+static void tana_add_binding(NSMutableDictionary *bindings, TanaShortcutBinding *binding, NSString *kind, NSString *text)
+{
+    NSString *key=binding.action;
+    if (bindings[key]) key=[NSString stringWithFormat:@"%@-binding:%@",kind,text];
+    while (bindings[key]) key=[key stringByAppendingString:@":"];
+    bindings[key]=binding;
+}
+
 static TanaConfigSnapshot *tana_snapshot(NSDictionary *document, NSDictionary *defaults)
 {
     NSDictionary *settings=tana_dictionary([document objectForKey:@"settings"]); double motion=1, candidate;
     NSMutableArray *diagnostics=[NSMutableArray array];
     NSUInteger mod=tana_parse_modifiers([settings objectForKey:@"mod"] ?: @"alt+cmd");
     if (!mod) { [diagnostics addObject:@"settings.mod is not a modifier list such as \"alt+cmd\""]; mod=NSEventModifierFlagOption|NSEventModifierFlagCommand; }
-    tana_mod_mask=mod;
     if (tana_number([settings objectForKey:@"motionStrength"],&candidate) && candidate>=0 && candidate<=1) motion=candidate;
     NSString *focus=tana_lower([settings objectForKey:@"autofocus"]); TanaAutofocusMode autofocus=[focus isEqual:@"pointer-movement"] ? TanaAutofocusPointerMovement : [focus isEqual:@"after-scroll"] ? TanaAutofocusAfterScroll : TanaAutofocusOff;
     BOOL showStripMap=tana_bool([settings objectForKey:@"showStripMap"],NO);
@@ -182,7 +191,7 @@ static TanaConfigSnapshot *tana_snapshot(NSDictionary *document, NSDictionary *d
         id value=pass ? [defaults objectForKey:action] : [overrides objectForKey:action];
         if (!pass) [claimed addObject:action];
         if (value==[NSNull null] || ([value isKindOfClass:[NSNumber class]] && ![value boolValue]) || ([value isKindOfClass:[NSString class]] && [tana_lower(value) isEqual:@"disabled"])) continue;
-        TanaShortcutBinding *binding=tana_parse_binding(value,action);
+        TanaShortcutBinding *binding=tana_parse_binding(value,action,mod);
         /* An unreadable override must not silently unbind the action: say so
          * and fall back to the default binding in the second pass. */
         if (!binding) { if (!pass) { [claimed removeObject:action]; [diagnostics addObject:[NSString stringWithFormat:@"shortcut \"%@\" has an unreadable binding \"%@\"",action,value]]; } continue; }
@@ -196,11 +205,11 @@ static TanaConfigSnapshot *tana_snapshot(NSDictionary *document, NSDictionary *d
         NSString *command=[exec objectForKey:text];
         if (![command isKindOfClass:[NSString class]] || ![command length]) { [diagnostics addObject:[NSString stringWithFormat:@"exec \"%@\" needs a command string",text]]; continue; }
         NSString *action=[@"exec:" stringByAppendingString:command];
-        TanaShortcutBinding *binding=tana_parse_binding(text,action);
+        TanaShortcutBinding *binding=tana_parse_binding(text,action,mod);
         if (!binding) { [diagnostics addObject:[NSString stringWithFormat:@"exec has an unreadable binding \"%@\"",text]]; continue; }
         NSString *key=[NSString stringWithFormat:@"%hu:%lu",[binding keyCode],(unsigned long)[binding modifiers]];
         if ([used containsObject:key]) { [diagnostics addObject:[NSString stringWithFormat:@"exec binding \"%@\" duplicates another binding",text]]; continue; }
-        [used addObject:key]; [bindings setObject:binding forKey:action];
+        [used addObject:key]; tana_add_binding(bindings,binding,@"exec",text);
     }
     /* "jump": { "<binding>": "<bundle id>" | { "app": "<bundle id>", "launch": "<shell command>" } }
      * focuses a window of that application, or starts it when it has none. */
@@ -210,11 +219,11 @@ static TanaConfigSnapshot *tana_snapshot(NSDictionary *document, NSDictionary *d
         NSString *launch=[tana_dictionary(target) objectForKey:@"launch"];
         if (![app isKindOfClass:[NSString class]] || ![app length] || [app rangeOfString:@"\t"].location!=NSNotFound || (launch && ![launch isKindOfClass:[NSString class]])) { [diagnostics addObject:[NSString stringWithFormat:@"jump \"%@\" needs an application bundle identifier",text]]; continue; }
         NSString *action=[NSString stringWithFormat:@"jump:%@\t%@",app,launch ?: @""];
-        TanaShortcutBinding *binding=tana_parse_binding(text,action);
+        TanaShortcutBinding *binding=tana_parse_binding(text,action,mod);
         if (!binding) { [diagnostics addObject:[NSString stringWithFormat:@"jump has an unreadable binding \"%@\"",text]]; continue; }
         NSString *key=[NSString stringWithFormat:@"%hu:%lu",[binding keyCode],(unsigned long)[binding modifiers]];
         if ([used containsObject:key]) { [diagnostics addObject:[NSString stringWithFormat:@"jump binding \"%@\" duplicates another binding",text]]; continue; }
-        [used addObject:key]; [bindings setObject:binding forKey:action];
+        [used addObject:key]; tana_add_binding(bindings,binding,@"jump",text);
     }
     NSMutableDictionary *rules=[NSMutableDictionary dictionary]; NSDictionary *rawRules=tana_dictionary([document objectForKey:@"appRules"]);
     for (NSString *bundle in rawRules) { NSDictionary *raw=tana_dictionary([rawRules objectForKey:bundle]); double width=0; if (![bundle isKindOfClass:[NSString class]] || ![bundle length] || ![raw count]) continue; id rawWidth=[raw objectForKey:@"width"]; if (rawWidth && (!tana_number(rawWidth,&width) || width<=0)) width=0; BOOL fraction=width>0 && width<=1; [rules setObject:[[[TanaAppRule alloc] initWithBundleIdentifier:bundle width:width widthIsFraction:fraction floating:tana_bool([raw objectForKey:@"floating"],NO) openBesideCurrent:tana_bool([raw objectForKey:@"openBesideCurrent"],YES)] autorelease] forKey:bundle]; }
@@ -246,9 +255,18 @@ static TanaConfigSnapshot *tana_snapshot(NSDictionary *document, NSDictionary *d
  * is visible in the directory.  mkstemp creates 0600, then rename is atomic. */
 static BOOL tana_private_atomic_write(NSString *path, NSData *data, NSError **error)
 {
+    struct stat st;
+    if (lstat([path fileSystemRepresentation],&st)==0) {
+        char *resolved=realpath([path fileSystemRepresentation],NULL);
+        if (!resolved) { if (error) *error=[NSError errorWithDomain:NSPOSIXErrorDomain code:errno userInfo:nil]; return NO; }
+        path=[[NSFileManager defaultManager] stringWithFileSystemRepresentation:resolved length:strlen(resolved)];
+        free(resolved);
+    } else if (errno!=ENOENT) {
+        if (error) *error=[NSError errorWithDomain:NSPOSIXErrorDomain code:errno userInfo:nil];
+        return NO;
+    }
     NSFileManager *manager=[NSFileManager defaultManager]; NSString *parent=[path stringByDeletingLastPathComponent];
     if (![manager createDirectoryAtPath:parent withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions:@0700} error:error]) return NO;
-    if (chmod([parent fileSystemRepresentation],0700)!=0) { if (error) *error=[NSError errorWithDomain:NSPOSIXErrorDomain code:errno userInfo:@{NSLocalizedDescriptionKey:@"Could not secure Tana2D's config directory."}]; return NO; }
     NSString *templatePath=[parent stringByAppendingPathComponent:@".config.json.XXXXXX"]; char *temporary=strdup([templatePath fileSystemRepresentation]);
     if (!temporary) { if (error) *error=[NSError errorWithDomain:NSPOSIXErrorDomain code:ENOMEM userInfo:nil]; return NO; }
     int fd=mkstemp(temporary); if (fd<0) { int saved=errno; free(temporary); if (error) *error=[NSError errorWithDomain:NSPOSIXErrorDomain code:saved userInfo:nil]; return NO; }
@@ -260,19 +278,82 @@ static BOOL tana_private_atomic_write(NSString *path, NSData *data, NSError **er
     free(temporary); return ok;
 }
 
+/* A failed read is an absent file only when lstat confirms absence. In
+ * particular, an unreadable path or dangling symlink must not be overwritten. */
+static BOOL tana_file_absent(NSString *path)
+{
+    struct stat st;
+    return lstat([path fileSystemRepresentation], &st) != 0 && errno == ENOENT;
+}
+
 @implementation TanaConfig
 @synthesize path=_path, lastError=_lastError;
 + (NSString *)defaultPath { NSArray *paths=NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES); return [[paths objectAtIndex:0] stringByAppendingPathComponent:@"Tana2D/config.json"]; }
 - (id)initWithPath:(NSString *)path defaultShortcuts:(NSDictionary *)defaultShortcuts { if ((self=[super init])) { _path=[(path ?: [[self class] defaultPath]) copy]; _defaultShortcuts=[defaultShortcuts copy]; _document=[[NSMutableDictionary alloc] init]; _snapshot=[tana_snapshot(_document,_defaultShortcuts) retain]; } return self; }
-- (BOOL)reload:(NSError **)error { if (error) *error=nil; @synchronized(self) { NSData *data=[NSData dataWithContentsOfFile:_path options:0 error:error]; if (!data) { if ([[NSFileManager defaultManager] fileExistsAtPath:_path]) return NO; if (error) *error=nil; [_document release]; _document=[[NSMutableDictionary alloc] init]; TanaConfigSnapshot *next=tana_snapshot(_document,_defaultShortcuts); [_snapshot release]; _snapshot=[next retain]; return YES; } NSError *jsonError=nil; id object=[NSJSONSerialization JSONObjectWithData:data options:0 error:&jsonError]; if (![object isKindOfClass:[NSDictionary class]]) { if (!jsonError) jsonError=[NSError errorWithDomain:TanaConfigErrorDomain code:1 userInfo:@{NSLocalizedDescriptionKey:@"Config root must be an object."}]; [_lastError release]; _lastError=[[jsonError localizedDescription] copy]; if (error) *error=jsonError; return NO; } NSMutableDictionary *document=[object mutableCopy]; TanaConfigSnapshot *next=tana_snapshot(document,_defaultShortcuts); [_document release]; _document=document; [_snapshot release]; _snapshot=[next retain]; [_lastError release]; _lastError=nil; return YES; } }
+- (BOOL)reload:(NSError **)error { if (error) *error=nil; @synchronized(self) { NSData *data=[NSData dataWithContentsOfFile:_path options:0 error:error]; if (!data) { if (!tana_file_absent(_path)) { [_lastError release]; _lastError=[(error && *error ? [*error localizedDescription] : @"Could not read configuration file.") copy]; return NO; } if (error) *error=nil; [_lastError release]; _lastError=nil; [_document release]; _document=[[NSMutableDictionary alloc] init]; TanaConfigSnapshot *next=tana_snapshot(_document,_defaultShortcuts); [_snapshot release]; _snapshot=[next retain]; return YES; } NSError *jsonError=nil; id object=[NSJSONSerialization JSONObjectWithData:data options:0 error:&jsonError]; if (![object isKindOfClass:[NSDictionary class]]) { if (!jsonError) jsonError=[NSError errorWithDomain:TanaConfigErrorDomain code:1 userInfo:@{NSLocalizedDescriptionKey:@"Config root must be an object."}]; [_lastError release]; _lastError=[[jsonError localizedDescription] copy]; if (error) *error=jsonError; return NO; } NSMutableDictionary *document=[object mutableCopy]; TanaConfigSnapshot *next=tana_snapshot(document,_defaultShortcuts); [_document release]; _document=document; [_snapshot release]; _snapshot=[next retain]; [_lastError release]; _lastError=nil; return YES; } }
 - (TanaConfigSnapshot *)copySnapshot { @synchronized(self) { return [_snapshot copy]; } }
 /* The document as the file holds it now, +1. A save starts from this, not from
  * the last load: the user may have saved an edit since (the poll looks every
  * half second), or one that does not parse, and rewriting the loaded copy
  * would silently drop it. Nil, with an error, when the file is there but
  * cannot be read or parsed: nothing is written then. */
-- (NSMutableDictionary *)copyDocumentOnDisk:(NSError **)error { NSError *readError=nil; NSData *data=[NSData dataWithContentsOfFile:_path options:0 error:&readError]; if (!data) { if ([[NSFileManager defaultManager] fileExistsAtPath:_path]) { if (error) *error=readError; return nil; } return _document ? [_document mutableCopy] : [[NSMutableDictionary alloc] init]; } NSError *jsonError=nil; id object=[NSJSONSerialization JSONObjectWithData:data options:0 error:&jsonError]; if (![object isKindOfClass:[NSDictionary class]]) { if (error) *error=jsonError ?: [NSError errorWithDomain:TanaConfigErrorDomain code:1 userInfo:@{NSLocalizedDescriptionKey:@"Config root must be an object."}]; return nil; } return [object mutableCopy]; }
-- (BOOL)setSetting:(id)value forKey:(NSString *)key error:(NSError **)error { if (![key isKindOfClass:[NSString class]] || ![key length] || !value || ![NSJSONSerialization isValidJSONObject:@{key:value}]) { if (error) *error=[NSError errorWithDomain:TanaConfigErrorDomain code:2 userInfo:@{NSLocalizedDescriptionKey:@"A setting needs a key and a JSON value."}]; return NO; } @synchronized(self) { NSMutableDictionary *next=[self copyDocumentOnDisk:error]; if (!next) return NO; NSMutableDictionary *settings=[[tana_dictionary([next objectForKey:@"settings"]) mutableCopy] autorelease]; if (!settings) settings=[NSMutableDictionary dictionary]; [settings setObject:value forKey:key]; [next setObject:settings forKey:@"settings"]; NSData *data=[NSJSONSerialization dataWithJSONObject:next options:NSJSONWritingPrettyPrinted error:error]; if (!data) { [next release]; return NO; } if (!tana_private_atomic_write(_path,data,error)) { [next release]; return NO; } TanaConfigSnapshot *snapshot=tana_snapshot(next,_defaultShortcuts); [_document release]; _document=next; [_snapshot release]; _snapshot=[snapshot retain]; return YES; } }
-- (BOOL)rememberRuleForBundleIdentifier:(NSString *)bundleIdentifier width:(double)width floating:(BOOL)floating openBesideCurrent:(BOOL)openBesideCurrent error:(NSError **)error { if (![bundleIdentifier isKindOfClass:[NSString class]] || ![bundleIdentifier length] || !isfinite(width) || width<0) { if (error) *error=[NSError errorWithDomain:TanaConfigErrorDomain code:2 userInfo:@{NSLocalizedDescriptionKey:@"Bundle identifier and non-negative width are required."}]; return NO; } @synchronized(self) { NSMutableDictionary *next=[self copyDocumentOnDisk:error]; if (!next) return NO; NSMutableDictionary *rules=[[tana_dictionary([next objectForKey:@"appRules"]) mutableCopy] autorelease]; if (!rules) rules=[NSMutableDictionary dictionary]; NSMutableDictionary *rule=[[tana_dictionary([rules objectForKey:bundleIdentifier]) mutableCopy] autorelease]; if (!rule) rule=[NSMutableDictionary dictionary]; if (width>0) [rule setObject:@(width) forKey:@"width"]; else [rule removeObjectForKey:@"width"]; [rule setObject:@(floating) forKey:@"floating"]; [rule setObject:@(openBesideCurrent) forKey:@"openBesideCurrent"]; [rules setObject:rule forKey:bundleIdentifier]; [next setObject:rules forKey:@"appRules"]; NSData *data=[NSJSONSerialization dataWithJSONObject:next options:NSJSONWritingPrettyPrinted error:error]; if (!data) { [next release]; return NO; } if (!tana_private_atomic_write(_path,data,error)) { [next release]; return NO; } TanaConfigSnapshot *snapshot=tana_snapshot(next,_defaultShortcuts); [_document release]; _document=next; [_snapshot release]; _snapshot=[snapshot retain]; return YES; } }
+- (NSMutableDictionary *)copyDocumentOnDisk:(NSError **)error { NSError *readError=nil; NSData *data=[NSData dataWithContentsOfFile:_path options:0 error:&readError]; if (!data) { if (!tana_file_absent(_path)) { if (error) *error=readError ?: [NSError errorWithDomain:TanaConfigErrorDomain code:4 userInfo:@{NSLocalizedDescriptionKey:@"Could not read configuration file."}]; return nil; } return _document ? [_document mutableCopy] : [[NSMutableDictionary alloc] init]; } NSError *jsonError=nil; id object=[NSJSONSerialization JSONObjectWithData:data options:0 error:&jsonError]; if (![object isKindOfClass:[NSDictionary class]]) { if (error) *error=jsonError ?: [NSError errorWithDomain:TanaConfigErrorDomain code:1 userInfo:@{NSLocalizedDescriptionKey:@"Config root must be an object."}]; return nil; } return [object mutableCopy]; }
+- (BOOL)setSetting:(id)value forKey:(NSString *)key error:(NSError **)error
+{
+    if (![key isKindOfClass:[NSString class]] || ![key length] || !value || ![NSJSONSerialization isValidJSONObject:@{key:value}]) {
+        if (error) *error=[NSError errorWithDomain:TanaConfigErrorDomain code:2 userInfo:@{NSLocalizedDescriptionKey:@"A setting needs a key and a JSON value."}];
+        return NO;
+    }
+    @synchronized(self) {
+        NSMutableDictionary *next=[self copyDocumentOnDisk:error];
+        if (!next) return NO;
+        id existingSettings=[next objectForKey:@"settings"];
+        if (existingSettings && !tana_dictionary(existingSettings)) {
+            if (error) *error=[NSError errorWithDomain:TanaConfigErrorDomain code:3 userInfo:@{NSLocalizedDescriptionKey:@"Settings must be an object; the file was not changed."}];
+            [next release]; return NO;
+        }
+        NSMutableDictionary *settings=[[tana_dictionary(existingSettings) mutableCopy] autorelease];
+        if (!settings) settings=[NSMutableDictionary dictionary];
+        [settings setObject:value forKey:key]; [next setObject:settings forKey:@"settings"];
+        NSData *data=[NSJSONSerialization dataWithJSONObject:next options:NSJSONWritingPrettyPrinted error:error];
+        if (!data || !tana_private_atomic_write(_path,data,error)) { [next release]; return NO; }
+        TanaConfigSnapshot *snapshot=tana_snapshot(next,_defaultShortcuts);
+        [_document release]; _document=next; [_snapshot release]; _snapshot=[snapshot retain];
+        return YES;
+    }
+}
+- (BOOL)rememberRuleForBundleIdentifier:(NSString *)bundleIdentifier width:(double)width floating:(BOOL)floating openBesideCurrent:(BOOL)openBesideCurrent error:(NSError **)error
+{
+    if (![bundleIdentifier isKindOfClass:[NSString class]] || ![bundleIdentifier length] || !isfinite(width) || width<0) {
+        if (error) *error=[NSError errorWithDomain:TanaConfigErrorDomain code:2 userInfo:@{NSLocalizedDescriptionKey:@"Bundle identifier and non-negative width are required."}];
+        return NO;
+    }
+    @synchronized(self) {
+        NSMutableDictionary *next=[self copyDocumentOnDisk:error];
+        if (!next) return NO;
+        id existingRules=[next objectForKey:@"appRules"];
+        if (existingRules && !tana_dictionary(existingRules)) {
+            if (error) *error=[NSError errorWithDomain:TanaConfigErrorDomain code:3 userInfo:@{NSLocalizedDescriptionKey:@"App rules must be an object; the file was not changed."}];
+            [next release]; return NO;
+        }
+        NSMutableDictionary *rules=[[tana_dictionary(existingRules) mutableCopy] autorelease];
+        if (!rules) rules=[NSMutableDictionary dictionary];
+        id existingRule=[rules objectForKey:bundleIdentifier];
+        if (existingRule && !tana_dictionary(existingRule)) {
+            if (error) *error=[NSError errorWithDomain:TanaConfigErrorDomain code:3 userInfo:@{NSLocalizedDescriptionKey:@"The existing app rule must be an object; the file was not changed."}];
+            [next release]; return NO;
+        }
+        NSMutableDictionary *rule=[[tana_dictionary(existingRule) mutableCopy] autorelease];
+        if (!rule) rule=[NSMutableDictionary dictionary];
+        if (width>0) [rule setObject:@(width) forKey:@"width"]; else [rule removeObjectForKey:@"width"];
+        [rule setObject:@(floating) forKey:@"floating"]; [rule setObject:@(openBesideCurrent) forKey:@"openBesideCurrent"];
+        [rules setObject:rule forKey:bundleIdentifier]; [next setObject:rules forKey:@"appRules"];
+        NSData *data=[NSJSONSerialization dataWithJSONObject:next options:NSJSONWritingPrettyPrinted error:error];
+        if (!data || !tana_private_atomic_write(_path,data,error)) { [next release]; return NO; }
+        TanaConfigSnapshot *snapshot=tana_snapshot(next,_defaultShortcuts);
+        [_document release]; _document=next; [_snapshot release]; _snapshot=[snapshot retain];
+        return YES;
+    }
+}
 - (void)dealloc { [_path release]; [_defaultShortcuts release]; [_snapshot release]; [_document release]; [_lastError release]; [super dealloc]; }
 @end

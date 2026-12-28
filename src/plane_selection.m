@@ -72,25 +72,45 @@ static struct window *hwm_plane_window_at(struct view *view,CGPoint point)
     return hwm_plane_surface_at(view,point,NULL);
 }
 
+// This is an explicit zoom into the window under the pointer. Unlike a
+// passing pan, it can center a window further away than the magnetic radius.
+static bool hwm_wheel_center(struct view *view,CGPoint pointer,HWMPlaneCamera *target)
+{
+    if(!view || !hwm_auto_center || target->scale!=1) return false;
+    bool floating=false;
+    struct window *w=hwm_plane_surface_at(view,pointer,&floating);
+    if(!w || floating) return false;
+    CGRect bounds=hwm_bounds(view);
+    HWMPlanePoint center;
+    if(!hwm_plane_center_camera(hwm_plane_frame_rect(view,w),bounds.size.width,bounds.size.height,&center)) return false;
+    target->x=center.x; target->y=center.y;
+    return true;
+}
+
 #ifdef HWM_NATIVE_ZOOM
 typedef struct { uint32_t wid; double started,issued; bool workspace; } HWMHoverTiming;
 static HWMHoverTiming hwm_hover_timings[128];
 static unsigned hwm_hover_timing_count;
 static HWMPlaneHoverIntent hwm_hover_intent;
 static uint32_t hwm_zoom_hover_pending,hwm_zoom_input_window;
+static bool hwm_zoom_hover_from_motion;
+static uint32_t hwm_zoom_anchor_wid;
+static HWMFocusIntent hwm_focus_intent;
+static bool hwm_popup_pending, hwm_popup_motion;
 static double hwm_zoom_hover_started;
 /* Forgets the window hover was about to focus: it was on the plane the
  * pointer has just left (plane_displays.m), or the plane went out of sight. */
 static void hwm_hover_reset(void)
 {
     atomic_fetch_add(&window_manager_hover_epoch,1);
-    hwm_zoom_hover_pending=0; hwm_hover_intent=(HWMPlaneHoverIntent){0};
+    hwm_zoom_anchor_wid=0; hwm_focus_intent=(HWMFocusIntent){0};
+    hwm_zoom_hover_pending=0; hwm_zoom_hover_from_motion=false;
+    hwm_zoom_rest_focus_armed=false; hwm_popup_motion=false; hwm_hover_intent=(HWMPlaneHoverIntent){0};
 }
 
 static double hwm_hover_focused_at=-10; // When hover last handed focus on.
 /* See hwm_focus_intent_sample. Every hover report is noted; a pointer that
  * goes quiet before settling is looked at again once it has been still. */
-static HWMFocusIntent hwm_focus_intent;
 static bool hwm_focus_recheck_pending;
 static void hwm_hover_recheck(double delay)
 {
@@ -127,7 +147,6 @@ static void hwm_hover_focus_immediate(struct window *target,double started)
 
 /* Hold automatic focus during the scan, then hit-test the current cursor
  * again. No window pointer or intended focus target crosses threads. */
-static bool hwm_popup_pending, hwm_popup_motion;
 static bool hwm_hover_popup_blocked(bool motion)
 {
     pid_t pid=g_process_manager.front_pid;
@@ -147,7 +166,6 @@ static bool hwm_hover_popup_blocked(bool motion)
 }
 
 /* Set by camera motion at 100%; consumed by the first resting native frame. */
-static bool hwm_zoom_rest_focus_armed;
 static void hwm_zoom_rest_focus(struct view *view)
 {
     if(!hwm_zoom_rest_focus_armed) return;
@@ -166,7 +184,7 @@ static void hwm_zoom_rest_focus(struct view *view)
     if(hwm_preserve_focus_window && w->id!=hwm_preserve_focus_window && hwm_now()<hwm_preserve_focus_until) return;
     // The popup scan copies the whole window list; only a focus change needs it.
     if(hwm_hover_popup_blocked(true)) return;
-    hwm_zoom_hover_pending=w->id;hwm_zoom_hover_started=hwm_now();
+    hwm_zoom_hover_pending=w->id;hwm_zoom_hover_from_motion=true;hwm_zoom_hover_started=hwm_now();
 }
 
 /* Zoomed out, an application still places every menu and panel from its
@@ -176,7 +194,6 @@ static void hwm_zoom_rest_focus(struct view *view)
  * window's invisible native frame positioned so that the point under the
  * pointer is at the same place natively as on screen. The drawn window does
  * not move; a popup then opens at the pointer, full size and fully usable. */
-static uint32_t hwm_zoom_anchor_wid; // Pointer moved on while its last move was in flight.
 static CGPoint hwm_zoom_anchor_point;
 static void hwm_zoom_anchor_hover(struct view *view,struct window *w,CGPoint point)
 {
@@ -211,12 +228,20 @@ static void hwm_zoom_hover_tick(void)
            !menu_focus_suppressed() && !hwm_hover_popup_blocked(false)) hwm_zoom_anchor_hover(view,w,hwm_zoom_anchor_point);
     }
     if(!hwm_zoom_hover_pending)return;
-    if(hwm_paused || hwm_suspended || g_window_manager.ffm_mode==FFM_DISABLED ||
+    if(hwm_paused || hwm_suspended || !hwm_focus_hover_allowed(g_window_manager.ffm_mode!=FFM_DISABLED,hwm_pointer_focus,hwm_zoom_hover_from_motion) ||
        __atomic_load_n(&__pending_gesture,__ATOMIC_RELAXED)) {hwm_zoom_hover_pending=0;return;}
     // A menu or popup opened since the focus was asked for holds focus.
-    if(menu_focus_suppressed()) {hwm_zoom_hover_pending=0;return;}
+    if(menu_focus_suppressed() || hwm_hover_popup_blocked(hwm_zoom_hover_from_motion)) {hwm_zoom_hover_pending=0;return;}
     struct window *w=window_manager_find_window(&g_window_manager,hwm_zoom_hover_pending);
     if(!hwm_plane_window_selectable(hwm_view(),w)) {hwm_zoom_hover_pending=0;return;}
+    if(hwm_zoom_hover_from_motion) {
+        CGPoint cursor;
+        if((hwm_preserve_focus_window && w->id!=hwm_preserve_focus_window && hwm_now()<hwm_preserve_focus_until) ||
+           SLSGetCurrentCursorLocation(g_connection,&cursor)!=kCGErrorSuccess ||
+           !hwm_zoom_workspace_contains(cursor) || hwm_plane_window_at(hwm_view(),cursor)!=w) {
+            hwm_zoom_hover_pending=0; return;
+        }
+    }
     // At 100% wait for the native frame to land; a zoomed-out window is
     // always presented through its transform and can take focus at once.
     if(hwm_plane_scale==1 && w->strip_plane_scaled)return;
@@ -308,6 +333,13 @@ static bool horizontal_native_hover(CGPoint point,uint64_t timestamp)
     if(hwm_camera_animating || view->strip_scrolling || hwm_plane_y_scrolling || (hwm_plane_scale<1 && now-hwm_zoom_pinch_time<.15)) {
         hwm_zoom_hover_pending=0;hwm_hover_intent=(HWMPlaneHoverIntent){0};hwm_zoom_rest_focus_armed=true;return true;
     }
+    // Display following above remains active, but ordinary pointer movement
+    // must not focus or steer the camera in after-scroll mode.
+    if(!hwm_focus_hover_allowed(true,hwm_pointer_focus,false)) {
+        if(!hwm_zoom_hover_from_motion) hwm_zoom_hover_pending=0;
+        hwm_hover_intent=(HWMPlaneHoverIntent){0};
+        return true;
+    }
     bool floating=false;
     uint64_t section=event_section_begin();
     struct window *target=NULL;
@@ -370,7 +402,7 @@ static bool horizontal_native_hover(CGPoint point,uint64_t timestamp)
     // A window still being aligned natively is focused once it lands.
     if(hwm_plane_scale==1 && target->strip_plane_scaled) {
         if(hwm_zoom_hover_pending!=target->id)hwm_zoom_hover_started=started;
-        hwm_zoom_hover_pending=target->id;hwm_wake();
+        hwm_zoom_hover_pending=target->id;hwm_zoom_hover_from_motion=false;hwm_wake();
     } else hwm_zoom_hover_pending=0;
     // Hover never changes zoom. Zoomed out, the hovered window takes focus
     // (and the border) at once, exactly as a native window does at 100%.

@@ -39,15 +39,29 @@ int main(void)
         [NSFileManager.defaultManager createDirectoryAtPath:testDir withIntermediateDirectories:YES attributes:nil error:NULL];
         [@"{\"settings\":{\"border\":{\"radius\":9}},\"appRules\":{\"example\":{\"floating\":true}}}" writeToFile:testPath atomically:YES encoding:NSUTF8StringEncoding error:NULL];
         TanaSetup *editor=[[[TanaSetup alloc] init] autorelease];
-        [editor savePreferences:@{@"settings":@{@"border.width":@3,@"pinchApps":@[@"com.example.App"]},@"shortcuts":@{@"redo":@"ctrl+alt+cmd+shift+z"}} path:testPath];
+        [editor savePreferences:@{@"settings":@{@"border.width":@3,@"pinchApps":@[@"com.example.App"],@"mouseApps":@[@"com.example.Mouse"]},@"shortcuts":@{@"redo":@"ctrl+alt+cmd+shift+z"}} path:testPath];
         NSDictionary *saved=[NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:testPath] options:0 error:NULL];
         assert([saved[@"settings"][@"border"][@"radius"] intValue]==9 && [saved[@"settings"][@"border"][@"width"] intValue]==3);
+        assert([saved[@"settings"][@"mouseApps"] isEqual:@[@"com.example.Mouse"]]);
         assert([saved[@"appRules"][@"example"][@"floating"] boolValue]);
         NSData *before=[NSData dataWithContentsOfFile:testPath];
         [editor savePreferences:@{@"settings":@{@"edgePanDelay":@9},@"shortcuts":@{}} path:testPath];
         assert([before isEqual:[NSData dataWithContentsOfFile:testPath]]);
         [editor savePreferences:@{@"settings":@{},@"shortcuts":@{@"redo":@"ctrl+alt+cmd+left"}} path:testPath];
         assert([before isEqual:[NSData dataWithContentsOfFile:testPath]]);
+        /* Shortcut validation uses this file's mod, independent of other snapshots. */
+        [@"{\"settings\":{\"mod\":\"ctrl+alt\"},\"shortcuts\":{\"focus-left\":\"mod+h\"}}" writeToFile:testPath atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+        before=[NSData dataWithContentsOfFile:testPath];
+        assert((![editor savePreferences:@{@"settings":@{},@"shortcuts":@{@"redo":@"ctrl+alt+h"}} path:testPath]));
+        assert([before isEqual:[NSData dataWithContentsOfFile:testPath]]);
+        assert((![editor savePreferences:@{@"settings":@{},@"shortcuts":@{@"redo":@"ctrl+typo+z"}} path:testPath]));
+        assert([before isEqual:[NSData dataWithContentsOfFile:testPath]]);
+        assert(([editor savePreferences:@{@"settings":@{},@"shortcuts":@{@"redo":@"mod+z"}} path:testPath]));
+        TanaConfig *shortcutReader=[[[TanaConfig alloc] initWithPath:testPath defaultShortcuts:hwm_default_shortcuts()] autorelease];
+        assert([shortcutReader reload:NULL]); TanaConfigSnapshot *shortcutSnapshot=[shortcutReader copySnapshot];
+        assert([[shortcutSnapshot actionForKeyCode:6 modifiers:NSEventModifierFlagControl|NSEventModifierFlagOption] isEqual:@"redo"]);
+        [shortcutSnapshot release];
+        [@"{\"settings\":{\"border\":{\"radius\":9}},\"appRules\":{\"example\":{\"floating\":true}}}" writeToFile:testPath atomically:YES encoding:NSUTF8StringEncoding error:NULL];
         /* The same monitor can return with a new display number. Overrides
          * follow its UUID, inherit untouched keys and reset independently. */
         NSString *first=NSUUID.UUID.UUIDString,*second=NSUUID.UUID.UUIDString;
@@ -70,7 +84,7 @@ int main(void)
         (void)tana_locator_configure; (void)tana_locator_sample;
         [live release];
         before=[NSData dataWithContentsOfFile:testPath];
-        for(NSDictionary *bad in @[@{zoom:@4},@{delay:@YES},@{highlight:@1},@{@"displays.unknown.wheelGain":@1},@{@"border.radius":@41}]) {
+        for(NSDictionary *bad in @[@{@"mouseApps":@[@"bad id"]},@{@"mouseApps":@[@1]},@{@"mouseApps":@"bad"},@{zoom:@4},@{delay:@YES},@{highlight:@1},@{@"displays.unknown.wheelGain":@1},@{@"border.radius":@41}]) {
             assert(![editor savePreferences:(@{@"settings":bad,@"shortcuts":@{}}) path:testPath]);
             assert([before isEqual:[NSData dataWithContentsOfFile:testPath]]);
         }
@@ -86,6 +100,32 @@ int main(void)
         assert([editor savePreferences:(@{@"settings":@{@"keyboardMode":@NO},@"shortcuts":@{}}) path:testPath]);
         assert([configReader reload:NULL]); live=[configReader copySnapshot];
         assert(live.motionStrength==.8 && live.autofocusMode==TanaAutofocusAfterScroll); [live release];
+        /* All settings writers must follow a valid link and refuse a dangling one. */
+        NSString *target=[testDir stringByAppendingPathComponent:@"target.json"];
+        [NSFileManager.defaultManager removeItemAtPath:testPath error:NULL];
+        assert([@"{\"settings\":{},\"shortcuts\":{}}" writeToFile:target atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+        assert(symlink("target.json",testPath.fileSystemRepresentation)==0);
+        NSError *prepareError=nil; assert(tana_prepare_configuration(testPath,&prepareError));
+        assert(([editor savePreferences:@{@"settings":@{@"autoCenter":@NO,@"autoCenterDistance":@400},@"shortcuts":@{}} path:testPath]));
+        struct stat linkStat; assert(lstat(testPath.fileSystemRepresentation,&linkStat)==0 && S_ISLNK(linkStat.st_mode));
+        NSDictionary *linked=[NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:target] options:0 error:NULL];
+        assert(![linked[@"settings"][@"autoCenter"] boolValue] && [linked[@"settings"][@"autoCenterDistance"] intValue]==400);
+        assert([editor applyStyle:YES path:testPath]);
+        assert(lstat(testPath.fileSystemRepresentation,&linkStat)==0 && S_ISLNK(linkStat.st_mode));
+        [NSFileManager.defaultManager removeItemAtPath:target error:NULL];
+        assert(!tana_prepare_configuration(testPath,&prepareError));
+        assert(![editor applyStyle:NO path:testPath]);
+        assert((![editor savePreferences:@{@"settings":@{},@"shortcuts":@{}} path:testPath]));
+        assert(lstat(testPath.fileSystemRepresentation,&linkStat)==0 && S_ISLNK(linkStat.st_mode));
+        [NSFileManager.defaultManager removeItemAtPath:testPath error:NULL];
+        assert([@"{\"settings\":{},\"exec\":{\"ctrl+alt+k\":\"true\"},\"jump\":{\"ctrl+alt+j\":\"com.a\"}}" writeToFile:testPath atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+        before=[NSData dataWithContentsOfFile:testPath];
+        assert((![editor savePreferences:@{@"settings":@{},@"shortcuts":@{@"redo":@"ctrl+alt+k"}} path:testPath]));
+        assert((![editor savePreferences:@{@"settings":@{},@"shortcuts":@{@"redo":@"ctrl+alt+j"}} path:testPath]));
+        assert([before isEqual:[NSData dataWithContentsOfFile:testPath]]);
+        assert((![editor savePreferences:@{@"settings":@{@"autoCenterDistance":@19},@"shortcuts":@{}} path:testPath]));
+        assert((![editor savePreferences:@{@"settings":@{@"autoCenter":@1},@"shortcuts":@{}} path:testPath]));
+        assert([before isEqual:[NSData dataWithContentsOfFile:testPath]]);
         [@"{bad" writeToFile:testPath atomically:YES encoding:NSUTF8StringEncoding error:NULL];
         [editor savePreferences:@{@"settings":@{},@"shortcuts":@{}} path:testPath];
         assert([[NSString stringWithContentsOfFile:testPath encoding:NSUTF8StringEncoding error:NULL] isEqual:@"{bad"]);

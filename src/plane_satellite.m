@@ -119,6 +119,7 @@ static bool hwm_render_satellites(struct view *view,double now)
     bool active=false,batched=false;
     struct window *resets[16]; int reset_count=0;
     CGRect bounds=hwm_bounds(view),screen=hwm_screen(view);
+    bool direct_pan=hwm_mouse_pan_active(now);
     bool resting=hwm_plane_scale==1 && !hwm_view_in_motion(view,now);
     table_for(struct window *w,g_window_manager.window, {
         if(!w->strip_owner) continue;
@@ -153,11 +154,13 @@ static bool hwm_render_satellites(struct view *view,double now)
             w->strip_owner_delta=CGPointMake(native.origin.x-base.x,native.origin.y-base.y);
             w->strip_sat_shown=native.origin;
         }
-        CGPoint to=CGPointMake(round(base.x+w->strip_owner_delta.x*scale),round(base.y+w->strip_owner_delta.y*scale));
+        CGPoint to=CGPointMake(hwm_pixel(base.x+w->strip_owner_delta.x*scale),hwm_pixel(base.y+w->strip_owner_delta.y*scale));
+        if(resting) to=CGPointMake(round(to.x),round(to.y));
         CGRect frame=CGRectMake(to.x,to.y,native.size.width*scale,native.size.height*scale);
         bool hidden=!CGRectIntersectsRect(frame,screen);
         // Above the menu bar AppKit would push a native frame back down.
-        bool ride=scale==1 && !hidden && to.y>=screen.origin.y-.5 && scripting_addition_plane_native_supported();
+        bool ride=!direct_pan && scale==1 && !hidden && to.y>=screen.origin.y-.5 &&
+                  !hwm_planes_spills(frame) && scripting_addition_plane_native_supported();
         bool moved=!CGPointEqualToPoint(to,w->strip_sat_shown) || w->strip_sat_scale!=scale;
         if(!hidden && (moved || (ride ? w->strip_plane_scaled : !w->strip_plane_scaled))) {
             if(!batched) { hwm_batch_begin_plane(); batched=true; }

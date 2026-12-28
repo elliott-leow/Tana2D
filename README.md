@@ -220,8 +220,15 @@ With Mouse Mode on, **hold Command and turn the wheel** over an app to zoom
 the workspace around the pointer. **Press the wheel and drag** to pan at
 any zoom. A middle click with less than five points of movement goes to the
 app on release. Plain scrolling, side buttons and left drags stay with apps
-outside browsing. Turn Mouse Mode off if you need an app’s own ⌘-wheel zoom
-or middle-button drag. Trackpad scroll gestures keep their normal behavior.
+outside browsing. In **Settings → App gestures → Mouse controls inside these apps**, add apps
+that need their own ⌘-wheel zoom or middle-button drag at normal size
+(`settings.mouseApps` stores their bundle identifiers). You can still navigate
+over them while browsing. Trackpad scrolling keeps its normal behavior.
+
+With **Settings → Navigation → Auto-center windows** on, zooming in to 100% centers the window or split group
+under the pointer. One more upward notch at 100% also centers it. Zooming
+out stays anchored to the pointer. Releasing the middle button leaves the
+camera where you put it.
 
 **Click the mouse icon** to see the windows on this display. **Show workspace**
 or **Mod + S** opens the same view. While browsing, the mouse icon fills in. Moving the pointer previews the workspace

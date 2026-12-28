@@ -31,6 +31,11 @@
   verify(st.desktop.active,"cancel desktop restore");
 
   tab("navigation");
+  verify(el("[data-switch=autoCenter]").getAttribute("aria-checked")==="true","centering default");
+  click("[data-switch=autoCenter]");
+  set("[data-field=autoCenterDistance]",135);
+  save();
+  verify(st.configuration.settings.autoCenter===false && st.configuration.settings.autoCenterDistance===135,"centering controls");
   set("[data-field=wheelGain]",1.85);
   tab("displays");
   const [first,second,third]=st.screens.map(s=>s.uuid);
@@ -117,6 +122,19 @@
   verify(el("dialog").open && el("#dialog-error").textContent,"invalid identifier");
   set("#bundle","com.example.Test"); task("add"); save();
   verify(st.configuration.settings.pinchApps.includes("com.example.Test"),"manual app");
+  click('[data-row="mouseApps"] [data-task="manual"]'); set("#bundle","bad id"); task("add");
+  verify(el("dialog").open && el("#dialog-error").textContent,"invalid mouse identifier");
+  set("#bundle","com.example.Mouse"); task("add"); save();
+  verify(st.configuration.settings.mouseApps.includes("com.example.Mouse") && !st.configuration.settings.pinchApps.includes("com.example.Mouse"),"independent mouse app save");
+  set("#pref-search","com.example.Mouse");
+  verify(el('[data-jump="mouseApps"]') && !el('[data-jump="pinchApps"]'),"search mouse apps");
+  click('[data-jump="mouseApps"]');
+  click('[data-row="mouseApps"] [data-remove="0"]'); save();
+  verify(st.configuration.settings.mouseApps.length===0 && st.configuration.settings.pinchApps.includes("com.example.Test"),"remove mouse app independently");
+  click('[data-row="mouseApps"] [data-task="choose"]'); save();
+  verify(st.configuration.settings.mouseApps.includes("com.apple.Safari"),"choose mouse app");
+  task("defaults"); task("restore"); save();
+  verify(!("mouseApps" in st.configuration.settings) && !("pinchApps" in st.configuration.settings),"restore app defaults");
   task("tour");
   verify(screenIsTour(),"tour entry");
   function screenIsTour() { return el("#preferences").hidden && el("#tourPlane"); }

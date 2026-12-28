@@ -1,5 +1,7 @@
 #import <Cocoa/Cocoa.h>
 #import <assert.h>
+#import <sys/stat.h>
+#import <unistd.h>
 #import "../src/tana_config.h"
 #import "../src/plane_shortcuts.h"
 
@@ -116,4 +118,46 @@ static void test_plane_bindings(void) {
     [s release]; [[NSFileManager defaultManager] removeItemAtPath:[path stringByDeletingLastPathComponent] error:NULL];
 }
 
-int main(void) { @autoreleasepool { test_plane_bindings(); test_rules_and_jump(); test_example_is_clean(); test_defaults(); test_malformed_is_atomic(); test_duplicates_and_invalid_numbers(); test_wrong_types_are_ignored(); test_persistence(); test_extended_settings(); puts("tana_config_test: OK"); } return 0; }
+static void test_regressions(void) {
+    NSString *path=test_path();
+    write_text(path,@"{\"settings\":{\"mod\":5},\"shortcuts\":{\"toggle-strip\":\"ctrl+typo+t\"},\"exec\":{\"alt+a\":\"true\",\"alt+b\":\"true\"},\"jump\":{\"alt+c\":\"com.a\",\"alt+d\":\"com.a\"}}");
+    TanaConfig *config=[[[TanaConfig alloc] initWithPath:path defaultShortcuts:defaults()] autorelease];
+    assert([config reload:NULL]); TanaConfigSnapshot *s=[config copySnapshot];
+    assert([[s actionForKeyCode:17 modifiers:NSEventModifierFlagControl|NSEventModifierFlagOption] isEqual:@"toggle-strip"]);
+    assert([[s actionForKeyCode:0 modifiers:NSEventModifierFlagOption] isEqual:@"exec:true"]);
+    assert([[s actionForKeyCode:11 modifiers:NSEventModifierFlagOption] isEqual:@"exec:true"]);
+    assert([[s actionForKeyCode:8 modifiers:NSEventModifierFlagOption] isEqual:@"jump:com.a\t"]);
+    assert([[s actionForKeyCode:2 modifiers:NSEventModifierFlagOption] isEqual:@"jump:com.a\t"]);
+    assert(s.diagnostics.count==2); [s release];
+    write_text(path,@"{\"appRules\":{\"com.a\":{\"width\":\"auto\"},\"com.b\":{\"width\":600}},\"windowRules\":[{\"app\":\"com.a\",\"width\":700},{\"app\":\"com.b\",\"width\":\"auto\"}]}");
+    assert([config reload:NULL]); s=[config copySnapshot];
+    NSDictionary *a=[s propertiesForBundleIdentifier:@"com.a" title:nil];
+    NSDictionary *b=[s propertiesForBundleIdentifier:@"com.b" title:nil];
+    assert([a[@"width"] intValue]==700 && !a[@"autoWidth"]);
+    assert([b[@"autoWidth"] boolValue] && !b[@"width"]); [s release];
+    NSString *directory=[path stringByDeletingLastPathComponent];
+    assert(chmod([directory fileSystemRepresentation],0755)==0);
+    assert([config setSetting:@YES forKey:@"example" error:NULL]);
+    assert(([[[NSFileManager defaultManager] attributesOfItemAtPath:directory error:NULL] filePosixPermissions]&0777)==0755);
+    for (NSString *bad in @[@"{\"settings\":[]}", @"{\"appRules\":[]}", @"{\"appRules\":{\"com.a\":[]}}"] ) {
+        write_text(path,bad); NSError *error=nil;
+        BOOL ok=[bad containsString:@"settings"] ? [config setSetting:@YES forKey:@"x" error:&error] : [config rememberRuleForBundleIdentifier:@"com.a" width:10 floating:NO openBesideCurrent:NO error:&error];
+        assert(!ok && error && [[NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:NULL] isEqual:bad]);
+    }
+    [[NSFileManager defaultManager] removeItemAtPath:path error:NULL];
+    NSString *target=[directory stringByAppendingPathComponent:@"target.json"];
+    write_text(target,@"{\"settings\":{\"original\":true}}");
+    assert(symlink("target.json",[path fileSystemRepresentation])==0);
+    assert([config setSetting:@YES forKey:@"new" error:NULL]);
+    struct stat linked; assert(lstat([path fileSystemRepresentation],&linked)==0 && S_ISLNK(linked.st_mode));
+    NSDictionary *saved=[NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:target] options:0 error:NULL];
+    assert([saved[@"settings"][@"original"] boolValue] && [saved[@"settings"][@"new"] boolValue]);
+    [[NSFileManager defaultManager] removeItemAtPath:target error:NULL];
+
+    NSError *error=nil; assert(![config reload:&error] && error && config.lastError);
+    error=nil; assert(![config setSetting:@YES forKey:@"x" error:&error] && error);
+    struct stat st; assert(lstat([path fileSystemRepresentation],&st)==0 && S_ISLNK(st.st_mode));
+    [[NSFileManager defaultManager] removeItemAtPath:directory error:NULL];
+}
+
+int main(void) { @autoreleasepool { test_regressions(); test_plane_bindings(); test_rules_and_jump(); test_example_is_clean(); test_defaults(); test_malformed_is_atomic(); test_duplicates_and_invalid_numbers(); test_wrong_types_are_ignored(); test_persistence(); test_extended_settings(); puts("tana_config_test: OK"); } return 0; }

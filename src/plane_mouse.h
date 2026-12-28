@@ -24,13 +24,17 @@ static CGEventFlags hwm_mouse_modifiers(CGEventRef event)
 /* A wheel has no gesture phases. Leave trackpad gestures (including momentum)
  * and horizontal wheels on their existing paths. High-resolution wheels may
  * report only pixels. Bound accelerated bursts. */
+static bool hwm_scroll_unphased(CGEventRef event)
+{
+    return !CGEventGetIntegerValueField(event,kCGScrollWheelEventScrollPhase) &&
+           !CGEventGetIntegerValueField(event,kCGScrollWheelEventMomentumPhase);
+}
 static double hwm_mouse_wheel_steps(CGEventRef event)
 {
     CGEventFlags mods=hwm_mouse_modifiers(event);
     if(!(mods==kCGEventFlagMaskCommand && atomic_load(&hwm_mouse_mode)) &&
        !(mods==0 && hwm_mouse_browsing())) return 0;
-    if(CGEventGetIntegerValueField(event,kCGScrollWheelEventScrollPhase) ||
-       CGEventGetIntegerValueField(event,kCGScrollWheelEventMomentumPhase)) return 0;
+    if(!hwm_scroll_unphased(event)) return 0;
     double y=CGEventGetDoubleValueField(event,kCGScrollWheelEventPointDeltaAxis1);
     double x=CGEventGetDoubleValueField(event,kCGScrollWheelEventPointDeltaAxis2);
     if(!isfinite(x) || !isfinite(y) || fabs(x)>fabs(y) ||
@@ -43,7 +47,8 @@ static double hwm_mouse_wheel_steps(CGEventRef event)
 static double hwm_mouse_wheel_scale(double scale,double steps,double floor_scale)
 {
     // Five notches double the size. Never pull a fitted view up to the floor.
-    return fmin(1,fmax(fmin(scale,floor_scale),scale*exp2(steps/5)));
+    double next=fmin(1,fmax(fmin(scale,floor_scale),scale*exp2(steps/5)));
+    return steps>0 && next>1-1e-9 ? 1 : next;
 }
 
 /* Hold the native middle down until the pointer moves past the click slop.
@@ -51,7 +56,7 @@ static double hwm_mouse_wheel_scale(double scale,double steps,double floor_scale
  * the press and queued movement, while its remaining events stay consumed. */
 typedef struct {
     CGEventRef down;
-    CGPoint last;
+    uint64_t press;
     unsigned epoch;
     bool dragged;
 } HWMMiddlePress;
@@ -60,6 +65,13 @@ static CGEventRef hwm_middle_replay;
 static _Atomic unsigned hwm_middle_epoch;
 enum { HWM_MIDDLE_IDLE, HWM_MIDDLE_HELD, HWM_MIDDLE_PANNING };
 static _Atomic int hwm_middle_state;
+// A release on the tap can precede delivery of the last position. Keep
+// ownership until the model loop has taken every outstanding batch.
+static _Atomic unsigned hwm_middle_batches;
+static bool hwm_middle_panning(void)
+{
+    return atomic_load(&hwm_middle_state)==HWM_MIDDLE_PANNING || atomic_load(&hwm_middle_batches)>0;
+}
 static bool hwm_plane_background_dragged;
 static double hwm_scroll_pan_until;
 
@@ -69,7 +81,7 @@ static double hwm_scroll_pan_until;
  * has no button release, so wait for a short quiet interval. */
 static bool hwm_mouse_pan_active(double now)
 {
-    return atomic_load(&hwm_middle_state)==HWM_MIDDLE_PANNING || now<hwm_scroll_pan_until ||
+    return hwm_middle_panning() || now<hwm_scroll_pan_until ||
            (hwm_plane_background_dragged && atomic_load(&hwm_workspace_browsing));
 }
 
@@ -87,7 +99,8 @@ static void hwm_middle_clear(void)
 static bool hwm_middle_begin(CGEventRef event)
 {
     if(!atomic_load(&hwm_mouse_mode) || hwm_mouse_modifiers(event)) return false;
-    hwm_middle=(HWMMiddlePress){.down=CGEventCreateCopy(event),.last=CGEventGetLocation(event),
+    static uint64_t sequence;
+    hwm_middle=(HWMMiddlePress){.down=CGEventCreateCopy(event),.press=++sequence,
                                 .epoch=atomic_load(&hwm_middle_epoch)};
     if(hwm_middle.down) atomic_store(&hwm_middle_state,HWM_MIDDLE_HELD);
     return hwm_middle.down!=NULL;
@@ -95,14 +108,14 @@ static bool hwm_middle_begin(CGEventRef event)
 static bool hwm_middle_motion(CGPoint point,CGPoint *delta)
 {
     if(hwm_middle.epoch!=atomic_load(&hwm_middle_epoch)) return false;
-    double dx=point.x-hwm_middle.last.x,dy=point.y-hwm_middle.last.y;
+    CGPoint origin=CGEventGetLocation(hwm_middle.down);
+    double dx=point.x-origin.x,dy=point.y-origin.y;
     if(!isfinite(dx) || !isfinite(dy) || (!hwm_middle.dragged && hypot(dx,dy)<5)) return false;
     if(!hwm_middle.dragged) {
         int held=HWM_MIDDLE_HELD;
         if(!atomic_compare_exchange_strong(&hwm_middle_state,&held,HWM_MIDDLE_PANNING)) return false;
         hwm_middle.dragged=true;
     }
-    hwm_middle.last=point;
     *delta=CGPointMake(dx,dy);
     return true;
 }

@@ -381,6 +381,13 @@ static void test_late_popup_scan(void)
 }
 int main(void)
 {
+    /* Delayed hover must obey the current mode, while a camera-rest focus
+     * remains valid in after-scroll mode. Disabled mode rejects both. */
+    assert(hwm_focus_hover_allowed(true, true, false));
+    assert(!hwm_focus_hover_allowed(true, false, false));
+    assert(hwm_focus_hover_allowed(true, false, true));
+    assert(!hwm_focus_hover_allowed(false, true, false));
+    assert(!hwm_focus_hover_allowed(false, false, true));
     struct window custom_main={.id=99,.custom_role=true,.managed=true};
     assert(!popup_focus_is_transient(1,1,0,&custom_main));
     custom_main.managed=false;

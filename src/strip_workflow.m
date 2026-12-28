@@ -398,15 +398,21 @@ static bool hwm_snapshot_restore(void)
         if (!grown) { free(slots); slots = NULL; slot_count = 0U; break; }
         slots = grown; slots[slot_count++] = node;
     }
-    for (size_t wanted = 0U; wanted < slot_count; ++wanted) {
-        for (size_t i = 0U; i < hwm_workflow_undo.count; ++i) {
-            HWMUndoWindow *saved = &hwm_workflow_undo.windows[i];
-            if (saved->order != wanted) continue;
-            struct window *window = hwm_workflow_live(saved->identity);
-            struct window_node *found = window && hwm_workflow_in_view(view, window) ? view_find_window_node(view, window->id) : NULL;
-            if (found && found != slots[wanted]) window_node_swap_window_list(found, slots[wanted]);
-            break;
-        }
+    /* Closed or moved windows leave gaps in saved order. Advance the target
+     * slot only for a saved window that still occupies a slot in this view. */
+    size_t wanted = 0U;
+    for (size_t i = 0U; i < hwm_workflow_undo.count && wanted < slot_count; ++i) {
+        HWMUndoWindow *saved = &hwm_workflow_undo.windows[i];
+        if (saved->order == SIZE_MAX) continue;
+        struct window *window = hwm_workflow_live(saved->identity);
+        struct window_node *found = window && hwm_workflow_in_view(view, window) ? view_find_window_node(view, window->id) : NULL;
+        if (!found) continue;
+        bool already_placed = false;
+        for (size_t j = 0U; j < wanted; ++j)
+            if (slots[j] == found) { already_placed = true; break; }
+        if (already_placed) continue; /* Multiple saved windows may share a leaf. */
+        if (found != slots[wanted]) window_node_swap_window_list(found, slots[wanted]);
+        ++wanted;
     }
     free(slots);
     for(size_t i=hwm_workflow_tab_count;i>0;--i) {
