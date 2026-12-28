@@ -32,6 +32,14 @@ static void hwm_wake(void) { ++wakes; }
 static double hwm_now(void) { return 20; }
 static bool hwm_scroll_pan_active(double now) { (void)now; return pan_active; }
 static bool hwm_view_live(struct view *v) { return v && v->sid==hwm_space; }
+static bool hwm_ready=true,hwm_paused,hwm_suspended,hwm_overview_active,hwm_plane_selecting,hwm_zoom_landing;
+static _Atomic bool hwm_workspace_browsing;
+static struct { void *window; } g_mouse_state;
+static bool left_down,visible=true;
+#define hwm_window_pointer_owned() (hwm_drag_window || hwm_resize_owned)
+#define mission_control_is_active() false
+#define CGEventSourceButtonState(source,button) left_down
+#define space_is_visible(sid) visible
 static void hwm_planes_save_live(void);
 static void hwm_planes_load(int index);
 static void hwm_planes_activate(int index) { hwm_planes_save_live(); hwm_planes_load(index); }
@@ -84,5 +92,24 @@ int main(void) {
     assert(hwm_planes_make_live(&views[1]));
     assert(hwm_planes.plane[0].camera.x==20 && hwm_planes.plane[0].camera.y==30 && hwm_planes.plane[0].camera.scale==.6);
     hwm_planes_load(99); assert(hwm_space==2 && layouts==3);
+    // Hover is on display 2, but a deliberate mouse gesture started on 1.
+    hwm_planes.plane[0].frame=(HWMPlaneRect){-1200,0,1200,900};
+    hwm_planes.plane[1].frame=(HWMPlaneRect){0,0,1800,1200};
+    CGPoint p=CGPointMake(-200,300);
+    assert(!hwm_planes_direct_view(p,false));
+    hwm_planes.plane[0].visible=true;
+    visible=false; assert(!hwm_planes_direct_view(p,true));
+    visible=true; left_down=true; assert(!hwm_planes_direct_view(p,true));
+    left_down=false; hwm_drag_window=1; assert(!hwm_planes_direct_view(p,true));
+    hwm_drag_window=0; hwm_middle_draw_space=2;
+    assert(!hwm_planes_direct_view(p,true));
+    hwm_middle_draw_space=0; hwm_middle_state=2; hwm_middle_batches=1;
+    assert(!hwm_planes_switchable(true) && !hwm_planes_direct_view(p,false) && hwm_space==2);
+    assert(hwm_planes_direct_view(p,true)==&views[0] && hwm_space==1);
+    assert(!hwm_planes_switchable(true));
+    hwm_middle_batches=hwm_middle_state=0;
+    hwm_planes.plane[1].visible=true;
+    assert(hwm_planes_direct_view(CGPointMake(300,200),false)==&views[1] && hwm_space==2);
+    assert(!hwm_planes_direct_view(CGPointMake(-1210,200),false));
     puts("plane load keeps each camera and resets prior wheel state");
 }

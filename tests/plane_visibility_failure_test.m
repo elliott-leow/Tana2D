@@ -11,6 +11,7 @@ struct window {
     uint32_t id;
     struct application *application;
     bool strip_offscreen,strip_close_pending; float strip_alpha; double strip_close_restore_at,strip_fade_duration;
+    uint64_t strip_fade_delivery;
 };
 struct view { int unused; };
 

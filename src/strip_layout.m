@@ -43,6 +43,10 @@ static void hwm_batch_begin(void)
  * changes, so it stayed invisible at rest. The next good frame sends every
  * window's alpha again (hwm_alpha_resync_flush). */
 static bool hwm_alpha_resync,hwm_transitions_live;
+// A final sample queued into a held frame is only confirmed when the
+// helper settles. Advancing the generation avoids a per-frame window walk.
+static uint64_t hwm_fade_delivery=1;
+static void hwm_fade_retry(struct window *w,double now);
 static const double HWMCloseDuration=.15;
 static int hwm_close_style; /* 1 slides the projected image while closing */
 
@@ -56,6 +60,7 @@ static float hwm_fade_sample(struct window *w,double now)
 }
 static bool hwm_alpha_transition(struct window *w,float from,float to,double duration)
 {
+    w->strip_fade_delivery=0;
     if(duration>0 && !w->strip_offscreen && !scripting_addition_ordered_fade_supported() &&
        scripting_addition_plane_alpha_supported()) {
         double now=hwm_now();
@@ -74,7 +79,7 @@ static void hwm_alpha_apply(struct window *w,bool restore)
     if(w->strip_offscreen || w->strip_close_pending || w->strip_close_ghost || w->strip_close_restore_at>0) return;
     float current=w->strip_alpha>0 ? w->strip_alpha : 1;
     float target=restore ? 1 : hwm_window_alpha(w);
-    if(fabsf(current-target)<.001f && !(restore && w->strip_fade_duration>0)) return;
+    if(fabsf(current-target)<.001f && !(restore && (w->strip_fade_duration!=0 || w->strip_fade_delivery==hwm_fade_delivery))) return;
     if(hwm_alpha_transition(w,current,target,restore ? 0 : .16)) w->strip_alpha=target;
     else hwm_alpha_resync=true;
 }
@@ -89,7 +94,9 @@ static void hwm_batch_failed(void)
     // Retain reset ownership, but retry every initialized plane transform.
     table_for(struct window *w,g_window_manager.window, {
         if(w->strip_initialized) w->strip_transform_dirty=true;
+        if(w->strip_fade_delivery==hwm_fade_delivery) hwm_fade_retry(w,hwm_now());
     })
+    ++hwm_fade_delivery;
 }
 /* deferred: a frame of transforms alone is handed to the helper without
  * waiting for its reply; the next event collects it (horizontal_event_settle). */

@@ -1,5 +1,25 @@
 /* Display-clock transitions for floating windows and safe closure. */
 static bool hwm_close_fade=true;
+/* A failed legacy fade sample needs a later retry even when its window is
+ * outside the plane and the global alpha resync cannot own it. */
+static _Atomic bool hwm_fade_retry_scheduled;
+static bool hwm_fade_retry_waiting;
+#ifndef HWM_FADE_RETRY_WAKE
+#define HWM_FADE_RETRY_WAKE(work) dispatch_after(dispatch_time(DISPATCH_TIME_NOW,250*NSEC_PER_MSEC),dispatch_get_main_queue(),work)
+#endif
+static void hwm_fade_retry_schedule(void)
+{
+    bool expected=false;
+    if(!atomic_compare_exchange_strong(&hwm_fade_retry_scheduled,&expected,true)) return;
+    HWM_FADE_RETRY_WAKE(^{ atomic_store(&hwm_fade_retry_scheduled,false); hwm_wake(); });
+}
+static void hwm_fade_retry(struct window *w,double now)
+{
+    w->strip_fade_delivery=0;
+    w->strip_fade_duration=-(now+.25);
+    hwm_transitions_live=true; hwm_fade_retry_waiting=true;
+    hwm_fade_retry_schedule();
+}
 
 static CGRect hwm_mix_frame(CGRect from,CGRect to,double p)
 {
@@ -116,7 +136,7 @@ static void hwm_alpha_resync_flush(void)
             w->strip_close_restore_at>0) && window_manager_is_window_eligible(w) && window_manager_is_plane_window(w)))) continue;
         float alpha=w->strip_offscreen || w->strip_close_pending || w->strip_close_restore_at>0 ? 0 : hwm_window_alpha(w);
         if(!scripting_addition_set_opacity(w->id,alpha,0)) { hwm_alpha_resync=true; continue; }
-        w->strip_fade_duration=0;
+        w->strip_fade_duration=0; w->strip_fade_delivery=0;
         if(alpha>0) w->strip_alpha=alpha;
     })
     if(!scripting_addition_batch_end()) hwm_batch_failed();
@@ -154,14 +174,28 @@ static bool hwm_render_closing(double now)
 {
     bool active=false;
     table_for(struct window *w,g_window_manager.window, {
-        if(w->strip_fade_duration>0) {
-            bool done=now>=w->strip_fade_start+w->strip_fade_duration;
-            float alpha=done ? w->strip_fade_to : hwm_fade_sample(w,now);
-            hwm_batch_begin_plane();
-            if(!scripting_addition_set_opacity(w->id,alpha,0)) { done=true; hwm_alpha_resync=true; }
-            hwm_batch_end();
-            if(done) w->strip_fade_duration=0;
-            else active=true;
+        if(w->strip_fade_duration!=0) {
+            /* Negative duration marks a failed sample and stores its retry
+             * deadline. A new fade or immediate alpha naturally supersedes it. */
+            bool retry=w->strip_fade_duration<0;
+            if(retry && now < -w->strip_fade_duration) {
+                hwm_fade_retry_waiting=true; hwm_fade_retry_schedule();
+            } else {
+                bool done=retry || now>=w->strip_fade_start+w->strip_fade_duration;
+                float alpha=done ? w->strip_fade_to : hwm_fade_sample(w,now);
+                hwm_batch_begin_plane();
+                bool sent=hwm_backend_ok && scripting_addition_set_opacity(w->id,alpha,0);
+                hwm_batch_end();
+                sent=sent && hwm_backend_ok;
+                if(!sent) {
+                    hwm_fade_retry(w,now);
+                    hwm_alpha_resync=true;
+                } else if(done) {
+                    w->strip_fade_duration=0;
+                    w->strip_fade_delivery=hwm_batch_open ? hwm_fade_delivery : 0;
+                }
+                else active=true;
+            }
         }
         if(w->strip_close_restore_at>0) {
             /* Still here after the request had time to land: the application
@@ -195,9 +229,10 @@ static bool hwm_render_closing(double now)
 static bool hwm_render_transitions(double now)
 {
     if(!hwm_transitions_live) return false;
+    hwm_fade_retry_waiting=false;
     bool active=hwm_render_floating(now);
     active|=hwm_render_closing(now);
-    if(!active) hwm_transitions_live=false;
+    if(!active && !hwm_fade_retry_waiting) hwm_transitions_live=false;
     return active;
 }
 
@@ -208,7 +243,7 @@ static void hwm_cancel_closing(void)
         w->strip_close_pending=false; w->strip_close_restore_at=0;
         w->strip_close_ghost=false;
         float alpha=hwm_close_restore_alpha(w);
-        w->strip_fade_duration=0;
+        w->strip_fade_duration=0; w->strip_fade_delivery=0;
         if(!scripting_addition_set_opacity(w->id,alpha,0)) hwm_alpha_resync=true;
     })
 }

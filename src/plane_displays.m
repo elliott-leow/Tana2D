@@ -205,14 +205,17 @@ static void hwm_planes_activate(int index)
     hwm_menu_status();
 }
 
+#endif
+
+#if !defined(HWM_PLANES_PLACE_TEST) && !defined(HWM_PLANES_RECONNECT_TEST) && !defined(HWM_PLANES_REHOME_TEST)
 /* Nothing is in progress on the live plane that switching would cut short.
  * `force` lets a camera still gliding or settling stop where it is. */
-static bool hwm_planes_switchable(bool force)
+static bool hwm_planes_can_switch(bool force,bool starting_middle)
 {
     if(!hwm_ready || hwm_paused || hwm_suspended || hwm_overview_active || mission_control_is_active()) return false;
-    if(hwm_scroll_pan_active(hwm_now()) || atomic_load(&hwm_middle_state) || atomic_load(&hwm_middle_batches) ||
-       (hwm_middle_draw_space && hwm_middle_draw_space==hwm_space) || hwm_plane_pointer_owned() ||
-       g_mouse_state.window || hwm_drag_window || hwm_edge_window || hwm_resize_owned) return false;
+    if(!starting_middle && (atomic_load(&hwm_middle_state) || atomic_load(&hwm_middle_batches))) return false;
+    if(hwm_scroll_pan_active(hwm_now()) || (hwm_middle_draw_space && hwm_middle_draw_space==hwm_space) ||
+       hwm_window_pointer_owned() || g_mouse_state.window) return false;
     if(__atomic_load_n(&__pending_gesture,__ATOMIC_RELAXED) || hwm_plane_gesture.active || hwm_pinch_raw_valid) return false;
     if(hwm_plane_selecting || atomic_load(&hwm_workspace_browsing)) return false;
     if(CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState,kCGMouseButtonLeft)) return false;
@@ -220,11 +223,7 @@ static bool hwm_planes_switchable(bool force)
     if(!force && view && (hwm_camera_animating || view->strip_scrolling || hwm_plane_y_scrolling || hwm_zoom_landing)) return false;
     return true;
 }
-#endif
-
-#if !defined(HWM_PLANES_PLACE_TEST) && !defined(HWM_PLANES_RECONNECT_TEST) && !defined(HWM_PLANES_REHOME_TEST)
-/* A press or drag on a window of another plane: that plane becomes live at
- * once, whatever the live one is doing with its camera. */
+static bool hwm_planes_switchable(bool force) { return hwm_planes_can_switch(force,false); }
 /* The live camera stops where it is, so the plane is kept as last drawn:
  * a transition is sampled now, a glide or settle stops at the last frame. */
 static void hwm_planes_freeze_live(void)
@@ -248,6 +247,22 @@ static void hwm_planes_freeze_live(void)
         hwm_plane_y_initial_velocity=hwm_plane_y_current_velocity=0;
     }
 }
+/* Use the event's display even if hover has not caught up. A middle press
+ * may start its own pan there. It cannot interrupt someone else's drag. */
+static struct view *hwm_planes_direct_view(CGPoint point,bool starting_middle)
+{
+    if(hwm_planes.display_count<2) return hwm_view();
+    int at=hwm_display_planes_at(&hwm_planes,(HWMPlanePoint){point.x,point.y});
+    if(at<0) return NULL;
+    HWMDisplayPlane *p=&hwm_planes.plane[at];
+    if(p->space!=hwm_space) {
+        if(!p->visible || !hwm_planes_can_switch(true,starting_middle) || !space_is_visible(p->space)) return NULL;
+        hwm_planes_freeze_live();
+        hwm_planes_activate(at);
+    }
+    return hwm_view();
+}
+
 static bool hwm_planes_make_live(struct view *view)
 {
     if(!view || hwm_view_live(view)) return view!=NULL;
@@ -768,6 +783,7 @@ static void hwm_planes_refresh(void)
     uint64_t removed[HWM_DISPLAY_PLANES]; int removed_count=0;
     int before=hwm_planes.count;
     hwm_display_planes_sync(&hwm_planes,now,count,removed,&removed_count);
+    hwm_workspace_publish_desktops(&hwm_planes);
     for(int i=0;i<hwm_planes.count;i++) {
         HWMDisplayPlane *p=&hwm_planes.plane[i];
         CFStringRef uuid=display_uuid(p->display);

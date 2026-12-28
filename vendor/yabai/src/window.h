@@ -163,11 +163,14 @@ struct window
     double strip_ghost_time;
     float strip_alpha; /* opacity Tana last requested; 0 means untouched */
     double strip_fade_start, strip_fade_duration;
+    uint64_t strip_fade_delivery;
     float strip_fade_from, strip_fade_to;
     CGRect strip_float_saved;
     int strip_shelf;          /* which stacked strip the window lives on */
     double strip_last_shift;  /* retained for legacy shelf floats */
     double strip_added;       /* when Tana first saw the window */
+    uint64_t strip_launch_space; /* bound once, retained through asynchronous admission */
+    uint32_t strip_launch_display;
     float strip_rule_alpha;   /* opacity fixed by a rule; 0 means none */
     bool strip_no_border, strip_sticky, strip_attention, strip_ruled;
     CGRect strip_float_home;  /* resting place of a float carried off with its strip */

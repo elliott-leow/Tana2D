@@ -8,7 +8,7 @@ not add to the total. Record the regression check alongside each fix.
 
 ## December 28, 2026
 
-**213 distinct fixes verified by automated checks or live probes.** Physical
+**224 distinct fixes verified by automated checks or live probes.** Physical
 acceptance remains open. The first 23 fixes landed in `c5961ad` and `de4db48`.
 
 | ID | Failure and corrected behavior | Evidence |
@@ -226,6 +226,17 @@ acceptance remains open. The first 23 fixes landed in `c5961ad` and `de4db48`.
 | 211 | A repeated close while the app was still replying could send a second close request and overlap the earlier restore. Wait for the response interval to end. | plane_transition_failure_test |
 | 212 | Canceling a close during a focus fade could leave the window at intermediate opacity. Restore the current resting value when the manager owns opacity. | plane_transition_failure_test |
 | 213 | A failed opacity update on a floating app window could leave it dimmed indefinitely. Include eligible floating windows in recovery without changing unrelated panels. | plane_transition_failure_test |
+| 214 | Command-Return stopped opening a terminal on empty workspace. Let macOS and projected window geometry distinguish wallpaper from app content, and preserve the original key owner through release. | plane_desktop_shortcut_test, plane_commands_test, live keyboard probe |
+| 215 | An older global terminal binding could still take Command-Return from a document. Apply the desktop restriction to this binding as well. | plane_desktop_shortcut_test |
+| 216 | Launch commands stored at the root of existing configs were silently ignored. Resolve each as a fallback to settings.commands without changing the saved file. | tana_config_test, live Ghostty launch |
+| 217 | A new window could pull a panned workspace back to a hidden or offscreen opener. Use a selectable opener or the current viewport. | plane_new_window_test |
+| 218 | A saved openBesideCurrent preference set to false still placed new windows beside the focused tile. Respect the override. | plane_new_window_test |
+| 219 | The last frame of a custom opacity restore could be accepted locally and then dropped by the helper. Keep its target through acknowledgement and retry even outside the managed dim policy. | window_transitions_retry_test |
+| 220 | Moving the pointer while Ghostty was starting moved the new window and camera to a different display. Keep the Space and display from the original key press. | plane_desktop_shortcut_test, live two-display test |
+| 221 | A failed launcher left a destination for the next terminal. Retire that exact request on a failed start or nonzero exit. | plane_desktop_shortcut_test |
+| 222 | If the user began panning a second display during launch, the requested terminal lost its destination. Route to the requested display immediately and defer its reveal until the gesture settles. | plane_desktop_shortcut_test |
+| 223 | The first middle drag or Command-wheel gesture could reach an app on the second screen while Tana2D was drawing the first. Start the gesture on the display under the press and keep a drag there through release. | plane_displays_load_test, strip_runtime_test, live launch and drag replay |
+| 224 | Command-Return could miss empty wallpaper immediately after a screen crossing. Keep each visible desktop’s last projected window positions and invalidate them when its Space or bounds change. | plane_desktop_shortcut_test, live two-display test |
 
 The Settings editor also checks collisions against custom exec and jump
 bindings, uses the configured modifier, and exposes per-app mouse exceptions
@@ -259,11 +270,35 @@ and centering controls. These changes are outside the count above.
   3,838 visible samples without drift or loss. All four windows kept their
   displayed position, size, opacity and onscreen state for the measured
   1.68 seconds after release. Native anchor changes continued up to 231 ms.
-- The installed build passed Command-Return, unmodified wheel and middle
+  A final replay with eight managed windows moved the camera 468 points
+  right and 352 up, then held for 180 ms before release. Four windows were
+  visible at release. Their displayed geometry and opacity stayed fixed
+  for 1.68 seconds even as one native frame moved twice. The full replay
+  recorded 3,728 visible window samples with no missing tile or relative
+  displacement over four points. The camera returned to its starting point.
+- Over an app the installed build passed Command-Return, unmodified wheel and middle
   click through to the downstream event tap. With the reverse setting,
   Command-wheel zoomed from 100% to 75.786%. The next drag moved content
   24 by 12 screen points. Reversing it and zooming to 100% placed the
   pointer's tile at its expected centered camera, including its top edge.
+- Over empty laptop wallpaper, Command-Return originally produced no
+  manager action. After the fix it opened one focused Ghostty window in
+  the running process. Over Ghostty and Firefox a downstream tap intercepted
+  the press and release before either could change app content. A separate
+  replay moved the pointer to the external display 40 ms after starting
+  the shortcut. Before the fix the external camera moved 1,055 points
+  vertically. After the fix the laptop got the new terminal and the
+  external display kept its seven windows and its camera for the three
+  seconds sampled. The first interactive launch involved an OS prompt.
+- A rapid display crossing followed by Command-Return initially passed
+  the key through and opened no terminal. A separate launch during a
+  display switch lost the next middle drag. The combined replay on the
+  signed build sent the key immediately after moving to the laptop,
+  then started a 36 by 24 point drag on the external display during launch.
+  One terminal appeared on the laptop. The external display kept all
+  eight windows, followed the full drag and held its position through
+  the last sample about three seconds after the shortcut. The test
+  then restored the external camera.
 - A zoom sweep had 16 samples with a missing tile along the physical edge.
   After the change, all 1,293 visible samples in the follow-up sweep were
   present. These checks measure WindowServer state with synthetic input.

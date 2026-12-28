@@ -83,10 +83,10 @@ static void test_legacy_fades_follow_the_frame(void)
     assert(!w->strip_fade_duration && alphas[0]==1);
     hwm_alpha_apply(w,false); hwm_alpha_resync=false; fail_opacity=true;
     clock_now+=.2; hwm_render_transitions(clock_now);
-    assert(hwm_alpha_resync && !w->strip_fade_duration);
+    assert(hwm_alpha_resync && w->strip_fade_duration<0);
     fail_opacity=false; w->floating=true;
     hwm_alpha_resync_flush();
-    assert(!hwm_alpha_resync && fabs(alphas[0]-.4)<.001 && alphas[0]==w->strip_alpha);
+    assert(!hwm_alpha_resync && !w->strip_fade_duration && fabs(alphas[0]-.4)<.001 && alphas[0]==w->strip_alpha);
     ordered_fade=true; plane_alpha_supported=false;
     w->strip_rule_alpha=.7; hwm_alpha_apply(w,false);
     assert(!w->strip_fade_duration && fabs(fade_duration[0]-.16)<.001);

@@ -45,6 +45,7 @@ cat > "$stage_app/Contents/Info.plist" <<'PLIST'
   <key>CFBundleVersion</key><string>0.7.0</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>
+  <key>NSAppleEventsUsageDescription</key><string>A launcher in your Tana2D settings wants to control this app to open a new window.</string>
 </dict></plist>
 PLIST
 if [ "${TANA2D_NOTARIZE:-0}" = 1 ]; then

@@ -90,6 +90,8 @@ test:
 	./build/plane_new_window_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -fno-objc-arc -fsanitize=address,undefined tests/plane_commands_test.m -framework Cocoa -o build/plane_commands_test
 	./build/plane_commands_test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Wno-unused-function -fno-objc-arc -fsanitize=address,undefined tests/plane_desktop_shortcut_test.m -framework Cocoa -o build/plane_desktop_shortcut_test
+	./build/plane_desktop_shortcut_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined tests/plane_displays_place_test.m -framework Cocoa -o build/plane_displays_place_test
 	./build/plane_displays_place_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -Wno-unused-function -fno-objc-arc -fsanitize=address,undefined -g tests/plane_saved_display_test.m -framework Cocoa -o build/plane_saved_display_test
@@ -110,6 +112,8 @@ test:
 	./build/plane_presentation_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -g tests/strip_runtime_test.m -framework Cocoa -o build/strip_runtime_test
 	./build/strip_runtime_test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Wno-unused-function -fno-objc-arc -fsanitize=address,undefined -g tests/window_transitions_retry_test.m -framework Cocoa -o build/window_transitions_retry_test
+	./build/window_transitions_retry_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -Wno-unused-function -fsanitize=address,undefined -g tests/plane_native_drag_test.m -framework Cocoa -o build/plane_native_drag_test
 	./build/plane_native_drag_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -Wno-unused-function -fno-objc-arc -fblocks -fsanitize=address,undefined -g tests/plane_ax_cancel_test.m -framework Cocoa -o build/plane_ax_cancel_test

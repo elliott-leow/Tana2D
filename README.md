@@ -218,10 +218,12 @@ a mouse icon to the menu bar and saves `settings.mouseMode` in the config
 
 With Mouse Mode on, **hold Command and turn the wheel** over an app to zoom
 the workspace around the pointer. **Press the wheel and drag** to pan at
-any zoom. A middle click with less than five points of movement goes to the
-app on release. Plain scrolling, side buttons and left drags stay with apps
-outside browsing. In **Settings → App gestures → Mouse controls inside these apps**, add apps
-that need their own ⌘-wheel zoom or middle-button drag at normal size
+any zoom. The drag moves the workspace where you pressed the wheel, even
+if the pointer crosses onto a second display. A middle click with less than
+five points of movement goes to the app on release. Plain scrolling, side
+buttons and left drags stay with apps outside browsing.
+In **Settings → App gestures → Mouse controls inside these apps**, add
+apps that need their own ⌘-wheel zoom or middle-button drag at normal size
 (`settings.mouseApps` stores their bundle identifiers). You can still navigate
 over them while browsing. Trackpad scrolling keeps its normal behavior.
 
@@ -270,11 +272,19 @@ without a macOS drag image stays in the app. The default hold is 0.18 seconds
 
 ### Workspace and window controls
 
-The default keyboard shortcuts leave Command and Command with Shift to apps.
-For example, Command + Return inserts a page break in Google Docs. Tana2D
-uses Control + Option + Command + T to open a terminal. Custom shortcuts
-apply globally. Choose **Use default** in Settings → Shortcuts to clear an
-override.
+**Command + Return** opens a terminal when the pointer is over empty desktop
+space. Ghostty opens on the display where you pressed the keys, even if
+you move the pointer while it starts. Over a window the focused app keeps
+the shortcut, so you can insert a page break in Google Docs.
+**Control + Option + Command + T** opens a terminal from either location.
+
+In **Settings → Shortcuts**, turn off **Open a terminal over empty space** to
+leave Command + Return with the focused app everywhere. An older terminal
+binding on Command + Return follows this desktop rule. Choose **Use default**
+for **New terminal** to restore the separate global shortcut. Other explicit
+bindings take priority. The terminal uses `settings.commands.terminal`, with
+support for older `commands.terminal` entries. A launcher that controls an
+existing app through AppleScript may request Automation access on first use.
 
 | Input | Action |
 | --- | --- |
@@ -290,7 +300,8 @@ override.
 | Control + Option + Command + Return (or S) | Zoom out to the whole workspace; press again to return to the focused window at 100% |
 | Four-finger swipe down | Center the active window at 100% without resizing it |
 | Four-finger swipe up | Open the same click-to-center mode |
-| Control + Option + Command + T | Open a new Ghostty window |
+| Command + Return or Command + keypad Enter over empty desktop | Open a terminal on the display under the pointer |
+| Control + Option + Command + T | Open a terminal anywhere (Ghostty by default) |
 | Control + Option + Command + O | Open your default browser (`commands.browser` in the config runs something else instead) |
 | Control + Option + Command + arrow | Focus the nearest window in that direction |
 | Control + Shift + Option + Command + arrow | Move the focused window one grid step |

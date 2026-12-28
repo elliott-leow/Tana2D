@@ -489,7 +489,7 @@ static uint64_t hwm_adopt_asks,hwm_adopt_late_placed,hwm_alpha_repairs,hwm_revea
 enum hwm_action { HWM_EVENT, HWM_MARK_CLICK, HWM_TOUCH_FRAME, HWM_PINCH_FRAME, HWM_PLANE_PICK, HWM_PLANE_RESIZE, HWM_PLANE_INTERRUPT, HWM_LEFT, HWM_RIGHT, HWM_MOVE_LEFT, HWM_MOVE_RIGHT,
                   HWM_FLOAT, HWM_FULL, HWM_CENTER, HWM_HOME, HWM_PAUSE, HWM_REFLOW, HWM_QUIT, HWM_CLOSE, HWM_TERMINAL, HWM_BROWSER,
                   HWM_MOVE_FIRST, HWM_MOVE_LAST, HWM_OVERVIEW_FILTER, HWM_OVERVIEW_DRAG, HWM_OVERVIEW_HIGHLIGHT, HWM_OVERVIEW, HWM_OVERVIEW_GESTURE, HWM_OVERVIEW_CANCEL, HWM_OVERVIEW_POINTER, HWM_OVERVIEW_KEY, HWM_CANCEL_DRAG, HWM_NAMED_ACTION, HWM_APPLY_RULE, HWM_TAB_SELECT, HWM_MARK_KEY, HWM_ATTENTION, HWM_APPLY_RULE_LATE, HWM_POPUP_READY, HWM_FIREFOX_UNAVAILABLE,
-                  HWM_SPRING_BEGIN, HWM_SPRING_END, HWM_SPRING_CANCEL, HWM_BROWSE_BACK, HWM_BROWSE_FORWARD, HWM_FIND_MATCHES, HWM_MIDDLE_PAN, HWM_PAN_LIFT, HWM_PAN_ABORT };
+                  HWM_SPRING_BEGIN, HWM_SPRING_END, HWM_SPRING_CANCEL, HWM_BROWSE_BACK, HWM_BROWSE_FORWARD, HWM_FIND_MATCHES, HWM_MIDDLE_PAN, HWM_PAN_LIFT, HWM_PAN_ABORT, HWM_TERMINAL_FAILED };
 
 static double hwm_now(void) { return (double) read_os_timer() / (double) read_os_freq(); }
 #include "plane_multitouch.m"
@@ -1191,6 +1191,7 @@ static bool hwm_fullscreen_return(struct window *w);
 static void horizontal_event_settle(void)
 {
     if(!scripting_addition_settle()) hwm_batch_failed();
+    else if(!hwm_batch_open) ++hwm_fade_delivery;
 }
 /* A held pan or pinch reports every few milliseconds, each moving only the
  * camera. Waiting on the frame just handed to Dock before each one put Dock's
@@ -1715,7 +1716,8 @@ static bool hwm_move_column(struct view *view,struct window *window,int mode)
     free(items); free(mine); free(rest);
     return ok;
 }
-static void hwm_spawn(NSString *command)
+#include "plane_terminal.h"
+static void hwm_run_command(NSString *command,bool terminal,uint64_t token)
 {
     if(!command.length) return;
     hwm_hold_focus();
@@ -1724,9 +1726,28 @@ static void hwm_spawn(NSString *command)
         NSTask *task=[[[NSTask alloc] init] autorelease]; task.launchPath=@"/bin/sh";
         task.arguments=@[@"-c",copy];
         NSError *error=nil;
-        if(![task launchAndReturnError:&error]) { warn("Tana2D: launch failed: %s\n",error.localizedDescription.UTF8String); hwm_hud([NSString stringWithFormat:@"Could not run: %@",copy]); }
+        if(terminal) task.terminationHandler=^(NSTask *finished) {
+            if(finished.terminationStatus!=0) {
+                warn("Tana2D: launcher exited with status %d\n",finished.terminationStatus);
+                event_loop_post(&g_event_loop,HORIZONTAL_INPUT,(void *)(uintptr_t)token,HWM_TERMINAL_FAILED);
+            }
+        };
+        if(![task launchAndReturnError:&error]) {
+            warn("Tana2D: launch failed: %s\n",error.localizedDescription.UTF8String);
+            if(terminal) event_loop_post(&g_event_loop,HORIZONTAL_INPUT,(void *)(uintptr_t)token,HWM_TERMINAL_FAILED);
+            else hwm_hud(@"Could not run the configured command");
+        }
         [copy release];
     });
+}
+static void hwm_spawn(NSString *command) { hwm_run_command(command,false,0); }
+static void hwm_launch_terminal(uint64_t space)
+{
+    NSString *command=hwm_terminal_command ?: @"open -na Ghostty";
+    uint64_t token=0;
+    if(hwm_planes.count>1 && [command localizedCaseInsensitiveContainsString:@"ghostty"])
+        token=hwm_terminal_expect(space,hwm_planes_display_of(space),hwm_now());
+    hwm_run_command(command,true,token);
 }
 #include "overview_runtime.m"
 
@@ -1750,8 +1771,9 @@ static void hwm_action(int action)
     }
     if(action==HWM_OVERVIEW_CANCEL) { hwm_browse_return(hwm_view()); return; }
     if (action==HWM_TERMINAL || action==HWM_BROWSER) {
-        hwm_spawn(action==HWM_TERMINAL ? (hwm_terminal_command ?: @"open -na Ghostty")
-                                       : (hwm_browser_command ?: hwm_default_browser_command()));
+        hwm_planes_follow_cursor(true);
+        if(action==HWM_TERMINAL) hwm_launch_terminal(hwm_space);
+        else hwm_spawn(hwm_browser_command ?: hwm_default_browser_command());
         return;
     }
     if (action == HWM_QUIT) { hwm_shutdown(); return; }
@@ -1865,27 +1887,7 @@ static void hwm_action(int action)
     }
 }
 
-/* The action bound to a key press, if any. */
-static bool hwm_key_carries_function(int code)
-{
-    static const int keys[]={123,124,125,126, // arrows
-        122,120,99,118,96,97,98,100,101,109,103,111,105,107,113,106,64,79,80,90}; // F1-F20
-    for(size_t i=0;i<sizeof keys/sizeof *keys;i++) if(keys[i]==code) return true;
-    return false;
-}
-static NSString *hwm_shortcut_action(CGEventRef event,int code)
-{
-    if(code<0 || code>=128) return nil;
-    CGEventFlags flags=CGEventGetFlags(event);
-    TanaConfigSnapshot *snapshot=[hwm_config copySnapshot];
-    NSString *name=[snapshot actionForKeyCode:(unsigned short)code modifiers:(NSUInteger)flags];
-    // macOS tags physical arrow and function keys with Function even without
-    // an Fn chord (a laptop's top row needs Fn held to send F11 at all).
-    if(!name && hwm_key_carries_function(code)) name=[snapshot actionForKeyCode:(unsigned short)code modifiers:((NSUInteger)flags&~NSEventModifierFlagFunction)];
-    name=hwm_key_action(name)!=HWM_KEY_APP ? [[name retain] autorelease] : nil;
-    [snapshot release];
-    return name;
-}
+#include "plane_desktop_shortcut.m"
 typedef struct { CGEventType type; CGPoint event,cursor; double dx,dy; uint64_t time; } HWMInputTrace;
 static HWMInputTrace hwm_input_trace[1024];
 static size_t hwm_input_trace_count;
@@ -2130,7 +2132,8 @@ static bool horizontal_event(CGEventType type, CGEventRef event)
     }
     if (type == kCGEventKeyDown) {
         int code=(int)CGEventGetIntegerValueField(event,kCGKeyboardEventKeycode);
-        NSString *name=hwm_shortcut_action(event,code);
+        uint64_t desktop=0;
+        NSString *name=hwm_shortcut_at(event,code,&desktop);
         // With no overview to close, the key keeps its usual meaning.
         if([name isEqualToString:@"overview-close"]) name=nil;
         if([name isEqual:@"spring-browse"]) {
@@ -2141,7 +2144,8 @@ static bool horizontal_event(CGEventType type, CGEventRef event)
             return true;
         }
         if(name) {
-            event_loop_post(&g_event_loop,HORIZONTAL_INPUT,strdup(name.UTF8String),HWM_NAMED_ACTION);
+            if(desktop) event_loop_post(&g_event_loop,HORIZONTAL_INPUT,(void *)(uintptr_t)desktop,HWM_TERMINAL);
+            else event_loop_post(&g_event_loop,HORIZONTAL_INPUT,strdup(name.UTF8String),HWM_NAMED_ACTION);
             ++hwm_key_actions; hwm_keys[code]=hwm_key_action(name);
             return true;
         }
@@ -2309,6 +2313,15 @@ static void hwm_scroll_pan_finish(bool cancelled)
 
 static void horizontal_input(void *context, int action)
 {
+    if(action==HWM_TERMINAL_FAILED) {
+        hwm_terminal_cancel((uint64_t)(uintptr_t)context);
+        hwm_hud(@"Terminal launcher failed. Check the command and Automation permissions.");
+        return;
+    }
+    if(action==HWM_TERMINAL && context) {
+        if(!hwm_paused && !hwm_suspended) hwm_launch_terminal((uint64_t)(uintptr_t)context);
+        return;
+    }
     if(action==HWM_PAN_LIFT || action==HWM_PAN_ABORT) { hwm_scroll_pan_finish(action==HWM_PAN_ABORT); return; }
     if(action==HWM_MIDDLE_PAN) { hwm_middle_apply(context); return; }
     if(action==HWM_FIND_MATCHES) {
@@ -2590,8 +2603,10 @@ static void horizontal_input(void *context, int action)
         double steps=hwm_mouse_zoom_steps(event);
         if(steps || (CGEventGetFlags(event)&kCGEventFlagMaskCommand)) {
             CGPoint pointer=CGEventGetLocation(event);
-            if(steps && !hwm_overview_active && !hwm_planes_drag_elsewhere(pointer))
-                hwm_mouse_wheel_zoom(view,steps,pointer);
+            if(steps) {
+                struct view *target=hwm_planes_direct_view(pointer,false);
+                if(target) hwm_mouse_wheel_zoom(target,steps,pointer);
+            }
             CFRelease(event); return;
         }
         int phase=(int)CGEventGetIntegerValueField(event,kCGScrollWheelEventScrollPhase);
@@ -2712,16 +2727,7 @@ static void hwm_cancel_drag(void)
     hwm_hold_focus();
 }
 
-/* Every window on an ordinary desktop joins a plane: a new one the live
- * plane, one already placed its own display's (hwm_planes_destination). */
-static uint64_t horizontal_destination(struct window *window, uint64_t sid)
-{
-    if (!hwm_ready || !hwm_space || !space_is_user(sid) || !space_is_user(hwm_space)) return sid;
-    uint64_t target = hwm_planes_destination(window, sid);
-    if (!target || !space_is_user(target)) target = hwm_space;
-    if (sid != target && !scripting_addition_move_window_to_space(target,window->id)) return sid;
-    return target;
-}
+#include "plane_terminal_destination.m"
 static void horizontal_space_changed(void)
 {
     if (!hwm_ready || hwm_paused || !hwm_space) return;
@@ -3461,6 +3467,7 @@ static void horizontal_window_added(struct window *window)
     hwm_remember(window);
     if (!hwm_ready) return;
     window->strip_added=hwm_now(); window->strip_shelf=hwm_shelf;
+    hwm_terminal_admit(window);
     horizontal_destination(window,window_space(window->id));
     hwm_apply_app_rule(window);
     if (window_check_flag(window,WINDOW_FLOAT)) scripting_addition_set_layer(window->id,LAYER_ABOVE);
@@ -4047,8 +4054,8 @@ static void horizontal_reconcile(void)
         }
     }
     if(!hwm_ready || hwm_suspended || hwm_paused || hwm_overview_active || mission_control_is_active()) return;
-    // A switch of plane that waited for the live one to come to rest.
-    hwm_planes_follow_cursor(false);
+    // Finish a deferred launch on its own display before following hover.
+    if(!hwm_terminal_present_deferred()) hwm_planes_follow_cursor(false);
     double now=hwm_now();
     static double last_sweep,last_adopt;
     // This sweep asks WindowServer about every window. It waits while frames

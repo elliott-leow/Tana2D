@@ -134,6 +134,16 @@
   verify(change("border.radius").value==="9","read external edit");
 
   tab("shortcuts");
+  mock.s.configuration.shortcuts={terminal:false}; mock.push();
+  verify(el("[data-switch=desktopTerminal]").getAttribute("aria-checked")==="false","respect disabled terminal");
+  click("[data-switch=desktopTerminal]"); save();
+  verify(st.configuration.settings.desktopTerminal===true,"enable desktop separately");
+  delete mock.s.configuration.shortcuts.terminal;
+  delete mock.s.configuration.settings.desktopTerminal; mock.push();
+  verify(el("[data-switch=desktopTerminal]").getAttribute("aria-checked")==="true","desktop terminal default");
+  click("[data-switch=desktopTerminal]"); save();
+  verify(st.configuration.settings.desktopTerminal===false,"desktop terminal opt-out");
+  click("[data-switch=desktopTerminal]"); save();
   verify(document.querySelectorAll("[data-record]").length===Object.keys(shortcutDefaults).length,"shortcut count");
   mock.s.configuration.shortcuts={commands:"cmd+typo+p"}; mock.push();
   verify(el('[data-record="shortcut:commands"]').textContent.includes("⌃") && el('[data-record="shortcut:commands"]').textContent.includes("⌥"),"invalid shortcut displays effective default");

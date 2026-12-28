@@ -56,6 +56,7 @@ struct window {
     double strip_float_start,strip_close_start;
     float strip_close_alpha;
     double strip_fade_start,strip_fade_duration;
+    uint64_t strip_fade_delivery;
     float strip_fade_from,strip_fade_to;
     double strip_close_restore_at;
     bool strip_plane_scaled,strip_close_ghost;
@@ -426,6 +427,19 @@ static void hwm_plane_overlay_look_through(CGPoint *point,CGPoint *local,uint32_
 #include "../src/plane_pick_event.m"
 #include "../src/plane_feedback.m"
 static bool hwm_zoom_workspace_contains(CGPoint p) { return p.x>=0; }
+static _Atomic uint32_t hwm_live_display=2;
+static struct view *hwm_planes_direct_view(CGPoint point,bool starting_middle)
+{
+    assert(starting_middle);
+    if(test_other_display) {
+        if(point.x>=0 || point.y<30) return NULL;
+        test_other_display=false;
+        view.sid=91;
+        view.strip_offset=60;
+        test_camera_y=45;
+    }
+    return hwm_view();
+}
 static bool mission_control_is_active(void) { return false; }
 static bool hwm_window_pointer_owned(void) { return hwm_drag_window!=0; }
 static void hwm_hover_reset(void) {}
@@ -1311,6 +1325,16 @@ static void test_middle_queue(void)
     assert(hwm_mouse_direct_allowed(down));
     atomic_store(&hwm_workspace_browsing,false);
     hwm_published_scale=.75; assert(hwm_mouse_direct_allowed(down));
+    HWMDisplayPlanes screens={.count=1,.plane={{.display=1,.space=91,.visible=true,.frame={-1200,0,1200,900}}}};
+    CGRect usable=CGRectMake(-1200,30,1200,870);
+    hwm_workspace_publish_desktops(&screens);
+    hwm_desktop_publish_hits(91,usable,NULL,0,true);
+    CGEventSetLocation(down,CGPointMake(-300,300));
+    assert(!hwm_mouse_direct_allowed(down)); // The previous display was zoomed out.
+    hwm_desktop_publish_hits(91,usable,NULL,0,false);
+    assert(hwm_mouse_direct_allowed(down));
+    screens.plane[0].visible=false; hwm_workspace_publish_desktops(&screens);
+    CGEventSetLocation(down,start);
     hwm_published_scale=1;
     hwm_pinch_apps.pids[2].pid=123;
     hwm_mouse_apps.pids[1].pid=124;
@@ -1367,6 +1391,24 @@ static void test_middle_queue(void)
     assert(hwm_middle_motion(CGPointMake(600,580),&delta)); hwm_middle_enqueue(delta);
     hwm_middle_cancel(); assert(hwm_middle_release()); drain_middle_pan();
     assert(view.strip_offset==18 && test_camera_y==-30 && !hwm_middle_panning());
+    // A terminal has temporarily made another desktop live. A new drag
+    // belongs to the display under the press, even after crossing the seam.
+    CGEventSetLocation(down,CGPointMake(-30,500));
+    assert(!hwm_mouse_direct_allowed(down));
+    test_other_display=true;
+    screens.plane[0].visible=true; hwm_workspace_publish_desktops(&screens);
+    hwm_desktop_publish_hits(91,usable,NULL,0,true);
+    CGEventSetLocation(down,CGPointMake(-30,10));
+    assert(!hwm_mouse_direct_allowed(down));
+    CGEventSetLocation(down,CGPointMake(-30,500));
+    assert(hwm_mouse_direct_allowed(down) && hwm_middle_begin(down));
+    assert(hwm_middle_update(CGPointMake(-10,485),false));
+    drain_middle_pan();
+    assert(view.sid==91 && view.strip_offset==40 && test_camera_y==60);
+    assert(hwm_middle_update(CGPointMake(6,524),true));
+    drain_middle_pan();
+    assert(view.sid==91 && view.strip_offset==24 && test_camera_y==21 && !hwm_middle_panning());
+    screens.count=0; hwm_workspace_publish_desktops(&screens);
     CFRelease(down);
 }
 

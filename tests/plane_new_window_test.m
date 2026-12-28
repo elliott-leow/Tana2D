@@ -9,7 +9,7 @@ struct view { uint64_t sid; double window_gap,strip_target_offset; };
 struct window {
     struct application *application;
     uint32_t id,strip_column,strip_rule_anchor;
-    bool strip_placed,strip_close_pending,strip_close_ghost;
+    bool strip_placed,strip_close_pending,strip_close_ghost,strip_offscreen;
     CGRect frame;
     int strip_shelf;
     double strip_world_x,strip_world_y,strip_width,strip_height;
@@ -40,6 +40,9 @@ static NSMutableSet *hwm_zoom_restore_sizes;
 #define hwm_tile(wid) ((wid)==opener.id ? &opener : NULL)
 #define view_find_window_node(view,wid) ((wid)==opener.id)
 #define window_manager_find_window(wm,wid) (hwm_tile(wid))
+static bool hwm_plane_window_selectable(struct view *v,struct window *w) {
+    return v && w && !w->strip_close_pending && !w->strip_close_ghost && !w->strip_offscreen && view_find_window_node(v,w->id);
+}
 #include "../src/plane_new_window.m"
 
 int main(void)
@@ -87,6 +90,16 @@ int main(void)
         hwm_place_new(&v,&w,nil);
         assert(w.strip_width==540 && w.strip_height==320 && isfinite(w.strip_world_x));
         assert(layouts==9);
+        native_bounds=CGRectMake(1900,50,800,600);
+        opener.strip_close_pending=false;
+        opener.strip_offscreen=true;
+        hwm_place_new(&v,&w,nil);
+        assert(w.strip_world_x==810 && w.strip_world_y==540);
+        opener.strip_offscreen=false;
+        hwm_place_new(&v,&w,@{@"openBesideCurrent":@NO});
+        assert(w.strip_world_x==810 && w.strip_world_y==540);
+        hwm_place_new(&v,&w,@{@"openBesideCurrent":@YES});
+        assert(w.strip_world_x==1062 && w.strip_world_y==400);
     }
     return 0;
 }

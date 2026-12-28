@@ -86,6 +86,10 @@ const preferences = (() => {
         ["windowLabels", "Show window labels below", "Show app icons and names when zoomed out.", .6, [0,1,.05]],
         ["hud", "On-screen hints", "Show workspace controls and status messages.", true]]
     },
+    shortcuts: {
+      "Desktop": [
+        ["desktopTerminal", "Open a terminal over empty space", "Press ⌘ Return with the pointer on the desktop. Over a window, the app keeps the shortcut.", true]]
+    },
     apps: {"Two-finger pinch": [["pinchApps", "Two-finger pinch", "Pinch to zoom inside specific applications.", []]], "Mouse Mode": [["mouseApps", "Mouse Mode exceptions", "Use middle button and Command-wheel inside specific applications.", []]]}
   };
   const commands = {
@@ -136,6 +140,7 @@ const preferences = (() => {
     const {uuid,setting}=fields.get(key);
     if (uuid && setting!=="pointerHighlight") return value(setting);
     if (shortcut(key)) return state.shortcutDefaults[shortcut(key)];
+    if (key==="desktopTerminal") return value("shortcut:terminal")!=="disabled";
     if (key === "pinchApps") return state.pinchDefaults;
     if (key === "border.activeEnd" && (draft.has("border.active") ? draft.get("border.active").value : raw("border.active")) != null)
       return value("border.active");
@@ -510,7 +515,11 @@ const preferences = (() => {
     $("record-keys").innerHTML=keyCaps(chord);
     const parts=keys(chord);
     const common=parts.includes("cmd") && !parts.some(k=>["ctrl","alt","fn"].includes(k));
-    $("shortcut-hint").textContent=common
+    const desktop=recording==="shortcut:terminal" && parts.length===2 && parts.includes("cmd") &&
+      ["return","keycode:36","keycode:76"].includes(parts.at(-1));
+    $("shortcut-hint").textContent=desktop
+      ? "⌘ Return only opens a terminal over empty space. Use the Desktop switch to enable it and keep a second shortcut for use over apps."
+      : common
       ? "This shortcut will override app commands. Add Control and Option to keep the app shortcut."
       : "Shortcuts work across apps. Choose a combination you don’t use elsewhere.";
     $("dialog-error").textContent="";

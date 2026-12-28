@@ -904,7 +904,7 @@ static NSString *tana_other_manager_name(NSDictionary *s)
     }
     NSMutableDictionary *ranges=[NSMutableDictionary dictionaryWithDictionary:tana_display_ranges()];
     [ranges addEntriesFromDictionary:@{@"border.width":@[@.5,@12],@"border.radius":@[@0,@40],@"autoCenterDistance":@[@20,@400],@"motionStrength":@[@0,@1],@"windowLabels":@[@0,@1]}];
-    NSArray *flags=@[@"mouseMode",@"panMomentum",@"autoCenter",@"border.enabled",@"border.travel",@"hud",@"haptics"];
+    NSArray *flags=@[@"mouseMode",@"desktopTerminal",@"panMomentum",@"autoCenter",@"border.enabled",@"border.travel",@"hud",@"haptics"];
     NSMutableDictionary *settings=[[decoded[@"settings"] mutableCopy] autorelease] ?: [NSMutableDictionary dictionary];
     for(NSString *key in changes) {
         if([key isEqual:@"keyboardMode"]) continue;

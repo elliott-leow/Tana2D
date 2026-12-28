@@ -82,7 +82,9 @@ static bool hwm_mouse_pointer_app(CGPoint point)
     os_unfair_lock_unlock(&hwm_apps_lock);
     if(!enabled) return false;
     os_unfair_lock_lock(&hwm_resize_hit_lock);
-    bool native=hwm_published_scale>=1 && !hwm_click_published_animating;
+    // An old display's zoom cannot opt another app out of its mouse bindings.
+    HWMDesktopHits *d=hwm_desktop_at_point(point);
+    bool native=d ? d->native : hwm_published_scale>=1 && !hwm_click_published_animating;
     os_unfair_lock_unlock(&hwm_resize_hit_lock);
     if(!native) return false;
     CGPoint local; uint32_t wid=0; int owner=0; pid_t pid=0;

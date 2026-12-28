@@ -63,9 +63,12 @@ static void hwm_place_new(struct view *view,struct window *w,NSDictionary *rule)
         return;
     }
     struct window *anchor=w->strip_rule_anchor!=w->id ? hwm_tile(w->strip_rule_anchor) : NULL;
-    if(!anchor || !view_find_window_node(view,anchor->id) || anchor->strip_close_pending || anchor->strip_close_ghost)
+    if(!hwm_plane_window_selectable(view,anchor))
         anchor=window_manager_find_window(&g_window_manager,g_window_manager.focused_window_id);
-    if(anchor && anchor!=w && !anchor->strip_close_pending && !anchor->strip_close_ghost && view_find_window_node(view,anchor->id)) {
+    // Panning into empty space can leave keyboard focus far outside the
+    // viewport. Do not send the new window and camera back to that tile.
+    bool beside=!rule[@"openBesideCurrent"] || [rule[@"openBesideCurrent"] boolValue];
+    if(beside && anchor!=w && hwm_plane_window_selectable(view,anchor)) {
         w->strip_world_x=anchor->strip_world_x+anchor->strip_width+view->window_gap;
         w->strip_world_y=anchor->strip_world_y;
     } else {

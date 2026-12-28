@@ -8,6 +8,7 @@
     "autoCenterDistance": 200,
     "panMomentum": true,
     "mouseMode": false,
+    "desktopTerminal": true,
     "mouseApps": [],
     "wheelGain": 1,
     "wheelZoomDirection": "device",

@@ -7,7 +7,8 @@ typedef struct { uint32_t id; CGRect frame; double camera_x,camera_y,camera_scal
 typedef struct { CGEventType type; CGPoint point; uint32_t id; unsigned direction; uint64_t generation; double camera_x,camera_y,camera_scale; } HWMPlaneResizeInput;
 static CGRect hwm_feedback_plane_frame(struct view *view,struct window *w);
 static os_unfair_lock hwm_resize_hit_lock=OS_UNFAIR_LOCK_INIT;
-static HWMPlaneResizeHit hwm_resize_hits[512];
+#include "plane_desktop_hits.h"
+static HWMPlaneResizeHit hwm_resize_hits[HWM_MAX_HITS];
 static size_t hwm_resize_hit_count;
 static uint64_t hwm_resize_hit_revision;
 static double hwm_published_scale=1;
@@ -55,7 +56,8 @@ static bool hwm_plane_resize_abort_interaction(struct window *window,bool keep_c
 }
 static void hwm_plane_resize_publish(struct view *view)
 {
-    HWMPlaneResizeHit hits[512]; size_t count=0;
+    HWMPlaneResizeHit hits[HWM_MAX_HITS]; size_t count=0;
+    bool overflow=false;
     if(view) for(struct window_node *n=window_node_find_first_leaf(view->root);n;n=window_node_find_next_leaf(n)) for(int i=0;i<n->window_count;i++) {
         struct window *w=window_manager_find_window(&g_window_manager,n->window_list[i]);
         if(!w || w->strip_offscreen || w->strip_close_ghost || hwm_workflow_tab_hidden(w) ||
@@ -65,11 +67,14 @@ static void hwm_plane_resize_publish(struct view *view)
          * origin, while an async resize can make w->frame stale for a frame. */
         CGRect frame=hwm_feedback_plane_frame(view,w);
         if(CGRectIsNull(frame)) continue;
-        if(count<512) hits[count++]=(HWMPlaneResizeHit){w->id,frame,w->strip_last_offset,
+        if(count<HWM_MAX_HITS) hits[count++]=(HWMPlaneResizeHit){w->id,frame,w->strip_last_offset,
             w->strip_last_camera_y,w->strip_last_plane_scale,window_check_flag(w,WINDOW_RESIZABLE)};
+        else overflow=true;
     }
     atomic_store(&hwm_click_published_focus,g_window_manager.focused_window_id);
+    CGRect screen=view ? hwm_screen(view) : CGRectNull;
     os_unfair_lock_lock(&hwm_resize_hit_lock);
+    if(view) hwm_desktop_publish_hits(view->sid,screen,hits,count+overflow,hwm_plane_scale>=1 && !hwm_camera_animating);
     hwm_click_published_animating=hwm_camera_animating;
     bool changed=count!=hwm_resize_hit_count;
     for(size_t i=0;!changed && i<count;i++)

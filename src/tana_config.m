@@ -261,6 +261,17 @@ static TanaConfigSnapshot *tana_snapshot(NSDictionary *document, NSDictionary *d
             [entry setObject:regex forKey:@"titleRegex"]; }
         if (app) [entry setObject:app forKey:@"app"];
         [windowRules addObject:entry]; }
+    // Older configurations put launchers at the top level. Resolve them
+    // per command without rewriting the file or masking a nested override.
+    NSDictionary *legacy=tana_dictionary(document[@"commands"]);
+    if(legacy && (!settings[@"commands"] || tana_dictionary(settings[@"commands"]))) {
+        NSMutableDictionary *commands=[NSMutableDictionary dictionaryWithDictionary:settings[@"commands"] ?: @{}];
+        for(NSString *key in @[@"terminal",@"browser"])
+            if(!commands[key] && [legacy[key] isKindOfClass:NSString.class]) commands[key]=legacy[key];
+        NSMutableDictionary *resolved=[NSMutableDictionary dictionaryWithDictionary:settings ?: @{}];
+        resolved[@"commands"]=commands;
+        settings=resolved;
+    }
     [snapshot setSettings:settings ?: @{} diagnostics:diagnostics];
     [snapshot setRuleProperties:properties windowRules:windowRules];
     return snapshot;

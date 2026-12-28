@@ -4,7 +4,7 @@
 #include <stdatomic.h>
 
 struct application { pid_t pid; };
-struct window { uint32_t id; struct application *application; bool strip_offscreen,strip_close_pending; float strip_alpha; double strip_close_restore_at,strip_fade_duration; };
+struct window { uint32_t id; struct application *application; bool strip_offscreen,strip_close_pending; float strip_alpha; double strip_close_restore_at,strip_fade_duration; uint64_t strip_fade_delivery; };
 struct view { int unused; };
 static struct application app={.pid=77};
 static struct window windows[1]={{.id=1,.application=&app}};

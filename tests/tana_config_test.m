@@ -115,6 +115,17 @@ static void test_plane_bindings(void) {
     assert([config reload:NULL]); s=[config copySnapshot];
     assert([[s actionForKeyCode:36 modifiers:NSEventModifierFlagCommand] isEqual:@"terminal"]);
     assert(![s actionForKeyCode:17 modifiers:mod]);
+    [s release];
+    NSString *legacy=@"{\"commands\":{\"terminal\":\"old-launcher\",\"browser\":\"old-browser\"},\"settings\":{\"commands\":{\"browser\":\"new-browser\"}}}";
+    write_text(path,legacy);
+    assert([config reload:NULL]); s=[config copySnapshot];
+    assert([[s stringAt:@"commands.terminal" fallback:nil] isEqual:@"old-launcher"]);
+    assert([[s stringAt:@"commands.browser" fallback:nil] isEqual:@"new-browser"]);
+    assert([[NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:NULL] isEqual:legacy]);
+    [s release];
+    write_text(path,@"{\"commands\":{\"terminal\":\"old-launcher\"},\"settings\":{\"commands\":{\"terminal\":null}}}");
+    assert([config reload:NULL]); s=[config copySnapshot];
+    assert(![s stringAt:@"commands.terminal" fallback:nil]);
     [s release]; [[NSFileManager defaultManager] removeItemAtPath:[path stringByDeletingLastPathComponent] error:NULL];
 }
 

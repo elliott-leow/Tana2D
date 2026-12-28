@@ -2,10 +2,19 @@
  * selection or letting an unmodified wheel move the workspace. */
 static bool hwm_mouse_direct_allowed(CGEventRef event)
 {
-    return atomic_load(&hwm_mouse_mode) && !hwm_suspended && !hwm_overview_active &&
-        !hwm_plane_select_click && !atomic_load(&hwm_input_guard.down) &&
-        !atomic_load(&hwm_native_touch_active) && !mission_control_is_active() &&
-        hwm_zoom_workspace_contains(CGEventGetLocation(event)) && !hwm_mouse_pointer_app(CGEventGetLocation(event));
+    if(!atomic_load(&hwm_mouse_mode) || hwm_suspended || hwm_overview_active ||
+       hwm_plane_select_click || atomic_load(&hwm_input_guard.down) ||
+       atomic_load(&hwm_native_touch_active) || mission_control_is_active()) return false;
+    CGPoint point=CGEventGetLocation(event);
+    if(!hwm_zoom_workspace_contains(point)) {
+        if(hwm_plane_selecting || atomic_load(&hwm_workspace_browsing)) return false;
+        os_unfair_lock_lock(&hwm_resize_hit_lock);
+        HWMDesktopHits *d=hwm_desktop_at_point(point);
+        bool other=d && d->display!=atomic_load(&hwm_live_display);
+        os_unfair_lock_unlock(&hwm_resize_hit_lock);
+        if(!other) return false;
+    }
+    return !hwm_mouse_pointer_app(point);
 }
 
 /* Merge reports from a fast mouse while a camera update is waiting. The tap
@@ -51,16 +60,16 @@ static void hwm_middle_apply(HWMMiddlePan *pan)
     os_unfair_lock_unlock(&hwm_middle_lock);
     // The rest of this function and rendering run on the same model loop.
     atomic_fetch_sub(&hwm_middle_batches,1);
-    struct view *view=hwm_view();
-    if(view && pan->epoch==atomic_load(&hwm_middle_epoch) && !hwm_paused && !hwm_suspended &&
+    if(pan->epoch==atomic_load(&hwm_middle_epoch) && !hwm_paused && !hwm_suspended &&
        !atomic_load(&hwm_plane_hidden) && !hwm_overview_active && !mission_control_is_active() &&
-       !hwm_window_pointer_owned() && !g_mouse_state.window && !hwm_plane_gesture.active &&
-       !hwm_planes_drag_elsewhere(pan->origin)) {
-        double now=hwm_now();
+       !hwm_window_pointer_owned() && !g_mouse_state.window && !hwm_plane_gesture.active) {
         // Hold the same world point under the cursor for the entire press.
         // Queued reports replace each other, even if the camera was rounded.
         static uint64_t press,space;
         static HWMPlaneCamera camera;
+        struct view *view=press==pan->press ? hwm_view() : hwm_planes_direct_view(pan->origin,true);
+        if(!view) { free(pan); return; }
+        double now=hwm_now();
         if(press!=pan->press) {
             hwm_plane_camera_stop(view,now);
             camera=hwm_place_now(view);
