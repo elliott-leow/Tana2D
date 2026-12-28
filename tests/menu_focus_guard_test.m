@@ -388,6 +388,43 @@ int main(void)
     assert(hwm_focus_hover_allowed(true, false, true));
     assert(!hwm_focus_hover_allowed(false, true, false));
     assert(!hwm_focus_hover_allowed(false, false, true));
+    /* In-flight scans cannot publish across resets; new interest must get a
+     * new scan, including camera motion in after-scroll mode. */
+    HWMFocusScan scan={0}; HWMFocusScanResult result;
+    assert(hwm_focus_scan_request(&scan,10,true));
+    hwm_focus_scan_reset(&scan);
+    result=hwm_focus_scan_complete(&scan,10,false);
+    assert(!result.accept && !result.retry); /* pre-reset demand is gone */
+    assert(hwm_focus_scan_request(&scan,10,true));
+    hwm_focus_scan_reset(&scan);
+    assert(!hwm_focus_scan_request(&scan,10,true)); /* old scan still running */
+    result=hwm_focus_scan_complete(&scan,10,false);
+    assert(!result.accept && result.retry && result.motion);
+    assert(hwm_focus_scan_request(&scan,10,result.motion));
+    result=hwm_focus_scan_complete(&scan,10,false);
+    assert(result.accept && !result.retry && result.motion);
+    /* Slow scans must be retried, however often they happen. */
+    for(int i=0;i<3;i++) {
+        assert(hwm_focus_scan_request(&scan,10,true));
+        result=hwm_focus_scan_complete(&scan,10,true);
+        assert(!result.accept && result.retry && result.motion);
+    }
+    assert(hwm_focus_scan_request(&scan,10,true));
+    result=hwm_focus_scan_complete(&scan,11,false);
+    assert(!result.accept && !result.retry); /* front app changed */
+    assert(hwm_focus_scan_request(&scan,10,true));
+    assert(!hwm_focus_scan_request(&scan,11,true));
+    result=hwm_focus_scan_complete(&scan,11,false);
+    assert(!result.accept && result.retry && result.motion); /* newer front app */
+    assert(hwm_focus_scan_request(&scan,11,result.motion));
+    hwm_focus_scan_reset(&scan); /* input/menu/display cancels the retry */
+    result=hwm_focus_scan_complete(&scan,11,false);
+    assert(!result.accept && !result.retry);
+    assert(hwm_focus_pending_matches(42, 42, true, true));
+    assert(!hwm_focus_pending_matches(42, 43, true, true));
+    assert(!hwm_focus_pending_matches(42, 0, true, true));
+    assert(!hwm_focus_pending_matches(42, 42, false, true));
+    assert(!hwm_focus_pending_matches(42, 42, true, false));
     struct window custom_main={.id=99,.custom_role=true,.managed=true};
     assert(!popup_focus_is_transient(1,1,0,&custom_main));
     custom_main.managed=false;

@@ -171,6 +171,10 @@ static inline void hwm_display_planes_sync(HWMDisplayPlanes *set,const HWMDispla
             set->plane[i].space=0;
             continue;
         }
+        // A replacement desktop keeps the camera, but the old view still
+        // owns its windows and must be rehomed by the refresh path.
+        if(p.space!=set->plane[i].space && removed && removed_count && *removed_count<HWM_DISPLAY_PLANES)
+            removed[(*removed_count)++]=set->plane[i].space;
         claimed[found]=true;
         p.display=now[found].display; p.frame=now[found].frame;
         p.backing_scale=now[found].backing_scale; p.visible=now[found].space==p.space;
@@ -221,6 +225,13 @@ static inline bool hwm_display_reconnect_window_unchanged(HWMReconnectWindowStat
     return saved.identity && saved.identity==current.identity && saved.pid==current.pid &&
            saved.space && saved.space==current.space && saved.x==current.x && saved.y==current.y &&
            saved.width==current.width && saved.height==current.height;
+}
+
+/* A stale node in a retired view must not take a window back from a view
+ * that already adopted it. An unmanaged window may still need recovery. */
+static inline bool hwm_display_rehome_owned(uint64_t retired,uint64_t managed)
+{
+    return retired && (!managed || managed==retired);
 }
 
 /* Where a window carried onto another plane lands, in that plane's world.

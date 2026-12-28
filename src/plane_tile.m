@@ -21,6 +21,8 @@ static struct {
     uint64_t target;
     long index;
     HWMPlaneTilePlan plan;
+    HWMPlaneRect member_before[HWM_PLANE_SPLIT_MAX];
+    pid_t member_pid[HWM_PLANE_SPLIT_MAX];
 } hwm_tile_offer={.index=-1};
 static const char *hwm_tile_reason="idle";
 static void hwm_tile_reset(void) { memset(&hwm_tile_offer,0,sizeof(hwm_tile_offer)); hwm_tile_offer.index=-1; }
@@ -278,6 +280,12 @@ static bool hwm_tile_preview(struct view *view,struct window *window,CGPoint raw
         hwm_tile_withdraw("preview-unavailable"); hwm_preview_hide(); return false;
     }
     hwm_tile_offer.plan=plan; hwm_tile_offer.armed=true;
+    for(size_t i=0;i<plan.count;i++) {
+        struct window *member=window_manager_find_window(&g_window_manager,plan.ids[i]);
+        if(!member || !member->application) { hwm_tile_withdraw("target-gone"); return false; }
+        hwm_tile_offer.member_pid[i]=member->application->pid;
+        hwm_tile_offer.member_before[i]=(HWMPlaneRect){member->strip_world_x,member->strip_world_y,member->strip_width,member->strip_height};
+    }
     hwm_tile_reason="offering";
     if(changed) hwm_haptic(0);
     hwm_drag_snap_reset();

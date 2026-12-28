@@ -26,6 +26,24 @@ int main(void) { @autoreleasepool {
     assert(tana_dp_restore(domain, book));
     assert([tana_dp_read(domain, wall) isEqual:@2]);
     assert(tana_dp_read(domain, edge) == nil);
+    /* Removing a preference while Tana's adjustment is active is a user
+     * change, and restore must leave it absent. */
+    tana_dp_write(domain, wall, @YES); assert(tana_dp_sync(domain));
+    assert(tana_dp_apply(domain, book, 14, YES));
+    tana_dp_write(domain, wall, nil); assert(tana_dp_sync(domain));
+    assert([tana_dp_status(domain,book)[@"changed"] boolValue]);
+    assert(tana_dp_restore(domain,book));
+    assert(tana_dp_read(domain,wall)==nil);
+    /* Malformed records are neither interpreted nor silently replaced. */
+    NSDictionary *bad=@{wall:@{@"active":@[]}};
+    tana_dp_write(book,TanaDesktopPreferencesRecordsKey,bad); assert(tana_dp_sync(book));
+    assert([tana_dp_status(domain,book)[@"invalid"] boolValue]);
+    assert(!tana_dp_apply(domain,book,14,YES)); assert(!tana_dp_restore(domain,book));
+    assert([tana_dp_read(book,TanaDesktopPreferencesRecordsKey) isEqual:bad]);
+    assert(tana_dp_read(domain,wall)==nil);
+    tana_dp_write(book,TanaDesktopPreferencesRecordsKey,@[]); assert(tana_dp_sync(book));
+    assert([tana_dp_status(domain,book)[@"invalid"] boolValue]);
+    assert(!tana_dp_restore(domain,book));
     for (NSString *key in tana_dp_keys(15)) tana_dp_write(domain, key, nil);
     tana_dp_write(book, TanaDesktopPreferencesRecordsKey, nil);
     assert(tana_dp_sync(domain) && tana_dp_sync(book));

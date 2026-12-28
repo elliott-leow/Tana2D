@@ -58,6 +58,7 @@ const preferences = (() => {
     navigation: {
       "Mouse & trackpad": [
         ["gestureActivation", "Workspace gestures", "Outside the workspace view, activate gestures directly or hold Fn.", "unmodified", {unmodified:"Always", fn:"Hold Fn / Globe"}],
+        ["wheelZoomDirection", "Wheel zoom direction", "Automatic zooms in when you roll forward. App scrolling stays unchanged.", "device", {device:"Automatic", follow:"Follow scrolling", reverse:"Reverse scrolling"}],
         ["wheelGain", "Wheel zoom speed", "Applies to ⌘ + wheel and to the wheel while browsing.", 1, [.4,3,.05]],
         ["swipeGain", "Trackpad pan speed", "", 1.15, [.4,3,.05]],
         ["pinchGain", "Pinch zoom speed", "", 1.35, [.4,3,.05]],
@@ -122,7 +123,11 @@ const preferences = (() => {
   function raw(key) {
     const config = state.configuration || {}, settings = config.settings || {};
     const {uuid,setting}=fields.get(key);
-    if (uuid) return settings.displays?.[uuid]?.[setting];
+    if (uuid) {
+      const displays=settings.displays || {};
+      const actual=Object.hasOwn(displays,uuid) ? uuid : Object.keys(displays).find(id=>id.toLowerCase()===uuid.toLowerCase());
+      return displays[actual]?.[setting];
+    }
     if (shortcut(key)) return config.shortcuts?.[shortcut(key)];
     if (key.startsWith("border.")) return settings.border?.[key.slice(7)];
     return settings[key];
@@ -419,9 +424,23 @@ const preferences = (() => {
   const aliases = {option:"alt",command:"cmd",control:"ctrl",function:"fn",enter:"return",esc:"escape"};
   const symbols = {fn:"fn",ctrl:"⌃",alt:"⌥",shift:"⇧",cmd:"⌘",left:"←",right:"→",up:"↑",down:"↓",space:"Space",return:"↩",escape:"Esc",delete:"⌫",tab:"⇥"};
   function keys(chord) {
-    const mod = state.configuration?.settings?.mod || "alt+cmd";
-    const parts = String(chord).toLowerCase().split("+").flatMap(p => p.trim()==="mod" ? String(mod).split("+") : p.trim()).map(p=>aliases[p] || p);
+    const rawMod = state.configuration?.settings?.mod;
+    const configured = typeof rawMod === "string" ? rawMod.toLowerCase().split("+").map(p=>aliases[p.trim()] || p.trim()) : [];
+    const mod = configured.length && configured.every(p=>["ctrl","alt","shift","cmd"].includes(p)) ? configured : ["alt","cmd"];
+    const parts = String(chord).toLowerCase().split("+").flatMap(p => p.trim()==="mod" ? mod : p.trim()).map(p=>aliases[p] || p);
     return [...modifiers.filter(m=>parts.includes(m)), ...parts.filter(k=>!modifiers.includes(k))];
+  }
+  // macOS always tags arrow and function keys with Function, making their
+  // Fn variants overlap the same unmodified physical key.
+  const implicitFunctionCodes={left:123,right:124,down:125,up:126,f1:122,f2:120,f3:99,f4:118,f5:96,f6:97,f7:98,f8:100,f9:101,f10:109,f11:103,f12:111,f13:105,f14:107,f15:113,f16:106,f17:64,f18:79,f19:80,f20:90};
+  const keyCodes={a:0,s:1,d:2,f:3,h:4,g:5,z:6,x:7,c:8,v:9,b:11,q:12,w:13,e:14,r:15,y:16,t:17,
+    1:18,2:19,3:20,4:21,6:22,5:23,"=":24,9:25,7:26,"-":27,8:28,0:29,"]":30,o:31,u:32,"[":33,i:34,p:35,return:36,
+    l:37,j:38,"'":39,k:40,";":41,"\\":42,",":43,"/":44,n:45,m:46,".":47,tab:48,space:49,delete:51,escape:53,...implicitFunctionCodes};
+  function bindingIdentity(chord) {
+    const parts=keys(chord), key=parts.pop();
+    const code=key?.startsWith("keycode:") ? Number(key.slice(8)) : keyCodes[key];
+    const implicit=Object.values(implicitFunctionCodes).includes(code);
+    return [...parts.filter(p=>!(implicit && p==="fn")), code===undefined ? key : code];
   }
   function keyCaps(chord) {
     if (chord==="disabled") return '<span class="muted">Disabled</span>';
@@ -469,12 +488,12 @@ const preferences = (() => {
     const parts=keys(chord);
     if (chord!=="disabled") {
       const errors=$("dialog-error"), last=parts.at(-1);
-      if (!last || !/^(?:[a-z0-9=\-'\[\];\\,./]|f(?:[1-9]|1\d|20)|left|right|up|down|return|space|escape|tab|delete|keycode:\d{1,3})$/.test(last)
+      if (!last || (/^keycode:\d+$/.test(last) && Number(last.slice(8))>127) || !/^(?:[a-z0-9=\-'\[\];\\,./]|f(?:[1-9]|1\d|20)|left|right|up|down|return|space|escape|tab|delete|keycode:\d{1,3})$/.test(last)
           || parts.slice(0,-1).some(k=>!modifiers.includes(k)) || (!/^f\d+$/.test(last) && !parts.some(k=>["cmd","alt","ctrl","fn"].includes(k)))) {
         errors.textContent="Use one key with a modifier, or a function key."; return;
       }
       for (const field of fields.values()) {
-        if (field.action && key!==field.key && same(parts,keys(value(field.key)))) {
+        if (field.action && key!==field.key && same(bindingIdentity(chord),bindingIdentity(value(field.key)))) {
           errors.textContent=`Already assigned to “${field.title}”. Change or disable that shortcut first.`; return;
         }
       }
@@ -484,12 +503,12 @@ const preferences = (() => {
   }
   function keydown(e) {
     if ($("pref-dialog").open) {
-      if (e.key==="Escape") { e.preventDefault(); dismiss(); return; }
+      if (e.key==="Escape" && !(recording && (e.ctrlKey||e.altKey||e.metaKey||e.shiftKey))) { e.preventDefault(); dismiss(); return; }
       if (e.key==="Enter" && e.target.id==="bundle") { e.preventDefault(); confirmApp(); return; }
       if (e.target.id==="chord" && e.key==="Enter") { e.preventDefault(); assign("assign"); return; }
       if (!recording || e.target.id==="chord" || (!(e.ctrlKey||e.altKey||e.metaKey) && ["Tab","Enter"," "].includes(e.key))) return;
       e.preventDefault();
-      const named={ArrowLeft:"left",ArrowRight:"right",ArrowUp:"up",ArrowDown:"down",Space:"space",Enter:"return",Tab:"tab",Backspace:"delete",Minus:"-",Equal:"=",BracketLeft:"[",BracketRight:"]",Quote:"'",Semicolon:";",Comma:",",Period:".",Slash:"/",Backslash:"\\"};
+      const named={ArrowLeft:"left",ArrowRight:"right",ArrowUp:"up",ArrowDown:"down",Space:"space",Enter:"return",Tab:"tab",Escape:"escape",Backspace:"delete",Minus:"-",Equal:"=",BracketLeft:"[",BracketRight:"]",Quote:"'",Semicolon:";",Comma:",",Period:".",Slash:"/",Backslash:"\\"};
       const code=e.code;
       const key = named[code] || (/^(Key[A-Z]|Digit\d|F\d{1,2})$/.test(code) ? code.replace(/^(Key|Digit)/,"").toLowerCase() : "");
       if (key) suggest([e.ctrlKey&&"ctrl",e.altKey&&"alt",e.shiftKey&&"shift",e.metaKey&&"cmd",key].filter(Boolean).join("+"));
@@ -611,7 +630,8 @@ const preferences = (() => {
     <p class="explainer">Speeds follow Navigation unless you customize them here. Restore defaults affects only this display.</p>`;
   }
   function desktopOptions() {
-    const {active,changed}=state.desktop || {};
+    const {active,changed,invalid}=state.desktop || {};
+    if (invalid) return `<div class="setting" data-row="desktop"><span class="tray">${icon("displays")}</span><div class="caption"><label>macOS desktop · Preferences unavailable</label><small>Could not read saved desktop preferences. Check the records and try again.</small></div></div>`;
     const buttons=`${!active || changed ? '<button class="small" data-task="desktopApply">Apply</button>' : ""}
       ${active ? '<button class="small" data-task="desktopRestore">Restore</button>' : ""}`;
     return `<div class="setting" data-row="desktop"><span class="tray">${icon("displays")}</span>

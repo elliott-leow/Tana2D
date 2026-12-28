@@ -165,6 +165,29 @@ static void hwm_workflow_clear_tab(uint64_t column)
     }
 }
 
+/* Call only on confirmed destruction, while the window and its view still
+ * exist. A failed close or a temporary ordered-out event is not destruction. */
+static void hwm_workflow_window_removed(struct window *window)
+{
+    if (!window) return;
+    struct view *view = window_manager_find_managed_window(&g_window_manager,window);
+    if (!view || view->layout != VIEW_STRIP) return;
+    uint64_t column = hwm_workflow_column(window);
+    HWMTabColumn *tab = hwm_workflow_tab(column);
+    if (!tab) return;
+    struct window *remaining = NULL;
+    for (struct window_node *node = window_node_find_first_leaf(view->root); node && !remaining; node = window_node_find_next_leaf(node)) {
+        for (int i = 0; i < node->window_count; ++i) {
+            struct window *candidate = window_manager_find_window(&g_window_manager,node->window_list[i]);
+            if (candidate && candidate != window && hwm_workflow_in_view(view,candidate) &&
+                hwm_workflow_column(candidate) == column) { remaining = candidate; break; }
+        }
+    }
+    if (!remaining) hwm_workflow_clear_tab(column);
+    else if (hwm_workflow_same(tab->active,hwm_workflow_identity(window)))
+        tab->active = hwm_workflow_identity(remaining);
+}
+
 static bool hwm_workflow_snapshot_contains(const HWMUndoWindow *windows, size_t count, HWMWorkflowIdentity identity)
 {
     for (size_t i = 0U; i < count; ++i)
@@ -361,6 +384,23 @@ static bool hwm_snapshot_restore(void)
     if (!view || view->layout != VIEW_STRIP || !hwm_workflow_undo.valid || hwm_workflow_undo.sid != view->sid) return false;
     bool restored = false;
     hwm_workflow_restoring = true;
+    /* A tab's active window may have opened after this snapshot. Identify
+     * affected columns using saved and current membership, not just the
+     * active identity, before restoring the windows' old columns. */
+    for (size_t i = hwm_workflow_tab_count; i > 0; --i) {
+        HWMTabColumn tab = hwm_workflow_tabs[i-1];
+        bool affected = false;
+        for (size_t j = 0; j < hwm_workflow_undo.count && !affected; ++j) {
+            HWMUndoWindow *saved = &hwm_workflow_undo.windows[j];
+            struct window *w = hwm_workflow_live(saved->identity);
+            if (!w || window_space(w->id) != view->sid) continue;
+            uint64_t saved_column = saved->column ? saved->column : saved->identity.id;
+            affected = hwm_workflow_same(tab.active,saved->identity) ||
+                (!saved->floating && saved_column == tab.column) ||
+                (hwm_workflow_in_view(view,w) && hwm_workflow_column(w) == tab.column);
+        }
+        if (affected) hwm_workflow_clear_tab(tab.column);
+    }
     for (size_t i = 0U; i < hwm_workflow_undo.count; ++i) {
         HWMUndoWindow *saved = &hwm_workflow_undo.windows[i];
         struct window *window = hwm_workflow_live(saved->identity);
@@ -415,11 +455,6 @@ static bool hwm_snapshot_restore(void)
         ++wanted;
     }
     free(slots);
-    for(size_t i=hwm_workflow_tab_count;i>0;--i) {
-        HWMTabColumn tab=hwm_workflow_tabs[i-1];
-        if(hwm_workflow_snapshot_contains(hwm_workflow_undo.windows,hwm_workflow_undo.count,tab.active))
-            hwm_workflow_clear_tab(tab.column);
-    }
     for (size_t i = 0U; i < hwm_workflow_undo.tab_count; ++i) {
         HWMTabColumn tab = hwm_workflow_undo.tabs[i];
         struct window *active = hwm_workflow_live(tab.active);
@@ -480,8 +515,14 @@ static bool hwm_history_restore(bool redo)
         hwm_history_push(to,m,current);
         hwm_snapshot_free(&h->redo_base);
         if(h->redo_count) {
-            h->redo_base=hwm_workflow_undo;
-            hwm_workflow_undo=(HWMUndoSnapshot){0};
+            /* Windows can close or appear since the restored snapshot. Compare
+             * later edits against the layout actually restored, not the stale
+             * historical window set, or redo is discarded immediately. */
+            h->redo_base=hwm_snapshot_capture();
+            if(!h->redo_base.valid) {
+                hwm_snapshot_free(&h->redo_base);
+                hwm_history_clear(h->redo,&h->redo_count);
+            }
         }
     } else hwm_snapshot_free(&current);
     hwm_snapshot_free(&hwm_workflow_undo);

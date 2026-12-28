@@ -416,6 +416,42 @@ static void test_sliding_keeps_up_with_pointer(void)
     hwm_motion_scale=0;
 }
 
+static void test_snap_speed_tracks_pointer_during_camera_pan(void)
+{
+    snap_scene(1,6);
+    HWMDragSnap snap;
+    (void)hwm_drag_snap_proposal_at(&view,&windows[0],CGPointMake(160,100),&snap);
+    clock_now+=.01;
+    view.strip_offset=30; /* Pointer travels four screen points, not 34. */
+    assert(hwm_drag_snap_proposal_at(&view,&windows[0],CGPointMake(194,100),&snap));
+    assert(snap.point.x==188);
+    snap_scene(1,6);
+    (void)hwm_drag_snap_proposal_at(&view,&windows[0],CGPointMake(194,100),&snap);
+    clock_now+=.01;
+    view.strip_offset=30; /* Same world point moved rapidly on screen. */
+    assert(!hwm_drag_snap_proposal_at(&view,&windows[0],CGPointMake(194,100),&snap));
+}
+
+static void test_snap_speed_samples_while_modifier_is_held(void)
+{
+    snap_scene(1,6);
+    HWMDragSnap snap;
+    (void)hwm_drag_snap_proposal_at(&view,&windows[0],CGPointMake(100,100),&snap);
+    hwm_snap_free=true;
+    clock_now+=.01; assert(!hwm_drag_snap_proposal_at(&view,&windows[0],CGPointMake(194,100),&snap));
+    clock_now+=.01; assert(!hwm_drag_snap_proposal_at(&view,&windows[0],CGPointMake(194,100),&snap));
+    hwm_snap_free=false; clock_now+=.01;
+    assert(hwm_drag_snap_proposal_at(&view,&windows[0],CGPointMake(194,100),&snap));
+}
+
+static void test_destroying_neighbor_without_application(void)
+{
+    snap_scene(1,6);
+    windows[1].application=NULL; /* App teardown can detach the application before the window is removed. */
+    HWMDragSnap snap;
+    assert(!hwm_drag_snap_proposal_at(&view,&windows[0],CGPointMake(194,100),&snap));
+}
+
 int main(void)
 {
     hwm_motion_scale=0; // These check where the magnet places, not how it gets there.
@@ -437,6 +473,9 @@ int main(void)
         test_every_contact_gets_a_seam();
         test_command_places_freely();
         test_spatial_index_rebuilds_after_peer_moves();
+        test_destroying_neighbor_without_application();
+        test_snap_speed_tracks_pointer_during_camera_pan();
+        test_snap_speed_samples_while_modifier_is_held();
         puts("plane snap runtime tests passed");
     }
     return 0;

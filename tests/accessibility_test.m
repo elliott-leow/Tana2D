@@ -96,6 +96,14 @@ static void test_palette_match_highlight_and_recent(void)
     assert(hwm_fuzzy_match(@"mvl",@"Move left",matched)>0);
     assert(matched.count==3U && [matched containsIndex:0] && [matched containsIndex:2] && [matched containsIndex:5]);
     assert(hwm_fuzzy_match(@"zz",@"Move left",matched)<0 && matched.count==0U);
+    NSString *longTitle=[@"x" stringByPaddingToLength:120 withString:@"a" startingAtIndex:0];
+    assert(hwm_fuzzy_match(@"x",longTitle,nil)>=0);
+
+    TanaPalette *longPalette=[TanaPalette new];
+    [longPalette toggleWithCommands:@[@[@"goto:1",longTitle,@""]] windows:YES run:^(NSString *name) { (void)name; }];
+    longPalette.field.stringValue=@"x"; [longPalette filter];
+    assert(longPalette.list.rows.count==1U);
+    [longPalette close]; [longPalette release];
 
     TanaPalette *palette=[TanaPalette new];
     NSArray *commands=@[@[@"fit-all",@"Fit all windows",@"Control Return"],
@@ -142,6 +150,15 @@ static void test_palette_click_commit(void)
     [palette.list mouseUp:palette_mouse(palette.list,NSEventTypeLeftMouseUp,20,12)]; assert(runs==1);
     [palette release];
 }
+static void test_palette_short_screen_navigation(void)
+{
+    TanaPaletteList *list=[[[TanaPaletteList alloc] initWithFrame:NSMakeRect(0,0,400,102)] autorelease];
+    NSMutableArray *rows=[NSMutableArray array];
+    for(int i=0;i<9;i++) [rows addObject:@[[NSString stringWithFormat:@"%d",i],@"Window",@""]];
+    list.rows=rows; list.selected=8;
+    assert([list first]==6);
+    assert(NSMaxY([list rectForRow:8])<=NSHeight(list.bounds));
+}
 int main(void)
 {
     @autoreleasepool {
@@ -170,9 +187,20 @@ int main(void)
         assert([[row accessibilityLabel] isEqual:@""]);
         assert([palette.list accessibilityChildren].count==1U);
         [ran release];
+        /* Retained accessibility rows must not activate replacement results. */
+        TanaPalette *replacement=[TanaPalette new];
+        replacement.list=[[[TanaPaletteList alloc] initWithFrame:NSMakeRect(0,0,400,200)] autorelease];
+        replacement.list.owner=replacement;
+        replacement.list.rows=@[@[@"first",@"First",@""]];
+        __block int staleRuns=0; replacement.run=^(NSString *name) { (void)name; ++staleRuns; };
+        TanaPaletteRowAccessibilityElement *stale=[[replacement.list accessibilityChildren][0] retain];
+        replacement.list.rows=@[@[@"second",@"Second",@""]];
+        assert(![stale accessibilityPerformPress] && staleRuns==0);
+        [stale release]; [replacement release];
         test_passive_guides(); test_search_publication();
         test_hud_message_layout();
         test_palette_click_commit();
+        test_palette_short_screen_navigation();
         test_palette_toggle_filters_commands();
         test_palette_match_highlight_and_recent();
         puts("accessibility tests passed");

@@ -92,10 +92,12 @@ static int hwm_zoom_native_position(struct window *w,CGPoint target,CGSize reque
             AXError error=kAXErrorSuccess;
             if(job->requestedSize.width>0) {
                 if(job->application)AXUIElementSetMessagingTimeout(job->application,.2f);
-                bool enhanced=job->application && ax_enhanced_userinterface(job->application);
-                if(enhanced)AXUIElementSetAttributeValue(job->application,kAXEnhancedUserInterface,kCFBooleanFalse);
+                /* The resize worker and normal asynchronous AX resizes share
+                 * this app-wide attribute, including across different windows. */
+                TanaAXAppBurst *burst=hwm_ax_app_begin(job->application);
                 AXValueRef origin=AXValueCreate(kAXValueTypeCGPoint,&job->resizeOrigin);
-                error=origin ? AXUIElementSetAttributeValue(job->element,kAXPositionAttribute,origin) : kAXErrorFailure;
+                error=origin && job->epoch==atomic_load(&hwm_zoom_epoch) ?
+                    AXUIElementSetAttributeValue(job->element,kAXPositionAttribute,origin) : kAXErrorCannotComplete;
                 if(origin)CFRelease(origin);
                 if(error==kAXErrorSuccess && job->epoch==atomic_load(&hwm_zoom_epoch)) {
                     AXValueRef size=AXValueCreate(kAXValueTypeCGSize,&job->requestedSize);
@@ -115,7 +117,7 @@ static int hwm_zoom_native_position(struct window *w,CGPoint target,CGSize reque
                     }
                     if(!landed)error=kAXErrorCannotComplete;
                 }
-                if(enhanced)AXUIElementSetAttributeValue(job->application,kAXEnhancedUserInterface,kCFBooleanTrue);
+                hwm_ax_app_end(burst);
             }
             if(error==kAXErrorSuccess && job->epoch==atomic_load(&hwm_zoom_epoch)) {
                 AXValueRef value=AXValueCreate(kAXValueTypeCGPoint,&job->target);
@@ -162,14 +164,18 @@ static NSArray *hwm_zoom_native_diagnostics(void)
  * flight. Each one wakes the clock when it finishes, so there is no need to
  * keep drawing frames (and reading every window's bounds) until then. */
 static bool hwm_zoom_waiting_only;
-static void hwm_zoom_native_adopt(struct window *w,CGRect native,double now)
+static void hwm_zoom_native_adopt(struct view *view,struct window *w,CGRect native,double now)
 {
+    bool tiling_adoption=(fabs(w->strip_width-native.size.width)>.5 || fabs(w->strip_height-native.size.height)>.5) &&
+        hwm_tile_split_begin_renderer_adoption(view,w);
     w->strip_native_failures=0;w->strip_native_riding=false;
     w->strip_native_verified_at=now;
     w->strip_native_verified_epoch=atomic_load(&hwm_zoom_epoch);
     w->frame=native;w->strip_last_frame=native;
     w->strip_width=native.size.width;w->strip_height=native.size.height;
-    w->strip_transform_dirty=false;w->strip_native_move_pending=false;w->strip_size_pending=false;w->strip_native_resize_pending=false;
+    if(tiling_adoption) hwm_tile_split_end_renderer_adoption(view);
+    w->strip_transform_dirty=false;w->strip_native_move_pending=w->strip_native_move_confirmed=false;w->strip_size_pending=false;
+    w->strip_native_resize_pending=w->strip_native_resize_pending && now<w->strip_native_resize_until;
     w->strip_from_width=w->strip_width;w->strip_from_height=w->strip_height;
     [hwm_zoom_restore_sizes removeObject:@(w->id)];
     // Keep a settled tile settled, including when subtraction rounds down.
@@ -276,18 +282,29 @@ static bool hwm_zoom_render_native(struct view *view,double now)
          * transform alone and its native frame stays (plane_displays.m). */
         bool spills=hwm_planes_spills(desired);
         CGRect native=tiles[i].native;
+        /* A notification can precede its WindowServer size. Keep sampling
+         * through its deadline, and do not adopt an older snapshot while a
+         * just-submitted AX resize may still be landing. */
+        if(w->strip_native_resize_pending && now<w->strip_native_resize_until) pending=true;
+        if(w->strip_size_pending && (hwm_resize_busy(w) || now-w->strip_size_sent_at<.25)) {
+            pending=unready=true; continue;
+        }
         if(CGRectIsNull(native)) {pending=unready=true;continue;}
         // A display-sized frame may be native fullscreen: ask before placing it.
         if(!hwm_fullscreen_frame_adoptable(w,native)) {pending=true;continue;}
         if(!w->ref || w->application->firefox_ax_unavailable) {
             // Restoring an old size would leave the tile projected forever
             // when the only available operation is a server move.
+            bool tiling_adoption=hwm_tile_split_begin_renderer_adoption(view,w);
             w->strip_from_width=w->strip_width=desired.size.width=native.size.width;
             w->strip_from_height=w->strip_height=desired.size.height=native.size.height;
+            if(tiling_adoption) hwm_tile_split_end_renderer_adoption(view);
         } else if(![hwm_zoom_restore_sizes containsObject:@(w->id)] && !hwm_resize_busy(w) &&
            fabs(w->strip_from_width-w->strip_width)<1 && fabs(w->strip_from_height-w->strip_height)<1 &&
            (fabs(native.size.width-w->strip_width)>1 || fabs(native.size.height-w->strip_height)>1)) {
+            bool tiling_adoption=hwm_tile_split_begin_renderer_adoption(view,w);
             w->strip_width=desired.size.width=native.size.width;w->strip_height=desired.size.height=native.size.height;
+            if(tiling_adoption) hwm_tile_split_end_renderer_adoption(view);
         }
         bool project=w->strip_plane_carried || w->strip_plane_scaled || spills ?
             w->strip_plane_carried || !w->strip_plane_scaled || !CGRectEqualToRect(w->strip_last_frame,desired) || w->strip_last_plane_scale!=1 :
@@ -315,6 +332,7 @@ static bool hwm_zoom_render_native(struct view *view,double now)
     for(int i=0;i<count;i++) {
         struct window *w=tiles[i].window;
         if(w->strip_offscreen || w->strip_fullscreen_probe || hwm_planes_spills(w->strip_last_frame)) continue;
+        if(w->strip_size_pending && (hwm_resize_busy(w) || now-w->strip_size_sent_at<.25)) continue;
         // The projections above move no native frame: the snapshot still holds.
         CGRect desired=w->strip_last_frame,native=tiles[i].native,accepted=CGRectNull;
         if(CGRectIsNull(native) || hwm_resize_busy(w)) {pending=unready=true;continue;}
@@ -388,7 +406,7 @@ static bool hwm_zoom_render_native(struct view *view,double now)
             resets[reset_count]=w;reset_frames[reset_count++]=native;
             continue;
         }
-        hwm_zoom_native_adopt(w,native,now);
+        hwm_zoom_native_adopt(view,w,native,now);
     }
     if(tiles!=local) free(tiles);
     if(reset_count) {
@@ -397,7 +415,7 @@ static bool hwm_zoom_render_native(struct view *view,double now)
         hwm_plane_reset_transforms(resets,reset_count);
         for(int i=0;i<reset_count;i++) {
             if(resets[i]->strip_plane_scaled) {pending=unready=true;continue;}
-            hwm_zoom_native_adopt(resets[i],reset_frames[i],now);
+            hwm_zoom_native_adopt(view,resets[i],reset_frames[i],now);
         }
     }
     hwm_plane_selecting=false;hwm_plane_fit_active=false;

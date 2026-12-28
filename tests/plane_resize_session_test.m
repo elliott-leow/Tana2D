@@ -347,6 +347,19 @@ static void test_zoomed_out_top_band_preserves_titlebar(void)
             (HANDLE_LEFT|HANDLE_TOP))==(HANDLE_LEFT|HANDLE_TOP));
 }
 
+static void test_click_uses_presented_window_scale(void)
+{
+    reset(); hwm_plane_scale=.25; hwm_render(&view,clock_now); hwm_plane_resize_publish(&view);
+    CGRect frame=hwm_resize_hits[0].frame;
+    CGPoint body=CGPointMake(CGRectGetMidX(frame),CGRectGetMidY(frame));
+    test_hit_id=windows[0].id;
+    /* Another display or a newer camera update can have a different scale. */
+    hwm_published_scale=.8;
+    assert(center_click_at(body,0,1));
+    hwm_resize_hits[0].camera_scale=.8; hwm_published_scale=.25;
+    assert(!center_click_at(body,0,1));
+}
+
 int main(void)
 {
     @autoreleasepool {
@@ -368,6 +381,7 @@ int main(void)
         test_bottom_growth_at_native_screen_edge();
         test_bottom_shrink();
         test_zoomed_out_top_band_preserves_titlebar();
+        test_click_uses_presented_window_scale();
         puts("plane resize session tests passed");
     }
     return 0;

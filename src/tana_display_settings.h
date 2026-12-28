@@ -36,6 +36,16 @@ static NSDictionary *tana_display_ranges(void)
              @"edgePanSensitivity":@[@.25,@3],@"edgePanDelay":@[@0,@.8]};
 }
 
+/* UUID text is case-insensitive. Preserve an existing spelling so editing a
+ * hand-written lowercase UUID never creates a second entry for the display. */
+static NSString *tana_display_key(NSDictionary *displays, NSString *uuid)
+{
+    if (![displays isKindOfClass:NSDictionary.class] || !uuid.length) return uuid;
+    if (displays[uuid]) return uuid;
+    for (id key in displays) if ([key isKindOfClass:NSString.class] && [key caseInsensitiveCompare:uuid]==NSOrderedSame) return key;
+    return uuid;
+}
+
 /* A patch only owns one property of one screen at a time. Keep settings for
  * disconnected monitors, and remove overrides when choosing global speeds. */
 static BOOL tana_set_display_option(NSMutableDictionary *settings,NSString *path,id value)
@@ -54,6 +64,7 @@ static BOOL tana_set_display_option(NSMutableDictionary *settings,NSString *path
     }
     NSDictionary *existing=settings[@"displays"];
     if(existing && ![existing isKindOfClass:NSDictionary.class]) return NO;
+    uuid=tana_display_key(existing,uuid);
     if(existing[uuid] && ![existing[uuid] isKindOfClass:NSDictionary.class]) return NO;
     NSMutableDictionary *all=[[existing mutableCopy] autorelease] ?: [NSMutableDictionary dictionary];
     NSMutableDictionary *options=[[all[uuid] mutableCopy] autorelease] ?: [NSMutableDictionary dictionary];
@@ -69,14 +80,16 @@ static double tana_display_number(TanaConfigSnapshot *snapshot,NSString *uuid,NS
     double low=[limits[0] doubleValue], high=[limits[1] doubleValue];
     double global=[snapshot numberAt:key fallback:fallback minimum:low maximum:high];
     if(!uuid.length) return global;
-    NSString *path=[NSString stringWithFormat:@"displays.%@.%@",uuid,key];
+    NSString *actual=tana_display_key([snapshot valueAt:@"displays"],uuid);
+    NSString *path=[NSString stringWithFormat:@"displays.%@.%@",actual,key];
     return [snapshot numberAt:path fallback:global minimum:low maximum:high];
 }
 
 typedef enum { TanaLocatorOff, TanaLocatorEntry, TanaLocatorMoving } TanaLocatorMode;
 static TanaLocatorMode tana_display_indicator(TanaConfigSnapshot *snapshot,NSString *uuid)
 {
-    NSString *name=[snapshot stringAt:[NSString stringWithFormat:@"displays.%@.pointerHighlight",uuid] fallback:@"entry"];
+    NSString *actual=tana_display_key([snapshot valueAt:@"displays"],uuid);
+    NSString *name=[snapshot stringAt:[NSString stringWithFormat:@"displays.%@.pointerHighlight",actual ?: @""] fallback:@"entry"];
     return [name isEqual:@"off"] ? TanaLocatorOff : [name isEqual:@"moving"] ? TanaLocatorMoving : TanaLocatorEntry;
 }
 

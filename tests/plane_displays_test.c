@@ -72,11 +72,17 @@ int main(void)
     const uint64_t b_left[]={22};
     HWMDisplayNow gone[]={display(1,11,true,left,a_spaces,2),display(2,22,true,moved,b_left,1)};
     hwm_display_planes_sync(&set,gone,2,removed,&removed_count);
-    assert(set.count==2 && removed_count==0 && set.plane[1].space==22 && set.plane[1].display==2);
+    assert(set.count==2 && removed_count==1 && removed[0]==21 && set.plane[1].space==22 && set.plane[1].display==2);
+    hwm_display_planes_sync(&set,gone,2,removed,&removed_count);
+    assert(removed_count==0); // The old view is rehomed only once.
+    assert(hwm_display_rehome_owned(21,21)); // Still on the retired view.
+    assert(hwm_display_rehome_owned(21,0));  // Ownership already dropped.
+    assert(!hwm_display_rehome_owned(21,11)); // Another display adopted it.
+    assert(!hwm_display_rehome_owned(0,0));
     // ...or to its first desktop, if fullscreen is shown.
     HWMDisplayNow gone_full[]={display(1,11,true,left,a_spaces,2),display(2,901,false,moved,(const uint64_t[]){23},1)};
     hwm_display_planes_sync(&set,gone_full,2,removed,&removed_count);
-    assert(set.count==2 && set.plane[1].space==23);
+    assert(set.count==2 && removed_count==1 && removed[0]==22 && set.plane[1].space==23);
 
     // The display is disconnected and macOS moves its desktop to the one
     // that remains. The remaining display keeps its plane; the other plane

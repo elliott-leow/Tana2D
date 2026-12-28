@@ -111,8 +111,17 @@ static bool hwm_group_action(struct view *view,const char *name)
             hwm_group_prune();
             hwm_hud(@"Group dissolved"); return true;
         }
-        uint32_t group=hwm_group_next++;
-        if(!hwm_group_next) hwm_group_next=1;
+        /* Restored identifiers and wraparound can leave the next candidate
+         * occupied. At most HWM_GROUP_LIMIT identifiers are in use. */
+        uint32_t group;
+        bool used;
+        do {
+            group=hwm_group_next++;
+            if(!hwm_group_next) hwm_group_next=1;
+            used=!group;
+            for(size_t i=0;i<hwm_group_count && !used;i++)
+                used=hwm_groups[i].group==group;
+        } while(used);
         for(size_t i=0;i<hwm_group_count;i++) if(hwm_groups[i].marked && view_find_window_node(view,hwm_groups[i].id)) hwm_groups[i].group=group;
         hwm_hud(group ? @"Windows grouped" : @"Group dissolved"); return true;
     }

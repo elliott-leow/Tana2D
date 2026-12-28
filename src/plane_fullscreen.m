@@ -36,6 +36,28 @@ static bool hwm_fullscreen_checked_size(struct window *w,CGSize size)
     return fabs(w->strip_fullscreen_checked.width-size.width)<.5 && fabs(w->strip_fullscreen_checked.height-size.height)<.5;
 }
 
+/* A timed-out Accessibility read is not an answer. In particular, never
+ * cache a frame as windowed merely because its application did not reply. */
+static bool hwm_fullscreen_ask(struct window *w,bool *fullscreen)
+{
+    if(!w || !fullscreen) return false;
+    if(!w->ref) {
+        uint64_t sid=window_space(w->id);
+        if(!sid) return false;
+        *fullscreen=space_is_fullscreen(sid);
+        return true;
+    }
+    CFTypeRef value=NULL;
+    if(AXUIElementCopyAttributeValue(w->ref,kAXFullscreenAttribute,&value)!=kAXErrorSuccess || !value) {
+        if(value) CFRelease(value);
+        return false;
+    }
+    bool valid=CFGetTypeID(value)==CFBooleanGetTypeID();
+    if(valid) *fullscreen=CFBooleanGetValue(value);
+    CFRelease(value);
+    return valid;
+}
+
 /* Cheap WindowServer checks, before any Accessibility round trip. */
 static bool hwm_fullscreen_frame_possible(struct window *w)
 {
@@ -49,16 +71,24 @@ static bool hwm_fullscreen_frame_possible(struct window *w)
  * trips or untile. A display-sized frame they meet is queued and asked
  * about once the frame's batch is released (hwm_fullscreen_probe_drain);
  * until then it is neither adopted as the tile's size nor placed. */
-static uint32_t hwm_fullscreen_probes[8];
+typedef struct { uint32_t id; struct window *identity; } HWMFullscreenProbe;
+static HWMFullscreenProbe hwm_fullscreen_probes[8];
 static int hwm_fullscreen_probe_count;
+/* Queue without querying WindowServer or Accessibility. A full queue leaves
+ * the window unverified so its caller must retry. */
+static void hwm_fullscreen_defer(struct window *w)
+{
+    if(!w || w->strip_fullscreen_probe || hwm_fullscreen_probe_count>=8) return;
+    hwm_fullscreen_probes[hwm_fullscreen_probe_count++]=(HWMFullscreenProbe){w->id,w};
+    w->strip_fullscreen_probe=true;
+}
 static bool hwm_fullscreen_frame_adoptable(struct window *w,CGRect native)
 {
     if(!hwm_frame_covers_display(native) || hwm_fullscreen_checked_size(w,native.size)) { w->strip_fullscreen_probe=false; return true; }
-    if(!w->strip_fullscreen_probe && hwm_fullscreen_probe_count<8) {
-        hwm_fullscreen_probes[hwm_fullscreen_probe_count++]=w->id;
-        w->strip_fullscreen_probe=true;
-    }
-    return !w->strip_fullscreen_probe;
+    hwm_fullscreen_defer(w);
+    // If all slots are occupied, retry next frame after the queue drains.
+    // Capacity does not tell us whether this is a normal window.
+    return false;
 }
 
 /* The tile leaves the plane, keeping the world rect it returns to. */
@@ -71,7 +101,7 @@ static void hwm_fullscreen_leave(struct window *w,struct view *view)
     hwm_plane_abort_interaction(w,HWM_PLANE_INTERRUPT_FULLSCREEN);
     // A zoomed-out tile must not carry its scale onto the fullscreen Space.
     (void)hwm_plane_reset_transform(w);
-    w->strip_size_pending=false; w->strip_native_resize_pending=false; w->strip_native_move_pending=false;
+    w->strip_size_pending=false; w->strip_native_resize_pending=false; w->strip_native_move_pending=w->strip_native_move_confirmed=false;
     w->strip_fullscreen_probe=false;
     // Leaving fullscreen must read as a change of frame to the engine.
     CGRect actual=CGRectNull;
@@ -91,25 +121,32 @@ static void hwm_fullscreen_leave(struct window *w,struct view *view)
 static bool hwm_fullscreen_began(struct window *w,struct view *view)
 {
     if(!w || !view || view->layout!=VIEW_STRIP || w->strip_fullscreen_away) return false;
-    if(!hwm_fullscreen_frame_possible(w) || !window_is_fullscreen(w)) return false;
+    bool fullscreen=false;
+    if(!hwm_fullscreen_frame_possible(w) || !hwm_fullscreen_ask(w,&fullscreen) || !fullscreen) return false;
     hwm_fullscreen_leave(w,view);
     return true;
 }
 
 static void hwm_fullscreen_probe_drain(void)
 {
-    uint32_t probes[8]; int count=hwm_fullscreen_probe_count;
+    HWMFullscreenProbe probes[8]; int count=hwm_fullscreen_probe_count;
     memcpy(probes,hwm_fullscreen_probes,sizeof(*probes)*count); hwm_fullscreen_probe_count=0;
     for(int i=0;i<count;i++) {
-        struct window *w=window_manager_find_window(&g_window_manager,probes[i]);
-        if(!w || !w->strip_fullscreen_probe) continue;
+        struct window *w=window_manager_find_window(&g_window_manager,probes[i].id);
+        if(!w || w!=probes[i].identity || !w->strip_fullscreen_probe) continue;
         w->strip_fullscreen_probe=false;
         struct view *view=window_manager_find_managed_window(&g_window_manager,w);
-        if(!view || hwm_fullscreen_began(w,view)) continue;
-        // An ordinary window that happens to fill the display: adopt its size.
-        CGRect actual=CGRectNull;
-        if(SLSGetWindowBounds(g_connection,w->id,&actual)==kCGErrorSuccess && !CGRectIsNull(actual) && !hwm_window_left_strip(w))
-            w->strip_fullscreen_checked=actual.size;
+        if(!view || view->layout!=VIEW_STRIP || w->strip_fullscreen_away) continue;
+        CGRect before=CGRectNull,after=CGRectNull;
+        bool left=hwm_window_left_strip(w);
+        bool read=SLSGetWindowBounds(g_connection,w->id,&before)==kCGErrorSuccess && !CGRectIsNull(before);
+        bool possible=left || (read && hwm_frame_covers_display(before) && !hwm_fullscreen_checked_size(w,before.size));
+        bool fullscreen=false,answered=possible && hwm_fullscreen_ask(w,&fullscreen);
+        if(answered && fullscreen) { hwm_fullscreen_leave(w,view); continue; }
+        // The answer applies only to the size and Space sampled before AX.
+        if(answered && read && !left && !hwm_window_left_strip(w) &&
+           SLSGetWindowBounds(g_connection,w->id,&after)==kCGErrorSuccess && !CGRectIsNull(after) &&
+           CGSizeEqualToSize(before.size,after.size)) w->strip_fullscreen_checked=after.size;
         w->strip_transform_dirty=true;
     }
     hwm_wake();
@@ -128,6 +165,7 @@ static void horizontal_fullscreen_exited(struct window *w)
     // Not on a plane yet: kept away, so the sweep can still bring it back.
     if(!view || view->layout!=VIEW_STRIP) return;
     w->strip_fullscreen_away=false;
+    w->strip_fullscreen_checked=CGSizeZero; // A later entry needs a fresh check.
     CGRect world=w->strip_fullscreen_world;
     if(isfinite(world.origin.x) && isfinite(world.origin.y)) { w->strip_world_x=world.origin.x; w->strip_world_y=world.origin.y; }
     if(world.size.width>=100 && world.size.height>=100) { w->strip_width=world.size.width; w->strip_height=world.size.height; }
@@ -164,16 +202,21 @@ static bool hwm_fullscreen_return(struct window *w)
 {
     if(!w || !w->strip_fullscreen_away || !hwm_space) return false;
     struct view *view=window_manager_find_managed_window(&g_window_manager,w);
-    if(view && view->layout==VIEW_STRIP) { horizontal_fullscreen_exited(w); return true; }
     uint64_t sid=window_space(w->id);
-    if(!sid || !space_is_user(sid) || window_is_fullscreen(w)) return false;
+    bool fullscreen=false;
+    if(!sid || !space_is_user(sid) || !hwm_fullscreen_ask(w,&fullscreen) || fullscreen) return false;
+    if(view && view->layout==VIEW_STRIP) { horizontal_fullscreen_exited(w); return true; }
+    bool was_fullscreen=window_check_flag(w,WINDOW_FULLSCREEN);
     window_clear_flag(w,WINDOW_FULLSCREEN);
     // Minimized, hidden or floated meanwhile: no tile to return.
     if(!window_manager_should_manage_window(w)) { w->strip_fullscreen_away=false; return false; }
     int left=hwm_display_planes_for_display(&hwm_planes,w->strip_plane_display);
     uint64_t home=left>=0 ? hwm_planes.plane[left].space : hwm_planes_destination(w,sid);
     if(!home || !space_is_user(home)) home=hwm_space;
-    if(sid!=home) scripting_addition_move_window_to_space(home,w->id);
+    if(sid!=home && !scripting_addition_move_window_to_space(home,w->id)) {
+        if(was_fullscreen) window_set_flag(w,WINDOW_FULLSCREEN);
+        return false;
+    }
     view=space_manager_tile_window_on_space(&g_space_manager,w,home);
     window_manager_add_managed_window(&g_window_manager,w,view);
     if(!window_manager_find_managed_window(&g_window_manager,w)) return false;
@@ -186,7 +229,11 @@ static bool hwm_fullscreen_return(struct window *w)
  * fullscreen one; the plane takes over instead. */
 static void horizontal_fullscreen_returning(struct window *w)
 {
-    if(!w || window_manager_find_managed_window(&g_window_manager,w)) { horizontal_fullscreen_exited(w); return; }
+    if(!w) return;
+    if(window_manager_find_managed_window(&g_window_manager,w)) {
+        if(w->strip_fullscreen_away && !hwm_fullscreen_return(w)) hwm_wake();
+        return;
+    }
     if(!w->strip_fullscreen_away) {
         if(!window_manager_should_manage_window(w)) return;
         w->strip_fullscreen_away=true;
@@ -225,7 +272,10 @@ static void hwm_fullscreen_scan(void)
         if(!w) continue;
         struct view *home=window_manager_find_managed_window(&g_window_manager,w);
         if(w->strip_fullscreen_away) hwm_fullscreen_return(w);
-        else if(home && home->layout==VIEW_STRIP && hwm_window_left_strip(w) && window_is_fullscreen(w)) hwm_fullscreen_leave(w,home);
+        else if(home && home->layout==VIEW_STRIP && hwm_window_left_strip(w)) {
+            bool fullscreen=false;
+            if(hwm_fullscreen_ask(w,&fullscreen) && fullscreen) hwm_fullscreen_leave(w,home);
+        }
     }
 }
 
@@ -252,10 +302,19 @@ static void hwm_fullscreen_sweep(void)
         bool hidden=hwm_planes_hidden_now();
         if(atomic_load(&hwm_plane_hidden)!=hidden) { hwm_fullscreen_space_changed(); return; }
     }
+    static unsigned cursor;
+    unsigned total=0;
+    table_for(struct window *w,g_window_manager.window, { if(w->strip_fullscreen_away) ++total; })
+    if(!total) { cursor=0; return; }
+    unsigned start=cursor%total,index=0;
     uint32_t away[8]; int count=0;
     table_for(struct window *w,g_window_manager.window, {
-        if(w->strip_fullscreen_away && count<8) away[count++]=w->id;
+        if(w->strip_fullscreen_away) {
+            if((index+total-start)%total<8) away[count++]=w->id;
+            ++index;
+        }
     })
+    cursor=(start+(unsigned)count)%total;
     for(int i=0;i<count;i++) {
         struct window *w=window_manager_find_window(&g_window_manager,away[i]);
         if(w) hwm_fullscreen_return(w);

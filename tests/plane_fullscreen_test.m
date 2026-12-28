@@ -14,17 +14,19 @@ struct application { int pid; };
 struct window {
     uint32_t id; AXUIElementRef ref; uint8_t flags; CGRect frame; struct application *application;
     double strip_world_x,strip_world_y,strip_width,strip_height,strip_native_resize_until,strip_added;
-    bool strip_size_pending,strip_native_resize_pending,strip_native_move_pending,strip_transform_dirty,strip_full_width;
+    bool strip_size_pending,strip_native_resize_pending,strip_native_move_pending,strip_native_move_confirmed,strip_transform_dirty,strip_full_width;
     bool strip_fullscreen_away,strip_fullscreen_probe,strip_placed,strip_initialized;
     CGRect strip_fullscreen_world; CGSize strip_fullscreen_checked;
     uint32_t strip_plane_display;
 };
 
 /* The model: three windows on a 1710x1112 display, plane Space 1. */
-static struct window windows[3];
-static CGRect bounds[3];
-static uint64_t spaces[3];
-static bool ax_fullscreen[3],ax_settable[3]={true,true,true},managed[3];
+enum { TEST_WINDOWS=12 };
+static struct window windows[TEST_WINDOWS], replacement;
+static CGRect bounds[TEST_WINDOWS];
+static uint64_t spaces[TEST_WINDOWS];
+static bool ax_fullscreen[TEST_WINDOWS],ax_settable[TEST_WINDOWS],managed[TEST_WINDOWS];
+static int active_windows=3; static bool use_replacement,move_ok=true,change_during_ax,ax_fails;
 static int ax_queries,ax_sets,aborts,resets,untiles,retiles,layouts,cancels,menus;
 static CFBooleanRef ax_set_value;
 static NSString *last_hud;
@@ -46,12 +48,12 @@ static uint32_t hwm_preserve_focus_window; static double hwm_preserve_focus_unti
 static int g_space_manager,g_connection;
 static const CFStringRef kAXFullscreenAttribute=CFSTR("AXFullScreen");
 
-static int index_of(uint32_t id) { return id>=1 && id<=3 ? (int)id-1 : -1; }
-#define table_for(it,table,code) for(int table_i=0;table_i<3;table_i++) { it=&windows[table_i]; code; }
+static int index_of(uint32_t id) { return id>=1 && id<=TEST_WINDOWS ? (int)id-1 : -1; }
+#define table_for(it,table,code) for(int table_i=0;table_i<active_windows;table_i++) { it=&windows[table_i]; code; }
 static void window_set_flag(struct window *w,uint8_t f) { w->flags|=f; }
 static void window_clear_flag(struct window *w,uint8_t f) { w->flags&=~f; }
 static bool window_check_flag(struct window *w,uint8_t f) { return (w->flags&f)!=0; }
-static struct window *window_manager_find_window(void *m,uint32_t id) { (void)m; int i=index_of(id); return i<0?NULL:&windows[i]; }
+static struct window *window_manager_find_window(void *m,uint32_t id) { (void)m; int i=index_of(id); return i<0?NULL:use_replacement && id==1 ? &replacement : &windows[i]; }
 static struct view *window_manager_find_managed_window(void *m,struct window *w) { (void)m; return managed[w->id-1]?&plane:NULL; }
 static void window_manager_remove_managed_window(void *m,uint32_t id) { (void)m; managed[id-1]=false; }
 static void window_manager_add_managed_window(void *m,struct window *w,struct view *v) { (void)m; managed[w->id-1]=v!=NULL; }
@@ -59,18 +61,26 @@ static void space_manager_untile_window(struct view *v,struct window *w) { (void
 // Never the fullscreen Space: tiled there, a window was lost from the plane.
 static struct view *space_manager_tile_window_on_space(void *sm,struct window *w,uint64_t sid) { (void)sm; (void)w; assert(sid==hwm_space); ++retiles; return &plane; }
 static bool space_is_user(uint64_t sid) { return sid && sid!=7; }
-static bool scripting_addition_move_window_to_space(uint64_t sid,uint32_t wid) { ++moves; moved_to=sid; spaces[wid-1]=sid; return true; }
-static bool minimized[3];
+static bool space_is_fullscreen(uint64_t sid) { return sid==7; }
+static bool scripting_addition_move_window_to_space(uint64_t sid,uint32_t wid) { ++moves; moved_to=sid; if(move_ok) spaces[wid-1]=sid; return move_ok; }
+static bool minimized[TEST_WINDOWS];
 static bool window_manager_should_manage_window(struct window *w) { return !window_check_flag(w,WINDOW_FULLSCREEN) && !minimized[w->id-1]; }
 static uint64_t window_space(uint32_t id) { return spaces[id-1]; }
 static bool space_is_visible(uint64_t sid) { return sid==hwm_space ? plane_visible : !plane_visible; }
 static bool hwm_window_left_strip(struct window *w) { return hwm_space && window_space(w->id)!=hwm_space; }
 static CGError SLSGetWindowBounds(int c,uint32_t id,CGRect *out) { (void)c; *out=bounds[id-1]; return kCGErrorSuccess; }
-static bool window_is_fullscreen(struct window *w) { ++ax_queries; return ax_fullscreen[w->id-1]; }
+static bool window_is_fullscreen(struct window *w) { ++ax_queries; if(change_during_ax) bounds[w->id-1].size=CGSizeMake(1710,1112); return ax_fullscreen[w->id-1]; }
+static AXError mock_copy(AXUIElementRef e,CFStringRef a,CFTypeRef *value) {
+    (void)a; int i=(int)(intptr_t)e-1; ++ax_queries;
+    if(change_during_ax) bounds[i].size=CGSizeMake(1710,1112);
+    if(ax_fails) return kAXErrorCannotComplete;
+    *value=CFRetain(ax_fullscreen[i] ? kCFBooleanTrue : kCFBooleanFalse); return kAXErrorSuccess;
+}
 static AXError mock_settable(AXUIElementRef e,CFStringRef a,Boolean *out) { (void)a; *out=ax_settable[(int)(intptr_t)e-1]; return kAXErrorSuccess; }
 static AXError mock_set(AXUIElementRef e,CFStringRef a,CFTypeRef v) { (void)a; ++ax_sets; ax_set_value=(CFBooleanRef)v; ax_fullscreen[(int)(intptr_t)e-1]=CFBooleanGetValue(v); return kAXErrorSuccess; }
 #define AXUIElementIsAttributeSettable mock_settable
 #define AXUIElementSetAttributeValue mock_set
+#define AXUIElementCopyAttributeValue mock_copy
 static CGError mock_displays(CGPoint p,uint32_t max,CGDirectDisplayID *out,uint32_t *count) { (void)max; *count=CGRectContainsPoint(CGRectMake(0,0,1710,1112),p)?1:0; if(*count) *out=1; return kCGErrorSuccess; }
 static CGRect mock_display_bounds(CGDirectDisplayID d) { (void)d; return CGRectMake(0,0,1710,1112); }
 #define CGGetDisplaysWithPoint mock_displays
@@ -98,12 +108,13 @@ static void debug(const char *format,...) { (void)format; }
 
 static void reset(void)
 {
-    for(int i=0;i<3;i++) {
+    for(int i=0;i<TEST_WINDOWS;i++) {
         windows[i]=(struct window){.id=(uint32_t)i+1,.ref=(AXUIElementRef)(intptr_t)(i+1),.application=&app,
             .strip_world_x=400.0*i,.strip_world_y=20,.strip_width=500,.strip_height=600,.strip_placed=true,.strip_initialized=true};
         bounds[i]=CGRectMake(12+520*i,51,500,600); spaces[i]=1; ax_fullscreen[i]=false; ax_settable[i]=true; managed[i]=true; minimized[i]=false;
     }
     ax_queries=ax_sets=aborts=resets=untiles=retiles=layouts=cancels=menus=0;
+    active_windows=3; use_replacement=false; move_ok=true; change_during_ax=false; ax_fails=false;
     transitions=activations=moves=0; moved_to=0; g_process_manager.front_pid=0; g_mouse_state.window=NULL;
     hwm_planes=(HWMDisplayPlanes){.count=1,.display_count=1}; hwm_planes.plane[0]=(HWMDisplayPlane){.display=1,.space=1,.frame={0,0,1710,1112},.camera={0,0,1}};
     hwm_planes_pointer_hidden=false;
@@ -141,6 +152,11 @@ static void test_renderer_probe(void)
     reset();
     struct window *w=&windows[0];
     assert(hwm_fullscreen_frame_adoptable(w,CGRectMake(12,51,900,700)) && !hwm_fullscreen_probe_count);
+    assert(hwm_fullscreen_frame_adoptable(w,CGRectMake(4000,38,1710,1074)) && !hwm_fullscreen_probe_count);
+    // A saturated probe queue cannot authorize an unverified frame.
+    hwm_fullscreen_probe_count=8;
+    assert(!hwm_fullscreen_frame_adoptable(w,CGRectMake(0,38,1710,1074)) && !w->strip_fullscreen_probe);
+    hwm_fullscreen_probe_count=0;
     // Zoomed with Option and the green button: as large as fullscreen, but windowed.
     CGRect zoomed=CGRectMake(0,38,1710,1074); bounds[0]=zoomed;
     assert(!hwm_fullscreen_frame_adoptable(w,zoomed) && hwm_fullscreen_probe_count==1 && w->strip_fullscreen_probe);
@@ -158,6 +174,66 @@ static void test_renderer_probe(void)
     assert(!hwm_fullscreen_frame_adoptable(v,zoomed));
     hwm_fullscreen_probe_drain();
     assert(!managed[1] && v->strip_fullscreen_away && v->strip_width==500 && v->strip_height==600);
+}
+
+static void test_deferred_and_stale_probe(void)
+{
+    reset(); struct window *w=&windows[0];
+    hwm_fullscreen_defer(w); hwm_fullscreen_defer(w);
+    assert(hwm_fullscreen_probe_count==1 && !ax_queries); // No server or AX call.
+    hwm_fullscreen_probe_drain();
+    assert(!ax_queries && !w->strip_fullscreen_probe); // A small window needs no AX.
+
+    CGRect zoomed=CGRectMake(0,38,1710,1074); bounds[0]=zoomed;
+    assert(!hwm_fullscreen_frame_adoptable(w,zoomed));
+    ax_fails=true; hwm_fullscreen_probe_drain(); ax_fails=false;
+    assert(!hwm_fullscreen_checked_size(w,zoomed.size));
+    assert(!hwm_fullscreen_frame_adoptable(w,zoomed));
+    change_during_ax=true; hwm_fullscreen_probe_drain(); change_during_ax=false;
+    assert(ax_queries==2 && !hwm_fullscreen_checked_size(w,bounds[0].size));
+    ax_fullscreen[0]=true; // The new size was never verified.
+    assert(!hwm_fullscreen_frame_adoptable(w,bounds[0]));
+    hwm_fullscreen_probe_drain(); assert(w->strip_fullscreen_away && ax_queries==3);
+
+    reset(); w=&windows[0]; bounds[0]=zoomed;
+    assert(!hwm_fullscreen_frame_adoptable(w,zoomed));
+    replacement=*w; replacement.strip_fullscreen_probe=true; use_replacement=true;
+    hwm_fullscreen_probe_drain();
+    assert(!ax_queries && replacement.strip_fullscreen_probe); // Old ID is not the new object.
+}
+
+static void test_sweep_fairness_and_transfer_failure(void)
+{
+    reset(); hwm_fullscreen_sweep(); // Reset the sweep cursor with no away windows.
+    active_windows=TEST_WINDOWS;
+    for(int i=0;i<TEST_WINDOWS;i++) {
+        windows[i].strip_fullscreen_away=true; managed[i]=false;
+        spaces[i]=i<8 ? 7 : 1;
+    }
+    hwm_fullscreen_sweep();
+    assert(!managed[8] && !managed[11]);
+    hwm_fullscreen_sweep();
+    for(int i=8;i<TEST_WINDOWS;i++) assert(managed[i] && !windows[i].strip_fullscreen_away);
+
+    reset(); struct window *w=&windows[0]; managed[0]=false;
+    w->strip_fullscreen_away=true; window_set_flag(w,WINDOW_FULLSCREEN); spaces[0]=5;
+    move_ok=false; assert(!hwm_fullscreen_return(w));
+    assert(!managed[0] && w->strip_fullscreen_away && window_check_flag(w,WINDOW_FULLSCREEN) && !retiles);
+    move_ok=true; assert(hwm_fullscreen_return(w));
+    assert(managed[0] && !w->strip_fullscreen_away && spaces[0]==1 && retiles==1);
+
+    // A stale exit notification must not restore an already retiled window
+    // while it has re-entered fullscreen or is still on the fullscreen Space.
+    reset(); w=&windows[0]; w->strip_fullscreen_away=true;
+    spaces[0]=7; horizontal_fullscreen_returning(w);
+    assert(w->strip_fullscreen_away && !transitions);
+    spaces[0]=1; ax_fullscreen[0]=true; horizontal_fullscreen_returning(w);
+    assert(w->strip_fullscreen_away && !transitions);
+    ax_fails=true; horizontal_fullscreen_returning(w); ax_fails=false;
+    assert(w->strip_fullscreen_away && !transitions);
+    ax_fullscreen[0]=false; w->strip_fullscreen_checked=CGSizeMake(1710,1074);
+    horizontal_fullscreen_returning(w);
+    assert(!w->strip_fullscreen_away && CGSizeEqualToSize(w->strip_fullscreen_checked,CGSizeZero));
 }
 
 /* Leaving: the tile returns to its world rect at the restored size. */
@@ -282,7 +358,7 @@ static void test_toggle(void)
 int main(void)
 {
     @autoreleasepool {
-        test_enter(); test_renderer_probe(); test_exit(); test_exit_before_landing(); test_exit_never_tiled();
+        test_enter(); test_renderer_probe(); test_deferred_and_stale_probe(); test_sweep_fairness_and_transfer_failure(); test_exit(); test_exit_before_landing(); test_exit_never_tiled();
         test_space_change(); test_toggle();
         puts("plane fullscreen tests passed");
     }

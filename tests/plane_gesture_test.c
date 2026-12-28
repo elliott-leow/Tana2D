@@ -55,6 +55,23 @@ static void test_release_velocity(void) {
 }
 static void test_scroll_ownership(void) {
     HWMPlaneScrollOwnership s={0};
+    assert(hwm_scroll_route(&s,1,0,true)==HWM_SCROLL_DELIVER);
+    HWMScrollRetirement drop=hwm_scroll_retire(&s,2,0,true); // Paused during a pan.
+    assert(drop.abort && drop.consume);
+    assert(hwm_scroll_retire(&s,2,0,false).consume); // Resuming cannot rejoin mid-stream.
+    assert(hwm_scroll_retire(&s,4,0,false).consume);
+    assert(hwm_scroll_retire(&s,0,1,false).consume);
+    assert(hwm_scroll_retire(&s,0,3,false).consume);
+    assert(!hwm_scroll_retire(&s,0,0,true).consume); // An unrelated wheel stays native.
+    assert(hwm_scroll_route(&s,1,0,true)==HWM_SCROLL_DELIVER);
+    drop=hwm_scroll_retire(&s,8,0,true);
+    assert(drop.abort && drop.consume && !s.tracking);
+    assert(hwm_scroll_route(&s,1,0,true)==HWM_SCROLL_DELIVER);
+    drop=hwm_scroll_retire(&s,1,0,true); // Lost release, next gesture belongs to an app.
+    assert(drop.abort && !drop.consume && !s.tracking);
+    assert(hwm_scroll_route(&s,1,0,false)==HWM_SCROLL_PASS);
+    drop=hwm_scroll_retire(&s,2,0,true);
+    assert(!drop.abort && !drop.consume);
     assert(!hwm_plane_scroll_claim(&s,1,0,false));
     assert(!hwm_plane_scroll_claim(&s,2,0,true)); // Modifier pressed mid-app scroll.
     assert(!hwm_plane_scroll_claim(&s,4,0,true));

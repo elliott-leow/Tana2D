@@ -445,6 +445,36 @@ static BOOL tana_prepare_configuration(NSString *path, NSError **error)
 - (void)close:(id)sender;
 @end
 
+/* macOS attaches the Function flag to arrow and function key events even
+ * without a separate Fn chord. Preserve it for ordinary keys only. */
+static BOOL tana_key_has_implicit_function(unsigned short keyCode)
+{
+    static const unsigned short codes[]={123,124,125,126,122,120,99,118,96,97,98,100,101,109,103,111,105,107,113,106,64,79,80,90};
+    for (NSUInteger i=0;i<sizeof(codes)/sizeof(codes[0]);i++) if (codes[i]==keyCode) return YES;
+    return NO;
+}
+/* Arrow and function-key events carry Function even without a separate Fn
+ * press, so these chords cannot coexist reliably with their Fn variant. */
+static BOOL tana_bindings_overlap(TanaShortcutBinding *a, TanaShortcutBinding *b)
+{
+    if (!a || !b || a.keyCode!=b.keyCode) return NO;
+    NSUInteger mask=NSUIntegerMax;
+    if (tana_key_has_implicit_function(a.keyCode)) mask &= ~NSEventModifierFlagFunction;
+    return (a.modifiers & mask)==(b.modifiers & mask);
+}
+static NSArray *tana_recorded_keys(unsigned short keyCode, NSEventModifierFlags flags)
+{
+    NSMutableArray *keys=[NSMutableArray array];
+    if ((flags & NSEventModifierFlagFunction) && !tana_key_has_implicit_function(keyCode)) [keys addObject:@"fn"];
+    if (flags & NSEventModifierFlagControl) [keys addObject:@"ctrl"];
+    if (flags & NSEventModifierFlagOption) [keys addObject:@"alt"];
+    if (flags & NSEventModifierFlagShift) [keys addObject:@"shift"];
+    if (flags & NSEventModifierFlagCommand) [keys addObject:@"cmd"];
+    NSString *key=[tana_key_codes() allKeysForObject:@(keyCode)].firstObject;
+    [keys addObject:key ?: [NSString stringWithFormat:@"keycode:%hu",keyCode]];
+    return keys;
+}
+
 @implementation TanaSetup
 + (instancetype)shared { static TanaSetup *instance; if(!instance) instance=[TanaSetup new]; return instance; }
 - (void)build
@@ -470,14 +500,9 @@ static BOOL tana_prepare_configuration(NSString *path, NSError **error)
     /* A menu equivalent such as Command-W would close the window before
      * WebKit saw it. Capture it only while our recorder owns the keyboard. */
     [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
-        if(!self.recording || NSApp.keyWindow!=self.window || !(event.modifierFlags & NSEventModifierFlagCommand)) return event;
-        NSMutableArray *keys=[NSMutableArray array];
-        if(event.modifierFlags & NSEventModifierFlagControl) [keys addObject:@"ctrl"];
-        if(event.modifierFlags & NSEventModifierFlagOption) [keys addObject:@"alt"];
-        if(event.modifierFlags & NSEventModifierFlagShift) [keys addObject:@"shift"];
-        [keys addObject:@"cmd"];
-        NSString *key=[tana_key_codes() allKeysForObject:@(event.keyCode)].firstObject;
-        [keys addObject:key ?: [NSString stringWithFormat:@"keycode:%hu",event.keyCode]];
+        BOOL fnChord=(event.modifierFlags & NSEventModifierFlagFunction) && !tana_key_has_implicit_function(event.keyCode);
+        if(!self.recording || NSApp.keyWindow!=self.window || (!(event.modifierFlags & NSEventModifierFlagCommand) && !fnChord)) return event;
+        NSArray *keys=tana_recorded_keys(event.keyCode,event.modifierFlags);
         NSData *data=[NSJSONSerialization dataWithJSONObject:keys options:0 error:NULL];
         NSString *json=[[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] autorelease];
         [self.web evaluateJavaScript:[NSString stringWithFormat:@"preferences.capture(%@.join('+'))",json] completionHandler:nil];
@@ -855,9 +880,11 @@ static NSString *tana_other_manager_name(NSDictionary *s)
         id current;
         if([key hasPrefix:@"shortcut:"]) current=decoded[@"shortcuts"][[key substringFromIndex:9]];
         else if([key hasPrefix:@"displays."]) {
-            current=decoded[@"settings"];
-            for(NSString *part in [key componentsSeparatedByString:@"."])
-                current=[current isKindOfClass:NSDictionary.class] ? current[part] : nil;
+            NSArray *parts=[key componentsSeparatedByString:@"."];
+            NSDictionary *displays=decoded[@"settings"][@"displays"];
+            NSString *uuid=parts.count==3 ? tana_display_key(displays,parts[1]) : nil;
+            id options=[displays isKindOfClass:NSDictionary.class] && uuid ? displays[uuid] : nil;
+            current=[options isKindOfClass:NSDictionary.class] ? options[parts[2]] : nil;
         } else if([key hasPrefix:@"border."]) {
             id border=decoded[@"settings"][@"border"];
             current=[border isKindOfClass:NSDictionary.class] ? border[[key substringFromIndex:7]] : nil;
@@ -891,6 +918,7 @@ static NSString *tana_other_manager_name(NSDictionary *s)
         }
         if(ranges[key]) valid=[v isKindOfClass:NSNumber.class] && CFGetTypeID((CFTypeRef)v)!=CFBooleanGetTypeID() && isfinite([v doubleValue]) && [v doubleValue]>=[ranges[key][0] doubleValue] && [v doubleValue]<=[ranges[key][1] doubleValue];
         else if([flags containsObject:key]) valid=[v isKindOfClass:NSNumber.class] && CFGetTypeID((CFTypeRef)v)==CFBooleanGetTypeID();
+        else if([key isEqual:@"wheelZoomDirection"]) valid=[@[@"device",@"follow",@"reverse"] containsObject:v];
         else if([key isEqual:@"gestureActivation"]) valid=[@[@"fn",@"unmodified"] containsObject:v];
         else if([key isEqual:@"autofocus"]) valid=[@[@"off",@"pointer-movement",@"after-scroll"] containsObject:v];
         else if([@[@"pinchApps",@"mouseApps"] containsObject:key]) {
@@ -900,7 +928,7 @@ static NSString *tana_other_manager_name(NSDictionary *s)
         else if([@[@"border.active",@"border.activeEnd",@"border.inactive"] containsObject:key]) {
             double rgba[4]; valid=[v isKindOfClass:NSString.class] && TanaParseColor(v,rgba);
         }
-        if(v==NSNull.null && (ranges[key] || [flags containsObject:key] || [@[@"pinchApps",@"mouseApps",@"border.active",@"border.activeEnd",@"border.inactive",@"autofocus",@"gestureActivation"] containsObject:key])) valid=YES;
+        if(v==NSNull.null && (ranges[key] || [flags containsObject:key] || [@[@"pinchApps",@"mouseApps",@"border.active",@"border.activeEnd",@"border.inactive",@"autofocus",@"gestureActivation",@"wheelZoomDirection"] containsObject:key])) valid=YES;
         if(!valid) { self.message=[NSString stringWithFormat:@"Invalid value for %@. Nothing was saved.",key]; return NO; }
         NSMutableDictionary *dest=settings;
         NSString *field=key;
@@ -933,7 +961,7 @@ static NSString *tana_other_manager_name(NSDictionary *s)
         for (NSString *other in effective) {
             if ([other isEqual:key]) continue;
             TanaShortcutBinding *existing=tana_parse_binding(effective[other],other,modMask);
-            if (existing && existing.keyCode==candidate.keyCode && existing.modifiers==candidate.modifiers) { self.message=[NSString stringWithFormat:@"Shortcut %@ conflicts with %@. Nothing was saved.",key,other]; return NO; }
+            if (tana_bindings_overlap(existing,candidate)) { self.message=[NSString stringWithFormat:@"Shortcut %@ conflicts with %@. Nothing was saved.",key,other]; return NO; }
         }
         for (NSString *section in @[@"exec",@"jump"]) {
             NSDictionary *entries=[decoded[section] isKindOfClass:NSDictionary.class] ? decoded[section] : nil;
@@ -948,7 +976,7 @@ static NSString *tana_other_manager_name(NSDictionary *s)
                     if (![app isKindOfClass:NSString.class] || ![app length] || [app rangeOfString:@"\t"].location!=NSNotFound || (launch && ![launch isKindOfClass:NSString.class])) continue;
                 }
                 TanaShortcutBinding *existing=tana_parse_binding(text,section,modMask);
-                if (existing && existing.keyCode==candidate.keyCode && existing.modifiers==candidate.modifiers) {
+                if (tana_bindings_overlap(existing,candidate)) {
                     self.message=[NSString stringWithFormat:@"Shortcut %@ conflicts with %@ binding %@. Nothing was saved.",key,section,text]; return NO;
                 }
             }

@@ -61,6 +61,30 @@ static bool hwm_drag_native_recovering;
 static double hwm_drag_native_finish_deadline;
 static bool hwm_drag_native_finish_offer;
 
+/* Called on the event loop at the start of a direct pan, before the
+ * renderer's normal pending branch. A fresh pair wins; otherwise a confirmed
+ * drag uses its last accepted model point and never commits a snap. */
+static void hwm_drag_native_pending_pan(struct view *view,struct window *window,double now)
+{
+    if(!view || !window || !window->strip_native_move_pending) return;
+    if(!window->strip_native_move_confirmed) return;
+    CGRect native=CGRectNull,shown=CGRectNull;
+    double scale=window->strip_last_plane_scale;
+    if(scale>0 && hwm_drag_read_frames(window->id,&native,&shown)==1 &&
+       hwm_plane_rect_drawn(native) && hwm_plane_rect_drawn(shown)) {
+        CGRect bounds=hwm_bounds(view);
+        window->strip_world_x=window->strip_from_x=(shown.origin.x-bounds.origin.x)/scale+window->strip_last_offset;
+        window->strip_world_y=window->strip_from_y=(shown.origin.y-bounds.origin.y)/scale+window->strip_last_camera_y;
+        window->frame=native;
+        window->strip_width=window->strip_from_width=native.size.width;
+        window->strip_height=window->strip_from_height=native.size.height;
+        window->strip_last_frame=native; window->strip_last_frame.origin=shown.origin;
+    }
+    window->strip_start=now-hwm_duration;
+    window->strip_native_move_pending=false; window->strip_transform_dirty=true;
+    window->strip_native_move_confirmed=false;
+}
+
 static double hwm_drag_native_sampled_at=-10;
 static bool hwm_drag_native_sync(struct view *view,struct window *window)
 {
@@ -101,7 +125,7 @@ static bool hwm_drag_native_sync(struct view *view,struct window *window)
     CGPoint displayed=presented.origin;
     if(!isfinite(displayed.x) || !isfinite(displayed.y)) return false;
     hwm_drag_native_displayed=presented;
-    window->strip_native_move_pending=false;
+    window->strip_native_move_pending=false; window->strip_native_move_confirmed=false;
     /* A native drag is an observation session, including when AppKit has not
      * published its first move yet. A body selection must not become a drop.
      * Native anchors and displayed origins are independent; test both only
@@ -263,6 +287,7 @@ static void hwm_drag_native_finish_tick(struct view *view,struct window *window,
          * CGWindowList accepted a final displayed frame. Never snap an
          * unsampled native release. */
         window->strip_native_move_pending=!sampled;
+        window->strip_native_move_confirmed=!sampled && hwm_drag_native_moved;
         hwm_drag_complete(view,window,sampled);
     } else {
         hwm_wake();
@@ -275,7 +300,10 @@ static void hwm_drag_force_finalize(struct view *view,bool snap)
 {
     struct window *window=window_manager_find_window(&g_window_manager,hwm_drag_window);
     if(!window) { hwm_drag_native_finishing=false; hwm_drag_native_recovering=false; hwm_drag_native_recovered=false; hwm_drag_window=0; hwm_drag_native=false; return; }
-    if(hwm_drag_native) window->strip_native_move_pending=!hwm_drag_native_sync(view,window);
+    if(hwm_drag_native) {
+        window->strip_native_move_pending=!hwm_drag_native_sync(view,window);
+        window->strip_native_move_confirmed=window->strip_native_move_pending && hwm_drag_native_moved;
+    }
     hwm_drag_complete(view,window,snap);
 }
 

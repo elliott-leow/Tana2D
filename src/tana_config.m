@@ -160,6 +160,21 @@ static NSDictionary *tana_rule_properties(NSDictionary *raw, NSString *label, NS
     return out;
 }
 
+/* AppKit tags arrow and function keys with Function even without a
+ * separate Fn chord. Both spellings therefore claim the same physical key. */
+static BOOL tana_shortcut_implicit_fn(unsigned short code)
+{
+    static const unsigned short keys[]={123,124,125,126,122,120,99,118,96,97,98,100,101,109,103,111,105,107,113,106,64,79,80,90};
+    for (NSUInteger i=0;i<sizeof(keys)/sizeof(keys[0]);i++) if (keys[i]==code) return YES;
+    return NO;
+}
+static NSString *tana_shortcut_identity(TanaShortcutBinding *binding)
+{
+    NSUInteger modifiers=binding.modifiers;
+    if (tana_shortcut_implicit_fn(binding.keyCode)) modifiers &= ~NSEventModifierFlagFunction;
+    return [NSString stringWithFormat:@"%hu:%lu",binding.keyCode,(unsigned long)modifiers];
+}
+
 static void tana_add_binding(NSMutableDictionary *bindings, TanaShortcutBinding *binding, NSString *kind, NSString *text)
 {
     NSString *key=binding.action;
@@ -190,13 +205,13 @@ static TanaConfigSnapshot *tana_snapshot(NSDictionary *document, NSDictionary *d
         if (![action isKindOfClass:[NSString class]] || (pass && [claimed containsObject:action])) continue;
         id value=pass ? [defaults objectForKey:action] : [overrides objectForKey:action];
         if (!pass) [claimed addObject:action];
-        if (value==[NSNull null] || ([value isKindOfClass:[NSNumber class]] && ![value boolValue]) || ([value isKindOfClass:[NSString class]] && [tana_lower(value) isEqual:@"disabled"])) continue;
+        if (value==[NSNull null] || ([value isKindOfClass:[NSNumber class]] && CFGetTypeID((CFTypeRef)value)==CFBooleanGetTypeID() && ![value boolValue]) || ([value isKindOfClass:[NSString class]] && [tana_lower(value) isEqual:@"disabled"])) continue;
         TanaShortcutBinding *binding=tana_parse_binding(value,action,mod);
         /* An unreadable override must not silently unbind the action: say so
          * and fall back to the default binding in the second pass. */
         if (!binding) { if (!pass) { [claimed removeObject:action]; [diagnostics addObject:[NSString stringWithFormat:@"shortcut \"%@\" has an unreadable binding \"%@\"",action,value]]; } continue; }
-        NSString *key=[NSString stringWithFormat:@"%hu:%lu",[binding keyCode],(unsigned long)[binding modifiers]];
-        if ([used containsObject:key]) { [conflicts addObject:action]; [diagnostics addObject:[NSString stringWithFormat:@"shortcut \"%@\" duplicates another binding (%@)",action,TanaBindingDescription(binding)]]; continue; }
+        NSString *key=tana_shortcut_identity(binding);
+        if ([used containsObject:key]) { [conflicts addObject:action]; [diagnostics addObject:[NSString stringWithFormat:@"shortcut \"%@\" duplicates another binding (%@)",action,TanaBindingDescription(binding)]]; if (!pass) [claimed removeObject:action]; continue; }
         [used addObject:key]; [bindings setObject:binding forKey:action];
     }
     /* "exec": { "<binding>": "<shell command>" } runs a command from a key. */
@@ -207,7 +222,7 @@ static TanaConfigSnapshot *tana_snapshot(NSDictionary *document, NSDictionary *d
         NSString *action=[@"exec:" stringByAppendingString:command];
         TanaShortcutBinding *binding=tana_parse_binding(text,action,mod);
         if (!binding) { [diagnostics addObject:[NSString stringWithFormat:@"exec has an unreadable binding \"%@\"",text]]; continue; }
-        NSString *key=[NSString stringWithFormat:@"%hu:%lu",[binding keyCode],(unsigned long)[binding modifiers]];
+        NSString *key=tana_shortcut_identity(binding);
         if ([used containsObject:key]) { [diagnostics addObject:[NSString stringWithFormat:@"exec binding \"%@\" duplicates another binding",text]]; continue; }
         [used addObject:key]; tana_add_binding(bindings,binding,@"exec",text);
     }
@@ -221,7 +236,7 @@ static TanaConfigSnapshot *tana_snapshot(NSDictionary *document, NSDictionary *d
         NSString *action=[NSString stringWithFormat:@"jump:%@\t%@",app,launch ?: @""];
         TanaShortcutBinding *binding=tana_parse_binding(text,action,mod);
         if (!binding) { [diagnostics addObject:[NSString stringWithFormat:@"jump has an unreadable binding \"%@\"",text]]; continue; }
-        NSString *key=[NSString stringWithFormat:@"%hu:%lu",[binding keyCode],(unsigned long)[binding modifiers]];
+        NSString *key=tana_shortcut_identity(binding);
         if ([used containsObject:key]) { [diagnostics addObject:[NSString stringWithFormat:@"jump binding \"%@\" duplicates another binding",text]]; continue; }
         [used addObject:key]; tana_add_binding(bindings,binding,@"jump",text);
     }
@@ -316,9 +331,13 @@ static BOOL tana_file_absent(NSString *path)
         if (!settings) settings=[NSMutableDictionary dictionary];
         [settings setObject:value forKey:key]; [next setObject:settings forKey:@"settings"];
         NSData *data=[NSJSONSerialization dataWithJSONObject:next options:NSJSONWritingPrettyPrinted error:error];
-        if (!data || !tana_private_atomic_write(_path,data,error)) { [next release]; return NO; }
-        TanaConfigSnapshot *snapshot=tana_snapshot(next,_defaultShortcuts);
-        [_document release]; _document=next; [_snapshot release]; _snapshot=[snapshot retain];
+        /* Detach nested mutable values supplied by the caller. A snapshot can
+         * outlive the caller and is shared with event-processing threads. */
+        NSDictionary *saved=data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:error] : nil;
+        if (!saved || !tana_private_atomic_write(_path,data,error)) { [next release]; return NO; }
+        TanaConfigSnapshot *snapshot=tana_snapshot(saved,_defaultShortcuts);
+        [_document release]; _document=[saved mutableCopy]; [next release];
+        [_snapshot release]; _snapshot=[snapshot retain];
         return YES;
     }
 }

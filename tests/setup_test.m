@@ -34,6 +34,15 @@ static NSArray *hwm_pinch_default_apps(void) { return @[@"com.apple.Maps"]; }
 int main(void)
 {
     @autoreleasepool {
+        TanaShortcutBinding *plainF=tana_parse_binding(@"f11",@"a",0);
+        TanaShortcutBinding *fnF=tana_parse_binding(@"fn+f11",@"b",0);
+        TanaShortcutBinding *plainA=tana_parse_binding(@"cmd+a",@"a",0);
+        TanaShortcutBinding *fnA=tana_parse_binding(@"cmd+fn+a",@"b",0);
+        assert(tana_bindings_overlap(plainF,fnF) && !tana_bindings_overlap(plainA,fnA));
+        NSArray *fnKeys=tana_recorded_keys(0,NSEventModifierFlagFunction|NSEventModifierFlagCommand);
+        assert(([fnKeys isEqual:@[@"fn",@"cmd",@"a"]]));
+        assert(([tana_recorded_keys(123,NSEventModifierFlagFunction|NSEventModifierFlagCommand) isEqual:@[@"cmd",@"left"]]));
+        assert(([tana_recorded_keys(103,NSEventModifierFlagFunction|NSEventModifierFlagCommand) isEqual:@[@"cmd",@"f11"]]));
         NSString *testDir=[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
         NSString *testPath=[testDir stringByAppendingPathComponent:@"config.json"];
         [NSFileManager.defaultManager createDirectoryAtPath:testDir withIntermediateDirectories:YES attributes:nil error:NULL];
@@ -62,18 +71,40 @@ int main(void)
         assert([[shortcutSnapshot actionForKeyCode:6 modifiers:NSEventModifierFlagControl|NSEventModifierFlagOption] isEqual:@"redo"]);
         [shortcutSnapshot release];
         [@"{\"settings\":{\"border\":{\"radius\":9}},\"appRules\":{\"example\":{\"floating\":true}}}" writeToFile:testPath atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+        before=[NSData dataWithContentsOfFile:testPath];
+        assert((![editor savePreferences:@{@"settings":@{},@"shortcuts":@{@"commands":@"fn+f11"}} path:testPath]));
+        assert([before isEqual:[NSData dataWithContentsOfFile:testPath]]);
+        /* UUIDs are case-insensitive even if edited by hand. */
+        NSString *displayID=NSUUID.UUID.UUIDString;
+        NSString *lower=displayID.lowercaseString;
+        NSDictionary *caseConfig=@{@"settings":@{@"displays":@{lower:@{@"wheelGain":@1.7,@"pointerHighlight":@"off"}}}};
+        NSData *caseData=[NSJSONSerialization dataWithJSONObject:caseConfig options:0 error:NULL];
+        assert([caseData writeToFile:testPath atomically:YES]);
+        TanaConfig *caseReader=[[[TanaConfig alloc] initWithPath:testPath defaultShortcuts:@{}] autorelease];
+        assert([caseReader reload:NULL]); TanaConfigSnapshot *caseSnapshot=[caseReader copySnapshot];
+        assert(tana_display_number(caseSnapshot,displayID,@"wheelGain",1)==1.7);
+        assert(tana_display_indicator(caseSnapshot,displayID)==TanaLocatorOff); [caseSnapshot release];
+        NSString *casePath=[NSString stringWithFormat:@"displays.%@.wheelGain",displayID];
+        assert(([editor savePreferences:@{@"settings":@{casePath:@2},@"shortcuts":@{},@"originals":@{casePath:@1.7}} path:testPath]));
+        NSDictionary *caseSaved=[NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:testPath] options:0 error:NULL];
+        assert([caseSaved[@"settings"][@"displays"] count]==1 && [caseSaved[@"settings"][@"displays"][lower][@"wheelGain"] intValue]==2);
+        assert(([editor savePreferences:@{@"settings":@{casePath:NSNull.null},@"shortcuts":@{},@"originals":@{casePath:@2}} path:testPath]));
+        caseSaved=[NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:testPath] options:0 error:NULL];
+        assert(!caseSaved[@"settings"][@"displays"][lower][@"wheelGain"] && [caseSaved[@"settings"][@"displays"][lower][@"pointerHighlight"] isEqual:@"off"]);
+        [@"{\"settings\":{\"border\":{\"radius\":9}},\"appRules\":{\"example\":{\"floating\":true}}}" writeToFile:testPath atomically:YES encoding:NSUTF8StringEncoding error:NULL];
         /* The same monitor can return with a new display number. Overrides
          * follow its UUID, inherit untouched keys and reset independently. */
         NSString *first=NSUUID.UUID.UUIDString,*second=NSUUID.UUID.UUIDString;
         NSString *zoom=[NSString stringWithFormat:@"displays.%@.wheelGain",first];
         NSString *delay=[NSString stringWithFormat:@"displays.%@.edgePanDelay",second];
         NSString *highlight=[NSString stringWithFormat:@"displays.%@.pointerHighlight",first];
-        NSDictionary *patch=@{@"settings":@{zoom:@1.8,delay:@0.7,highlight:@"off",@"wheelGain":@1.2,@"motionStrength":@.8,
+        NSDictionary *patch=@{@"settings":@{zoom:@1.8,delay:@0.7,highlight:@"off",@"wheelGain":@1.2,@"wheelZoomDirection":@"reverse",@"motionStrength":@.8,
                                              @"autofocus":@"after-scroll",@"border.enabled":@NO,@"border.radius":@40},@"shortcuts":@{}};
         assert([editor savePreferences:patch path:testPath]);
         TanaConfig *configReader=[[[TanaConfig alloc] initWithPath:testPath defaultShortcuts:hwm_default_shortcuts()] autorelease];
         assert([configReader reload:NULL]);
         TanaConfigSnapshot *live=[configReader copySnapshot];
+        assert([[live valueAt:@"wheelZoomDirection"] isEqual:@"reverse"]);
         assert(tana_display_number(live,first,@"wheelGain",1)==1.8 && tana_display_number(live,second,@"wheelGain",1)==1.2);
         assert(tana_display_number(live,first,@"edgePanDelay",.18)==.18 && tana_display_number(live,second,@"edgePanDelay",.18)==.7);
         assert(tana_display_indicator(live,first)==TanaLocatorOff && tana_display_indicator(live,second)==TanaLocatorEntry);
@@ -84,7 +115,7 @@ int main(void)
         (void)tana_locator_configure; (void)tana_locator_sample;
         [live release];
         before=[NSData dataWithContentsOfFile:testPath];
-        for(NSDictionary *bad in @[@{@"mouseApps":@[@"bad id"]},@{@"mouseApps":@[@1]},@{@"mouseApps":@"bad"},@{zoom:@4},@{delay:@YES},@{highlight:@1},@{@"displays.unknown.wheelGain":@1},@{@"border.radius":@41}]) {
+        for(NSDictionary *bad in @[@{@"wheelZoomDirection":@"bad"},@{@"wheelZoomDirection":@1},@{@"mouseApps":@[@"bad id"]},@{@"mouseApps":@[@1]},@{@"mouseApps":@"bad"},@{zoom:@4},@{delay:@YES},@{highlight:@1},@{@"displays.unknown.wheelGain":@1},@{@"border.radius":@41}]) {
             assert(![editor savePreferences:(@{@"settings":bad,@"shortcuts":@{}}) path:testPath]);
             assert([before isEqual:[NSData dataWithContentsOfFile:testPath]]);
         }

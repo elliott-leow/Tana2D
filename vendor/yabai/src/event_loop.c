@@ -369,6 +369,7 @@ static EVENT_HANDLER(APPLICATION_OBSERVED)
 static EVENT_HANDLER(APPLICATION_TERMINATED)
 {
     struct process *process = context;
+    horizontal_gesture_app_exited(process->pid);
     struct application *application = window_manager_find_application(&g_window_manager, process->pid);
 
     if (!application) {
@@ -401,7 +402,7 @@ static EVENT_HANDLER(APPLICATION_TERMINATED)
             continue;
         }
 
-        horizontal_removing(window,true);
+        horizontal_destroying(window,true);
         struct view *view = window_manager_find_managed_window(&g_window_manager, window);
         if (view) {
 
@@ -793,7 +794,7 @@ static EVENT_HANDLER(WINDOW_DESTROYED)
 
     debug("%s: %s %d\n", __FUNCTION__, window->application ? window->application->name : "<unknown>", window->id);
 
-    EVENT_SECTION("horizontal_removing", horizontal_removing(window,false));
+    EVENT_SECTION("horizontal_removing", horizontal_destroying(window,false));
     struct view *view = window_manager_find_managed_window(&g_window_manager, window);
     if (view) {
         EVENT_SECTION("untile", space_manager_untile_window(view, window));

@@ -125,7 +125,7 @@ static double hwm_swipe_gain = 1.15; // Strip travel per unit of finger travel.
 static double hwm_pinch_gain = 1.35; // Zoom (in log scale) per unit of trackpad magnification.
 static int hwm_focus_follow = 2; // After the strip is moved: 0 leave focus, 1 focus the window brought to the centre, 2 the one under the pointer.
 static void hwm_focus_follow_to(struct view *view,double offset);
-static bool hwm_scroll_pan_held;
+static _Atomic bool hwm_scroll_interrupt;
 static bool hwm_settle_pending; // A wheel pan has no release event; settle when it goes quiet.
 static uint32_t hwm_nav_window; // Keyboard navigation cursor; leads the reported focus.
 static double hwm_nav_time;
@@ -204,6 +204,7 @@ static uint64_t hwm_pinch_present_generation;
 static void hwm_workspace_cancel(void)
 {
     hwm_middle_cancel();
+    atomic_store(&hwm_scroll_interrupt,true);
     atomic_store(&hwm_spring_active,false);
     hwm_click_history_reset();
     if(atomic_exchange(&hwm_workspace_browsing,false)) hwm_menu_status();
@@ -1358,7 +1359,10 @@ static void horizontal_tick(void)
     EVENT_SECTION("guides", hwm_guide_tick(view,start));
     EVENT_SECTION("reveals", hwm_visibility_flush_reveals());
     if(hwm_alpha_resync && hwm_backend_ok) EVENT_SECTION("alpha_resync", hwm_alpha_resync_flush());
-    if(hwm_fullscreen_probe_count) { EVENT_SECTION("fullscreen_probe", hwm_fullscreen_probe_drain()); active=true; }
+    if(hwm_fullscreen_probe_count) {
+        if(!hwm_mouse_pan_active(start)) EVENT_SECTION("fullscreen_probe", hwm_fullscreen_probe_drain());
+        active=true;
+    }
     segment=hwm_prof_mark(HWM_PROF_RELEASE,segment);
     hwm_zoom_hover_tick(); // Its menu, popup and focus checks name themselves.
     hwm_prof_mark(HWM_PROF_HOVER,segment);
@@ -1406,12 +1410,12 @@ static void horizontal_tick(void)
         if(hwm_budget_defer(hwm_now(),&save_deferred_since,pressure,.25)) active=true;
         else EVENT_SECTION("save_state", hwm_ipc_layout(view); hwm_save_state());
     } else if(!hwm_state_pending) save_deferred_since=0;
-    // A busy helper may have held the last zoom frame, including its
-    // reveals. Keep servicing it even if the camera and labels are still.
-    if(!active && hwm_backend_ok && (hwm_sa_plane_carried || hwm_sa_plane_pending_count)) {
+    // A busy helper may still hold the newest position. A stationary grab
+    // keeps the clock active even when rendering opens no new batch.
+    if(hwm_backend_ok && (hwm_sa_plane_carried || hwm_sa_plane_pending_count)) {
         scripting_addition_batch_begin();
         if(!scripting_addition_batch_end_deferred()) hwm_batch_failed();
-        if(hwm_sa_plane_carried || hwm_sa_plane_pending_count) { active=true; hwm_tick_reason="delivery"; }
+        if(!active && (hwm_sa_plane_carried || hwm_sa_plane_pending_count)) { active=true; hwm_tick_reason="delivery"; }
     }
     if (hwm_planes_paint_until) EVENT_SECTION("planes_paint", hwm_planes_paint_step(render_pending,start));
     double elapsed = (hwm_now()-start)*1000;
@@ -1457,6 +1461,7 @@ static void hwm_hold_focus(void)
 static void horizontal_cancel_automatic_focus(void)
 {
     hwm_focus_after_scroll=false;
+    hwm_hover_reset();
     hwm_focus_queue_cancel_automatic(&hwm_nav_window, &hwm_nav_pending, &hwm_nav_automatic);
 }
 static bool horizontal_hover_allowed(CGPoint point)
@@ -1532,7 +1537,7 @@ static int hwm_underlap_count; // Defined with the rest of menu_bar_underlap.m.
 static void horizontal_removing(struct window *window, bool whole_app)
 {
     if (!hwm_ready || !window) return;
-    hwm_group_forget(window->id); hwm_snap_index_invalidate();
+    hwm_snap_index_invalidate();
     hwm_plane_abort_interaction(window,HWM_PLANE_INTERRUPT_DESTROY);
     /* A window whose document tag Tana2D held is gone with it: left counted,
      * the housekeeping sweep kept scanning the window table at rest. */
@@ -1955,15 +1960,23 @@ static bool horizontal_event(CGEventType type, CGEventRef event)
         hwm_guard_up(&hwm_input_guard,hwm_now());
     if(type==kCGEventKeyDown && !(CGEventGetFlags(event)&(kCGEventFlagMaskCommand|kCGEventFlagMaskControl)))
         atomic_store(&hwm_input_guard.typed_until,hwm_now()+.42);
-    if(type==kCGEventLeftMouseDown) hwm_click_native_pending=0;
-    if(type==kCGEventLeftMouseUp && hwm_click_native_pending) {
-        hwm_click_interaction(hwm_click_native_pending,hwm_now()); hwm_click_native_pending=0;
-    }
+    if(type==kCGEventLeftMouseDown || type==kCGEventTapDisabledByTimeout || type==kCGEventTapDisabledByUserInput)
+        hwm_click_native_cancel(false);
+    if(type==kCGEventKeyDown && CGEventGetIntegerValueField(event,kCGKeyboardEventKeycode)==53)
+        hwm_click_native_cancel(true);
+    if(type==kCGEventLeftMouseUp) hwm_plane_native_click_finish();
     if(type==kCGEventLeftMouseDown || type==kCGEventRightMouseDown || type==kCGEventOtherMouseDown ||
        type==kCGEventLeftMouseDragged || type==kCGEventRightMouseDragged || type==kCGEventOtherMouseDragged) {
         atomic_store(&hwm_pinch_interrupt_timestamp,CGEventGetTimestamp(event));
         atomic_fetch_add(&hwm_pinch_interrupt_generation,1);
         atomic_store(&hwm_contact_pinch_system,0);
+    }
+    // Complete a held application down before forwarding a chorded button.
+    if(hwm_plane_content_down && (type==kCGEventRightMouseDown || type==kCGEventOtherMouseDown)) {
+        if(hwm_plane_pick_event(type,event)) return true;
+        atomic_store(&hwm_plane_tap_captured,false);
+        atomic_store(&hwm_plane_tap_aborted_up_pending,false);
+        return false;
     }
     // Finish an owned press even if the cursor leaves the display or the
     // manager is paused. A fresh down also retires a lost release.
@@ -1974,10 +1987,7 @@ static bool horizontal_event(CGEventType type, CGEventRef event)
        CGEventGetIntegerValueField(event,kCGMouseEventButtonNumber)==kCGMouseButtonCenter) {
         if(type==kCGEventOtherMouseDown) hwm_middle_clear();
         else if(hwm_middle.down) {
-            if(type==kCGEventOtherMouseUp) return hwm_middle_release();
-            CGPoint delta;
-            if(hwm_middle_motion(CGEventGetLocation(event),&delta)) hwm_middle_enqueue(delta);
-            return true;
+            return hwm_middle_update(CGEventGetLocation(event),type==kCGEventOtherMouseUp);
         }
     }
     if(atomic_load(&hwm_resize_captured) && hwm_plane_resize_event(type,event)) {
@@ -2002,10 +2012,23 @@ static bool horizontal_event(CGEventType type, CGEventRef event)
             return true;
         }
     }
-    // Native setup and palette editing must keep ordinary app keyboard/mouse behavior.
-    if(NSApp.keyWindow && (NSApp.keyWindow==[TanaSetup shared].window || NSApp.keyWindow==[TanaPalette shared].panel)) {
-        return false;
+    // Finish our own stream before allowing unrelated events to pass through.
+    static HWMPlaneScrollOwnership ownership;
+    bool editing=NSApp.keyWindow && (NSApp.keyWindow==[TanaSetup shared].window || NSApp.keyWindow==[TanaPalette shared].panel);
+    if(type==kCGEventScrollWheel) {
+        int phase=(int)CGEventGetIntegerValueField(event,kCGScrollWheelEventScrollPhase);
+        int momentum=(int)CGEventGetIntegerValueField(event,kCGScrollWheelEventMomentumPhase);
+        bool blocked=editing || hwm_paused || hwm_suspended || atomic_load(&hwm_plane_hidden) ||
+            hwm_overview_active || mission_control_is_active() ||
+            (!hwm_plane_select_click && [NSRunLoop.currentRunLoop.currentMode isEqualToString:NSEventTrackingRunLoopMode]);
+        bool interrupted=atomic_exchange(&hwm_scroll_interrupt,false) || blocked ||
+            (atomic_load(&hwm_contact_pinch_state)==2 && !hwm_pinch_button_down());
+        HWMScrollRetirement retired=hwm_scroll_retire(&ownership,phase,momentum,interrupted);
+        if(retired.abort) event_loop_post(&g_event_loop,HORIZONTAL_INPUT,NULL,HWM_PAN_ABORT);
+        if(retired.consume) return true;
+        if(blocked) return false;
     }
+    if(editing && type!=kCGEventTapDisabledByTimeout && type!=kCGEventTapDisabledByUserInput) return false;
     if(hwm_overview_active && (type==kCGEventKeyDown || type==kCGEventKeyUp) &&
        (CGEventGetFlags(event)&(kCGEventFlagMaskControl|kCGEventFlagMaskAlternate))==(kCGEventFlagMaskControl|kCGEventFlagMaskAlternate)) return false;
     // Let the engine's own Space-recovery gesture reach Dock.
@@ -2217,7 +2240,6 @@ static bool horizontal_event(CGEventType type, CGEventRef event)
         }
     }
     if(type==kCGEventScrollWheel) {
-        static HWMPlaneScrollOwnership ownership;
         int phase=(int)CGEventGetIntegerValueField(event,kCGScrollWheelEventScrollPhase);
         int momentum=(int)CGEventGetIntegerValueField(event,kCGScrollWheelEventMomentumPhase);
         CGEventFlags flags=CGEventGetFlags(event);
@@ -2337,7 +2359,11 @@ static bool horizontal_event(CGEventType type, CGEventRef event)
 
 static void hwm_scroll_pan_finish(bool cancelled)
 {
-    if(cancelled) hwm_settle_pending=hwm_scroll_pan_held=false;
+    if(cancelled) {
+        hwm_settle_pending=hwm_scroll_pan_held=false;
+        hwm_scroll_pan_until=0;
+        return;
+    }
     if(!hwm_scroll_pan_held) return;
     hwm_scroll_pan_held=false;
     hwm_scroll_pan_until=hwm_now()+.09;
@@ -2619,9 +2645,13 @@ static void horizontal_input(void *context, int action)
         hwm_last_input=now; CFRelease(event); return;
     }
     if (CGEventGetType(event) == kCGEventScrollWheel) {
+        if(hwm_suspended || hwm_overview_active || atomic_load(&hwm_plane_hidden) || mission_control_is_active()) {
+            hwm_scroll_pan_finish(true);
+            CFRelease(event); return;
+        }
         double dx = CGEventGetDoubleValueField(event,kCGScrollWheelEventPointDeltaAxis2);
         double dy = CGEventGetDoubleValueField(event,kCGScrollWheelEventPointDeltaAxis1);
-        double steps=hwm_mouse_wheel_steps(event);
+        double steps=hwm_mouse_zoom_steps(event);
         if(steps || (CGEventGetFlags(event)&kCGEventFlagMaskCommand)) {
             CGPoint pointer=CGEventGetLocation(event);
             if(steps && !hwm_overview_active && !hwm_planes_drag_elsewhere(pointer))
@@ -2703,6 +2733,15 @@ static bool hwm_place(struct view *view,uint32_t source,uint32_t target,HStripPl
     free(items); return valid;
 }
 #include "strip_workflow.m"
+/* Close requests can be refused and ordering out can be temporary. Only a
+ * confirmed destroy or app exit retires identity-based window state. */
+static void horizontal_destroying(struct window *window,bool whole_app)
+{
+    if(!window) return;
+    hwm_group_forget(window->id);
+    hwm_workflow_window_removed(window);
+    horizontal_removing(window,whole_app);
+}
 #include "strip_extras.m"
 
 /* A title-bar drag is reported in display points while a zoomed tile lives in
@@ -2982,7 +3021,7 @@ static void horizontal_command(FILE *rsp, char *message)
     }
     if(token_equals(command,"config-status")) {
         TanaConfigSnapshot *snapshot=[hwm_config copySnapshot];
-        NSData *json=[NSJSONSerialization dataWithJSONObject:@{@"path":hwm_config.path,@"motionStrength":@(snapshot.motionStrength),@"effectiveMotionStrength":@(hwm_motion_scale),@"showStripMap":@(snapshot.showStripMap),@"autofocus":g_window_manager.ffm_mode==FFM_DISABLED?@"off":hwm_pointer_focus?@"pointer-movement":@"after-scroll",@"workspaceBrowsing":@(atomic_load(&hwm_workspace_browsing)),@"mouseMode":@(atomic_load(&hwm_mouse_mode)),@"wheelGain":@(hwm_wheel_gain),@"edgePanDelay":@(hwm_edge_pan_delay),@"edgePanSensitivity":@(hwm_edge_pan_sensitivity),@"gestureActivation":atomic_load(&hwm_gesture_requires_fn)?@"fn":@"unmodified",@"shortcutConflicts":snapshot.shortcutConflicts,@"error":hwm_config.lastError ?: @"",@"problems":hwm_config_problems ?: @[],@"hotReload":@(hwm_hot_reload),@"snap":@(hwm_snap),@"border":@(hwm_border_on()),@"inactiveOpacity":@(hwm_inactive_alpha),@"windowDuration":@(hwm_duration)} options:0 error:NULL];
+        NSData *json=[NSJSONSerialization dataWithJSONObject:@{@"path":hwm_config.path,@"motionStrength":@(snapshot.motionStrength),@"effectiveMotionStrength":@(hwm_motion_scale),@"showStripMap":@(snapshot.showStripMap),@"autofocus":g_window_manager.ffm_mode==FFM_DISABLED?@"off":hwm_pointer_focus?@"pointer-movement":@"after-scroll",@"workspaceBrowsing":@(atomic_load(&hwm_workspace_browsing)),@"mouseMode":@(atomic_load(&hwm_mouse_mode)),@"wheelGain":@(hwm_wheel_gain),@"wheelZoomDirection":hwm_wheel_direction==HWM_WHEEL_REVERSE ? @"reverse" : hwm_wheel_direction==HWM_WHEEL_FOLLOW ? @"follow" : @"device",@"edgePanDelay":@(hwm_edge_pan_delay),@"edgePanSensitivity":@(hwm_edge_pan_sensitivity),@"gestureActivation":atomic_load(&hwm_gesture_requires_fn)?@"fn":@"unmodified",@"shortcutConflicts":snapshot.shortcutConflicts,@"error":hwm_config.lastError ?: @"",@"problems":hwm_config_problems ?: @[],@"hotReload":@(hwm_hot_reload),@"snap":@(hwm_snap),@"border":@(hwm_border_on()),@"inactiveOpacity":@(hwm_inactive_alpha),@"windowDuration":@(hwm_duration)} options:0 error:NULL];
         fwrite(json.bytes,1,json.length,rsp); fputc('\n',rsp); [snapshot release]; return;
     }
     if(token_equals(command,"profile") || token_equals(command,"profile-reset")) {

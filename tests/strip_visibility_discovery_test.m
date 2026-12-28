@@ -14,6 +14,8 @@ static uint32_t listed_wid=2;
 static bool hwm_borders_external,hwm_overview_active,hwm_plane_fit_active,hwm_backend_ok=true;
 static uint64_t hwm_move_failures;
 static uint32_t hwm_drag_window;
+static bool direct_pan;
+static bool hwm_mouse_pan_active(double now) { (void)now; return direct_pan; }
 static float alpha[5]={0,1,.8,.7,.6};
 static dispatch_block_t scheduled_work;
 
@@ -59,7 +61,11 @@ int main(void)
         scheduled_work(); [scheduled_work release]; scheduled_work=nil;
         assert(desktop_scans==1 && wakes==1);
         listed_wid=3; /* Published data is immutable, not a borrowed desktop list. */
+        direct_pan=true;
         hwm_visibility_prepare(NULL,1.61);
+        assert(alpha[2]==.8f && !scheduled_work && atomic_load(&hwm_visibility_discovery_ready));
+        direct_pan=false;
+        hwm_visibility_prepare(NULL,1.62);
         assert(alpha[2]==0 && alpha[3]==.7f && !scheduled_work);
         /* Publication is consumed on the next frame, not delayed until the
          * next half-second discovery interval or another desktop scan. */

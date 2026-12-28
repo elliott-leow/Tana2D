@@ -45,6 +45,7 @@ static const double HWMOverviewHoverScale=1.035;
 - (void)setPills:(NSArray *)entries opacity:(double)opacity glide:(CFTimeInterval)glide;
 - (void)setSearch:(NSString *)search;
 - (HorizontalWindowOverview *)accessibilityOverview;
+- (void)invalidateAccessibilityCards;
 @end
 
 @interface HorizontalWindowOverview : NSObject {
@@ -128,7 +129,7 @@ static const double HWMOverviewHoverScale=1.035;
 @implementation HWMOverviewCardAccessibilityElement
 - (BOOL)isAccessibilityElement { return YES; }
 - (id)accessibilityRole { return NSAccessibilityButtonRole; }
-- (NSString *)accessibilityLabel { return [[self.view accessibilityOverview] accessibilityCardLabelAtIndex:self.index]; }
+- (NSString *)accessibilityLabel { return self.view ? [[self.view accessibilityOverview] accessibilityCardLabelAtIndex:self.index] : @"Window"; }
 - (NSString *)accessibilityHelp { return @"Press to focus this window"; }
 - (id)accessibilityParent { return self.view; }
 - (NSRect)accessibilityFrame { return [[self.view accessibilityOverview] accessibilityCardFrameAtIndex:self.index]; }
@@ -206,14 +207,20 @@ static BOOL hwm_overview_window_rect(NSDictionary *window, NSString *key, HWMOve
 {
     NSUInteger count=[_overview accessibilityCardCount];
     if (!_accessibilityCards || [_accessibilityCards count] != count) {
+        [self invalidateAccessibilityCards];
         NSMutableArray *cards=[NSMutableArray arrayWithCapacity:count];
         for (NSUInteger index=0U; index<count; ++index) {
             HWMOverviewCardAccessibilityElement *card=[[[HWMOverviewCardAccessibilityElement alloc] init] autorelease];
             card.view=self; card.index=index; [cards addObject:card];
         }
-        [_accessibilityCards release]; _accessibilityCards=[cards copy];
+        _accessibilityCards=[cards copy];
     }
     return _accessibilityCards;
+}
+- (void)invalidateAccessibilityCards
+{
+    for (HWMOverviewCardAccessibilityElement *card in _accessibilityCards) card.view=nil;
+    [_accessibilityCards release]; _accessibilityCards=nil;
 }
 - (NSArray *)accessibilitySelectedChildren
 {
@@ -359,7 +366,7 @@ static BOOL hwm_overview_window_rect(NSDictionary *window, NSString *key, HWMOve
 }
 - (void)mouseMoved:(NSEvent *)event { [_overview mouseAt:[self convertPoint:[event locationInWindow] fromView:nil]]; }
 - (void)mouseDown:(NSEvent *)event { [_overview clickAt:[self convertPoint:[event locationInWindow] fromView:nil]]; }
-- (void)dealloc { [_halo release]; [_stroke release]; [_oldHalo release]; [_oldStroke release]; [_pills release]; [_hint release]; [_search release]; [_trackingArea release]; [_accessibilityCards release]; [super dealloc]; }
+- (void)dealloc { [self invalidateAccessibilityCards]; [_halo release]; [_stroke release]; [_oldHalo release]; [_oldStroke release]; [_pills release]; [_hint release]; [_search release]; [_trackingArea release]; [super dealloc]; }
 @end
 
 @implementation HorizontalWindowOverview
@@ -463,6 +470,7 @@ static BOOL hwm_overview_window_rect(NSDictionary *window, NSString *key, HWMOve
 }
 - (void)clearSession
 {
+    [_view invalidateAccessibilityCards];
     [_windows release]; _windows = nil; [_selection release]; _selection = nil;
     [_cancellation release]; _cancellation = nil; [_query release]; _query=nil; _hovered = -1; _selected = -1; _progress = 0.0;
     _closing = NO; _selectionSent = NO; _cancellationSent = NO; _pressed = -1; _dragging = NO; _highlighted = 0U; _arrived = NO;
@@ -595,8 +603,13 @@ static BOOL hwm_overview_window_rect(NSDictionary *window, NSString *key, HWMOve
         NSMutableDictionary *updated=[NSMutableDictionary dictionaryWithDictionary:window];
         [updated setObject:title forKey:@"title"]; [windows replaceObjectAtIndex:index withObject:updated];
         [_windows release]; _windows=[windows copy];
-        if ([_query length]) [self publishFilter];
-        [self updatePillsGliding:0.0];
+        if ([_query length]) {
+            if (_selected < 0 || (NSUInteger)_selected >= [_windows count] || ![self matchesQueryAtIndex:(NSUInteger)_selected]) {
+                _selected=-1;
+                [self selectRelativeToCurrent:1];
+            } else [self updateOutline];
+            [self publishFilter];
+        } else [self updatePillsGliding:0.0];
         NSAccessibilityPostNotification(_view,NSAccessibilityLayoutChangedNotification);
         return;
     }
@@ -605,6 +618,7 @@ static BOOL hwm_overview_window_rect(NSDictionary *window, NSString *key, HWMOve
 {
     if (!_visible || _closing) return;
     uint32_t selected=_highlighted;
+    [_view invalidateAccessibilityCards];
     [_windows release]; _windows=[windows copy]; _selected=-1; _hovered=-1;
     for (NSUInteger index=0U; selected && index<[_windows count]; ++index)
         if ([[[_windows objectAtIndex:index] objectForKey:@"id"] unsignedIntValue]==selected) _selected=(NSInteger)index;
@@ -726,7 +740,7 @@ static BOOL hwm_overview_window_rect(NSDictionary *window, NSString *key, HWMOve
 - (void)activateSelection
 {
     NSDictionary *window; uint32_t wid; pid_t pid; void (^selection)(uint32_t,pid_t);
-    if (_selected < 0 || (NSUInteger)_selected >= [_windows count]) return;
+    if (_selected < 0 || (NSUInteger)_selected >= [_windows count] || ![self matchesQueryAtIndex:(NSUInteger)_selected]) return;
     window=[_windows objectAtIndex:(NSUInteger)_selected];
     wid=(uint32_t)[[window objectForKey:@"id"] unsignedIntValue]; pid=(pid_t)[[window objectForKey:@"pid"] intValue];
     if (!wid || pid <= 0 || _selectionSent || _cancellationSent) return;
@@ -782,8 +796,8 @@ static BOOL hwm_overview_window_rect(NSDictionary *window, NSString *key, HWMOve
         else [self cancelFromOverlay];
         return YES;
     }
-    if (keyCode == 36 || keyCode == 76 || character == '\r' || character == '\n') { [self activateSelection]; return YES; }
     if (_dragging) return YES;
+    if (keyCode == 36 || keyCode == 76 || character == '\r' || character == '\n') { [self activateSelection]; return YES; }
     if (keyCode == 123) { [self selectDirectionX:-1 y:0]; [self announceAccessibilitySelection]; return YES; }
     if (keyCode == 124) { [self selectDirectionX:1 y:0]; [self announceAccessibilitySelection]; return YES; }
     if (keyCode == 126) { [self selectDirectionX:0 y:-1]; [self announceAccessibilitySelection]; return YES; }
@@ -796,7 +810,8 @@ static BOOL hwm_overview_window_rect(NSDictionary *window, NSString *key, HWMOve
     }
     if (keyCode == 51 || character == 0x08 || character == 0x7f) {
         if ([_query length]) {
-            NSString *next=[_query substringToIndex:[_query length]-1U];
+            NSRange last=[_query rangeOfComposedCharacterSequenceAtIndex:[_query length]-1U];
+            NSString *next=[_query substringToIndex:last.location];
             [_query release]; _query=[next copy]; [_view setSearch:_query]; _selected=-1; [self selectRelativeToCurrent:1]; [self publishFilter]; [self announceAccessibilitySelection];
         }
         return YES;

@@ -164,7 +164,8 @@ static NSInteger hwm_fuzzy_match(NSString *query,NSString *candidate,NSMutableIn
         }
         if(!found) { [matched removeAllIndexes]; return -1; }
     }
-    return score-(NSInteger)c.length/4;
+    /* Negative is reserved for a failed match, even for very long titles. */
+    return MAX(0,score-(NSInteger)c.length/4);
 }
 static NSInteger hwm_fuzzy_score(NSString *query,NSString *candidate) { return hwm_fuzzy_match(query,candidate,nil); }
 
@@ -185,6 +186,7 @@ static NSInteger hwm_fuzzy_score(NSString *query,NSString *candidate) { return h
 @property(nonatomic) BOOL pressValid;
 @property(nonatomic) NSPoint pressPoint;
 - (NSInteger)first;
+- (NSInteger)visibleRowCount;
 - (NSRect)rectForRow:(NSInteger)row;
 @end
 
@@ -230,7 +232,7 @@ static const NSInteger TanaPaletteVisible=9;
 - (NSRect)accessibilityFrame
 {
     NSInteger first=[self.list first];
-    if(self.row<first || self.row>=first+TanaPaletteVisible) return NSZeroRect;
+    if(self.row<first || self.row>=first+[self.list visibleRowCount]) return NSZeroRect;
     NSRect local=NSMakeRect(8,(self.row-first)*TanaPaletteRow,MAX(1,self.list.bounds.size.width-16),TanaPaletteRow-2);
     return [self.list.window convertRectToScreen:[self.list convertRect:local toView:nil]];
 }
@@ -266,7 +268,24 @@ static const NSInteger TanaPaletteVisible=9;
         if(element.row==self.selected) return @[element];
     return @[];
 }
-- (void)setRows:(NSArray *)rows { self.pressValid=NO; self.scrollCarry=0; [_rows release]; _rows=[rows retain]; self.axElements=nil; [self setNeedsDisplay:YES]; NSAccessibilityPostNotification(self,NSAccessibilityLayoutChangedNotification); }
+- (void)invalidateAccessibilityRows
+{
+    for(TanaPaletteRowAccessibilityElement *element in _axElements) element.list=nil;
+    self.axElements=nil;
+}
+- (void)dealloc
+{
+    [self invalidateAccessibilityRows];
+    [_rows release]; [_query release];
+    [super dealloc];
+}
+- (void)setRows:(NSArray *)rows
+{
+    self.pressValid=NO; self.scrollCarry=0;
+    [rows retain]; [_rows release]; _rows=rows;
+    [self invalidateAccessibilityRows];
+    [self setNeedsDisplay:YES]; NSAccessibilityPostNotification(self,NSAccessibilityLayoutChangedNotification);
+}
 - (void)setSelected:(NSInteger)selected
 {
     if(_selected==selected) return;
@@ -276,7 +295,8 @@ static const NSInteger TanaPaletteVisible=9;
     NSAccessibilityPostNotification(self,NSAccessibilitySelectedChildrenChangedNotification);
     NSAccessibilityPostNotification(self,NSAccessibilityLayoutChangedNotification);
 }
-- (NSInteger)first { return MAX(0,MIN(self.selected-TanaPaletteVisible/2,(NSInteger)self.rows.count-TanaPaletteVisible)); }
+- (NSInteger)visibleRowCount { return MAX(1,MIN(TanaPaletteVisible,(NSInteger)floor(NSHeight(self.bounds)/TanaPaletteRow))); }
+- (NSInteger)first { NSInteger visible=[self visibleRowCount]; return MAX(0,MIN(self.selected-visible/2,(NSInteger)self.rows.count-visible)); }
 - (NSRect)rectForRow:(NSInteger)row { return NSMakeRect(8,(row-[self first])*TanaPaletteRow,MAX(1,self.bounds.size.width-16),TanaPaletteRow-2); }
 - (void)drawRect:(NSRect)dirty
 {
@@ -289,7 +309,7 @@ static const NSInteger TanaPaletteVisible=9;
     NSDictionary *strong=@{NSFontAttributeName:[NSFont systemFontOfSize:TanaBodySize weight:NSFontWeightSemibold],NSForegroundColorAttributeName:NSColor.whiteColor};
     NSDictionary *hint=@{NSFontAttributeName:[NSFont monospacedSystemFontOfSize:12 weight:NSFontWeightRegular],NSForegroundColorAttributeName:[NSColor colorWithCalibratedWhite:1 alpha:contrast ? .9 : .55]};
     NSInteger first=[self first];
-    for(NSInteger i=first;i<(NSInteger)self.rows.count && i<first+TanaPaletteVisible;i++) {
+    for(NSInteger i=first;i<(NSInteger)self.rows.count && i<first+[self visibleRowCount];i++) {
         NSRect row=[self rectForRow:i];
         NSArray *entry=self.rows[i];
         NSString *name=entry[1];
@@ -312,9 +332,9 @@ static const NSInteger TanaPaletteVisible=9;
 - (NSInteger)rowAtEvent:(NSEvent *)event
 {
     NSPoint p=[self convertPoint:event.locationInWindow fromView:nil];
-    if(p.x<0 || p.x>self.bounds.size.width || p.y<0) return -1;
+    if(p.x<0 || p.x>self.bounds.size.width || p.y<0 || p.y>=self.bounds.size.height) return -1;
     NSInteger slot=(NSInteger)floor(p.y/TanaPaletteRow), row=[self first]+slot;
-    return slot<TanaPaletteVisible && row>=0 && row<(NSInteger)self.rows.count ? row : -1;
+    return slot<[self visibleRowCount] && row>=0 && row<(NSInteger)self.rows.count ? row : -1;
 }
 - (void)updateTrackingAreas
 {
@@ -446,7 +466,10 @@ static const NSInteger TanaPaletteVisible=9;
             [scored addObject:@[@1,@[command[0],query.length ? query : command[1],command[2]]]];
             continue;
         }
-        NSInteger score=MAX(hwm_fuzzy_score(query,command[1]),hwm_fuzzy_score(query,command[0])-2);
+        NSInteger titleScore=hwm_fuzzy_score(query,command[1]);
+        NSInteger nameScore=hwm_fuzzy_score(query,command[0]);
+        if(nameScore>=0) nameScore=MAX(0,nameScore-2);
+        NSInteger score=MAX(titleScore,nameScore);
         if(score>=0) [scored addObject:@[@(score),command]];
     }
     if(query.length) [scored sortWithOptions:NSSortStable usingComparator:^NSComparisonResult(NSArray *a,NSArray *b) { return [b[0] compare:a[0]]; }];

@@ -38,6 +38,8 @@ int main(void)
         nodes[2].window_list[0]=1; nodes[2].next=NULL;
         assert(hwm_undo_restore());
         assert(nodes[0].window_list[0]==1 && nodes[1].window_list[0]==3 && nodes[2].window_list[0]==4);
+        assert(hwm_redo_restore());
+        assert(nodes[0].window_list[0]==4 && nodes[1].window_list[0]==3 && nodes[2].window_list[0]==1);
         reset();
         /* A stacked leaf counts as one slot, even with two saved windows. */
         nodes[0].window_list[1]=2; nodes[0].window_count=2;
@@ -47,6 +49,18 @@ int main(void)
         assert(hwm_undo_restore());
         assert(nodes[0].window_count==2 && nodes[0].window_list[0]==1 && nodes[0].window_list[1]==2);
         assert(nodes[2].window_list[0]==3 && nodes[3].window_list[0]==4);
+        reset();
+        /* A newly opened window can be active in a tabbed column when undo
+         * restores an earlier layout without tabs. */
+        nodes[2].next=NULL;
+        hwm_undo_capture();
+        nodes[2].next=&nodes[3];
+        windows[3].strip_column=windows[0].strip_column;
+        assert(hwm_workflow_set_tab(windows[0].strip_column,hwm_workflow_identity(&windows[3])));
+        assert(hwm_undo_restore());
+        assert(!hwm_workflow_tab(windows[0].strip_column));
+        assert(hwm_redo_restore());
+        assert(hwm_workflow_tab(windows[0].strip_column));
         reset();
     }
     return 0;

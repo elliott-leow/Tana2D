@@ -45,6 +45,8 @@ static bool horizontal_native_hover(CGPoint point, uint64_t timestamp);
 static void horizontal_activated(struct application *application);
 static void horizontal_unmanaging(struct window *window);
 static void horizontal_removing(struct window *window, bool whole_app);
+static void horizontal_gesture_app_exited(pid_t pid);
+static void horizontal_destroying(struct window *window, bool whole_app);
 
 static void horizontal_resume(void);
 static void horizontal_mission_control_enter(void);
@@ -94,6 +96,7 @@ static void horizontal_mouse_down(struct window *window, CGPoint point);
 static bool horizontal_resize_event(struct window *window);
 /* Native fullscreen hand-off (plane_fullscreen.m). */
 static bool hwm_frame_covers_display(CGRect frame);
+static void hwm_fullscreen_defer(struct window *window);
 static bool hwm_fullscreen_frame_adoptable(struct window *w, CGRect native);
 static bool hwm_fullscreen_began(struct window *w, struct view *view);
 static void horizontal_fullscreen_exited(struct window *w);

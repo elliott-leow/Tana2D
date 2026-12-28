@@ -16,6 +16,20 @@ typedef struct {
 } HWMGestureApps;
 static HWMGestureApps hwm_pinch_apps,hwm_mouse_apps;
 static os_unfair_lock hwm_apps_lock=OS_UNFAIR_LOCK_INIT;
+// A PID may be reused. An in-flight LaunchServices lookup must also stop
+// publishing its result after a process-exit notification.
+static uint64_t hwm_gesture_app_generation;
+static void horizontal_gesture_app_exited(pid_t pid)
+{
+    if(pid<=0) return;
+    os_unfair_lock_lock(&hwm_apps_lock);
+    ++hwm_gesture_app_generation;
+    for(size_t i=0;i<16;i++) {
+        if(hwm_mouse_apps.pids[i].pid==pid) hwm_mouse_apps.pids[i].pid=0;
+        if(hwm_pinch_apps.pids[i].pid==pid) hwm_pinch_apps.pids[i].pid=0;
+    }
+    os_unfair_lock_unlock(&hwm_apps_lock);
+}
 static void hwm_gesture_apps_set(HWMGestureApps *apps,NSArray *bundles)
 {
     NSMutableSet *set=[NSMutableSet set];
@@ -43,14 +57,16 @@ static bool hwm_gesture_pid_takes(HWMGestureApps *apps,pid_t pid)
         return takes;
     }
     NSSet *list=[apps->bundles retain];
+    uint64_t generation=hwm_gesture_app_generation;
     os_unfair_lock_unlock(&hwm_apps_lock);
-    bool takes=false;
+    bool takes=false,resolved=false;
     @autoreleasepool {
         NSString *bundle=[[NSRunningApplication runningApplicationWithProcessIdentifier:pid] bundleIdentifier];
-        takes=bundle && [list containsObject:bundle];
+        resolved=bundle.length>0;
+        takes=resolved && [list containsObject:bundle];
     }
     os_unfair_lock_lock(&hwm_apps_lock);
-    if(list==apps->bundles) {
+    if(resolved && list==apps->bundles && generation==hwm_gesture_app_generation) {
         unsigned slot=apps->next++%16;
         apps->pids[slot].pid=pid; apps->pids[slot].takes=takes;
     }

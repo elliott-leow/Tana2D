@@ -1,6 +1,11 @@
 /* A WindowServer bounds call usually takes much less than a millisecond, but
  * it can block for half a second. Never wait that long on the input loop.
  * At most one copy is outstanding. Its worker owns only ids and values. */
+static bool hwm_snapshot_rect_valid(CGRect r)
+{
+    return !CGRectIsNull(r) && isfinite(r.origin.x) && isfinite(r.origin.y) &&
+           isfinite(r.size.width) && isfinite(r.size.height) && r.size.width>0 && r.size.height>0;
+}
 /* Native dragging needs the anchor and presentation from one instant.
  * Bound the wait as for the camera below. Only the event thread submits
  * work. If a read misses its deadline, leave that one worker alone and
@@ -17,13 +22,14 @@ static int hwm_drag_read_frames(uint32_t wid,CGRect *native,CGRect *shown)
         found=hwm_plane_window_frames(wid,&anchor,&presentation);
     });
     if(dispatch_group_wait(group,dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_MSEC))) return -1;
-    if(!found) return 0;
+    if(!found || !hwm_snapshot_rect_valid(anchor) || !hwm_snapshot_rect_valid(presentation)) return 0;
     *native=anchor; *shown=presentation;
     return true;
 }
 
 typedef struct {
     uint32_t id;
+    const void *identity;
     CGRect desired,native,shown;
 } HWMFrameSample;
 typedef struct {
@@ -41,8 +47,8 @@ static void hwm_read_sample(HWMFrameRead *read)
         for(int i=0;i<n;i++) ids[i]=read->samples[base+i].id;
         hwm_zoom_read_bounds(ids,n,native,shown,found);
         for(int i=0;i<n;i++) {
-            read->samples[base+i].native=found[i] ? native[i] : CGRectNull;
-            read->samples[base+i].shown=found[i] ? shown[i] : CGRectNull;
+            read->samples[base+i].native=found[i] && hwm_snapshot_rect_valid(native[i]) ? native[i] : CGRectNull;
+            read->samples[base+i].shown=found[i] && hwm_snapshot_rect_valid(shown[i]) ? shown[i] : CGRectNull;
         }
     }
 }
@@ -51,7 +57,8 @@ static bool hwm_finish_sample(HWMFrameRead *read,HWMNativeTile *tiles,int count,
     bool current=count==read->count && epoch==read->epoch &&
         clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-read->started<50*NSEC_PER_MSEC;
     for(int i=0;current && i<count;i++)
-        current=read->samples[i].id==tiles[i].window->id && CGRectEqualToRect(read->samples[i].desired,tiles[i].desired);
+        current=read->samples[i].id==tiles[i].window->id && read->samples[i].identity==tiles[i].window &&
+                CGRectEqualToRect(read->samples[i].desired,tiles[i].desired);
     if(current) for(int i=0;i<count;i++) {
         tiles[i].native=read->samples[i].native; tiles[i].shown=read->samples[i].shown;
     }
@@ -70,6 +77,7 @@ static bool hwm_zoom_snapshot(HWMNativeTile *tiles,int count,uint64_t epoch)
     read->done=dispatch_group_create(); read->count=count; read->epoch=epoch;
     for(int i=0;i<count;i++) {
         read->samples[i].id=tiles[i].window->id;
+        read->samples[i].identity=tiles[i].window;
         read->samples[i].desired=tiles[i].desired;
     }
     read->started=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);

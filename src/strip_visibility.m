@@ -137,7 +137,7 @@ static void hwm_visibility_prepare(struct view *view,double now)
     /* Discovery enumerates the whole desktop and can block on WindowServer.
      * Keep it outside the pointer-owned path; cached companions still update
      * normally, and the first frame after release refreshes discovery. */
-    if(hwm_drag_window) return;
+    if(hwm_drag_window || hwm_mouse_pan_active(now)) return;
     bool fresh=now-hwm_visibility_frame>.1;
     hwm_visibility_frame=now;
     bool due=fresh || now-hwm_visibility_scan>=.5;

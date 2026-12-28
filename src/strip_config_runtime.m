@@ -61,6 +61,11 @@ static bool hwm_config_reload(bool announce)
     hwm_magnetic_centering=[snapshot boolAt:@"magneticCentering" fallback:NO];
     hwm_auto_center=[snapshot boolAt:@"autoCenter" fallback:YES];
     hwm_pan_momentum=[snapshot boolAt:@"panMomentum" fallback:YES];
+    id direction=[snapshot valueAt:@"wheelZoomDirection"] ?: @"device";
+    if(![@[@"device",@"follow",@"reverse"] containsObject:direction])
+        [problems addObject:@"settings.wheelZoomDirection must be device, follow or reverse"];
+    hwm_wheel_direction=[direction isEqual:@"reverse"] ? HWM_WHEEL_REVERSE :
+                        [direction isEqual:@"follow"] ? HWM_WHEEL_FOLLOW : HWM_WHEEL_DEVICE;
     hwm_display_preferences();
     dispatch_async(dispatch_get_main_queue(),^{ tana_locator_configure(snapshot); });
     hwm_set_mouse_mode([snapshot boolAt:@"mouseMode" fallback:NO]);

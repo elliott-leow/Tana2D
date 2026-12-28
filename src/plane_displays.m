@@ -13,6 +13,7 @@
  * With a single display, or with Spaces spanning displays, there is one
  * plane and none of this does anything. */
 
+#ifndef HWM_PLANES_PLACE_TEST
 static bool hwm_planes_pointer_hidden; // The pointer is over a display showing native fullscreen.
 static double hwm_planes_waiting_since=-1; // The pointer has been over another plane, waiting for this one to rest.
 static HWMPlaneRect hwm_planes_hidden_on; // The fullscreen display the pointer was last found over...
@@ -199,7 +200,7 @@ static void hwm_planes_activate(int index)
 static bool hwm_planes_switchable(bool force)
 {
     if(!hwm_ready || hwm_paused || hwm_suspended || hwm_overview_active || mission_control_is_active()) return false;
-    if(atomic_load(&hwm_middle_state) || hwm_plane_pointer_owned() || g_mouse_state.window || hwm_drag_window || hwm_edge_window || hwm_resize_owned) return false;
+    if(hwm_scroll_pan_active(hwm_now()) || atomic_load(&hwm_middle_state) || hwm_plane_pointer_owned() || g_mouse_state.window || hwm_drag_window || hwm_edge_window || hwm_resize_owned) return false;
     if(__atomic_load_n(&__pending_gesture,__ATOMIC_RELAXED) || hwm_plane_gesture.active || hwm_pinch_raw_valid) return false;
     if(hwm_plane_selecting || atomic_load(&hwm_workspace_browsing)) return false;
     if(CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState,kCGMouseButtonLeft)) return false;
@@ -351,19 +352,24 @@ static void hwm_planes_gesture_begins(void)
     hwm_planes_follow_cursor(true);
 }
 
+#endif
 /* Puts `w` on the plane of `dest` at world point `world`. `w` may belong to
  * another plane or to none. Its world position is in dest's world from now
  * on; it is drawn there once dest is live (at once if it is). */
 static bool hwm_planes_place(struct window *w,struct view *dest,HWMPlanePoint world)
 {
     if(!w || !dest || dest->layout!=VIEW_STRIP || !isfinite(world.x) || !isfinite(world.y)) return false;
+    // Keep the old model and geometry if WindowServer rejects the transfer.
+    // Otherwise the window is managed on a Space it never actually joined.
+    if(window_space(w->id)!=dest->sid && !scripting_addition_move_window_to_space(dest->sid,w->id)) {
+        warn("tana2d: could not move %u to the plane on display %u\n",w->id,hwm_planes_display_of(dest->sid));
+        return false;
+    }
     struct view *from=window_manager_find_managed_window(&g_window_manager,w);
     if(from) {
         space_manager_untile_window(from,w);
         window_manager_remove_managed_window(&g_window_manager,w->id);
     }
-    if(window_space(w->id)!=dest->sid && !scripting_addition_move_window_to_space(dest->sid,w->id))
-        warn("tana2d: could not move %u to the plane on display %u\n",w->id,hwm_planes_display_of(dest->sid));
     double now=hwm_now();
     HWMPlaneCamera camera=hwm_view_camera(dest,now);
     CGRect bounds=hwm_bounds(dest);
@@ -381,7 +387,7 @@ static bool hwm_planes_place(struct window *w,struct view *dest,HWMPlanePoint wo
                                    w->strip_width,w->strip_height);
     w->strip_last_offset=camera.x; w->strip_last_camera_y=camera.y; w->strip_last_plane_scale=camera.scale; w->strip_last_shift=0;
     w->strip_initialized=true; w->strip_placed=true; w->strip_shelf=0; w->strip_column=w->id; w->strip_full_width=false;
-    w->strip_transform_dirty=true; w->strip_native_move_pending=false; w->strip_size_pending=false;
+    w->strip_transform_dirty=true; w->strip_native_move_pending=w->strip_native_move_confirmed=false; w->strip_size_pending=false;
     w->strip_plane_carried=true; // Still drawn where it was let go: the first frame on dest projects it.
     w->strip_plane_display=hwm_planes_display_of(dest->sid);
     struct view *view=space_manager_tile_window_on_space(&g_space_manager,w,dest->sid);
@@ -391,6 +397,7 @@ static bool hwm_planes_place(struct window *w,struct view *dest,HWMPlanePoint wo
     return view==dest;
 }
 
+#ifndef HWM_PLANES_PLACE_TEST
 /* A drag let go over another plane's display: the window joins that plane
  * where it was let go, with the pointer at the same place in it, and that
  * plane becomes live (the pointer is over it). */
@@ -456,8 +463,9 @@ static void hwm_planes_rehome(struct window *w)
     CGRect bounds=hwm_bounds(dest);
     HWMPlanePoint world={camera.x+(frame.origin.x-bounds.origin.x)/camera.scale,camera.y+(frame.origin.y-bounds.origin.y)/camera.scale};
     if(!isfinite(world.x) || !isfinite(world.y)) world=(HWMPlanePoint){camera.x,camera.y};
+    double old_width=w->strip_width, old_height=w->strip_height;
     if(frame.size.width>=160 && frame.size.height>=100) { w->strip_width=frame.size.width; w->strip_height=frame.size.height; }
-    hwm_planes_place(w,dest,world);
+    if(!hwm_planes_place(w,dest,world)) { w->strip_width=old_width; w->strip_height=old_height; }
 }
 
 /* Whether a window's world position belongs to another plane than the one
@@ -574,11 +582,11 @@ static void hwm_reconnect_restore(const HWMDisplayNow *now,int count)
                    (HWMReconnectWindowState){(uintptr_t)r->identity,r->pid,r->fallback_space,r->fallback_x,r->fallback_y,r->fallback_width,r->fallback_height},
                    (HWMReconnectWindowState){(uintptr_t)w,w->application->pid,v->sid,w->strip_world_x,w->strip_world_y,w->strip_width,w->strip_height})) continue;
             // A failed Space transfer must leave the fallback placement intact.
-            if(!scripting_addition_move_window_to_space(dest->sid,w->id)) continue;
+            double fallback_width=w->strip_width, fallback_height=w->strip_height;
             w->strip_width=r->width; w->strip_height=r->height;
             if(hwm_planes_place(w,dest,(HWMPlanePoint){r->x,r->y})) {
                 w->strip_column=r->column; w->strip_shelf=r->shelf; w->strip_full_width=r->full_width;
-            }
+            } else { w->strip_width=fallback_width; w->strip_height=fallback_height; }
         }
         if(hwm_space==p->space) hwm_planes_load(at);
         memset(s,0,sizeof(*s));
@@ -632,7 +640,12 @@ static void hwm_planes_refresh(void)
         uint32_t ids[256]; int n=0;
         for(struct window_node *node=window_node_find_first_leaf(gone->root);node;node=window_node_find_next_leaf(node))
             for(int j=0;j<node->window_count && n<256;j++) ids[n++]=node->window_list[j];
-        for(int j=0;j<n;j++) hwm_planes_rehome(window_manager_find_window(&g_window_manager,ids[j]));
+        for(int j=0;j<n;j++) {
+            struct window *w=window_manager_find_window(&g_window_manager,ids[j]);
+            if(!w) continue;
+            struct view *owner=window_manager_find_managed_window(&g_window_manager,w);
+            if(hwm_display_rehome_owned(removed[i],owner ? owner->sid : 0)) hwm_planes_rehome(w);
+        }
     }
     hwm_reconnect_arm();
     hwm_reconnect_restore(now,count);
@@ -697,3 +710,4 @@ static void hwm_planes_readopt(struct window *w,uint64_t sid)
     w->strip_transform_dirty=true;
     if(view && view->layout==VIEW_STRIP) hwm_layout(view,true);
 }
+#endif

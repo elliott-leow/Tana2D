@@ -46,41 +46,105 @@ static dispatch_queue_t hwm_ax_queue(void)
     return queue;
 }
 
+/* The enhanced UI attribute belongs to an app, not a window. Keep one
+ * independent gate per app while any of its resize runners is using it. */
+@interface TanaAXAppBurst : NSObject {
+@public
+    AXUIElementRef app;
+    NSLock *lock;
+    NSUInteger runners, users;
+    BOOL restore;
+}
+@end
+@implementation TanaAXAppBurst
+- (void)dealloc { if(app) CFRelease(app); [lock release]; [super dealloc]; }
+@end
+static NSMutableArray *hwm_ax_app_bursts;
+
+static TanaAXAppBurst *hwm_ax_app_begin(AXUIElementRef app)
+{
+    if(!app) return nil;
+    os_unfair_lock_lock(&hwm_ax_lock);
+    if(!hwm_ax_app_bursts) hwm_ax_app_bursts=[NSMutableArray new];
+    TanaAXAppBurst *burst=nil;
+    for(TanaAXAppBurst *candidate in hwm_ax_app_bursts)
+        if(CFEqual(candidate->app,app)) { burst=candidate; break; }
+    if(!burst) {
+        burst=[TanaAXAppBurst new];
+        burst->app=CFRetain(app); burst->lock=[NSLock new];
+        [hwm_ax_app_bursts addObject:burst];
+        [burst release]; /* The registry retains it through every reservation. */
+    }
+    ++burst->runners; /* Reserve before releasing the registry lock. */
+    os_unfair_lock_unlock(&hwm_ax_lock);
+    [burst->lock lock];
+    if(!burst->users) {
+        burst->restore=ax_enhanced_userinterface(app);
+        if(burst->restore && AXUIElementSetAttributeValue(app,kAXEnhancedUserInterface,kCFBooleanFalse)!=kAXErrorSuccess)
+            burst->restore=NO;
+    }
+    ++burst->users;
+    [burst->lock unlock];
+    return burst;
+}
+
+static void hwm_ax_app_end(TanaAXAppBurst *burst)
+{
+    if(!burst) return;
+    [burst->lock lock];
+    if(!--burst->users && burst->restore) {
+        AXUIElementSetAttributeValue(burst->app,kAXEnhancedUserInterface,kCFBooleanTrue);
+        burst->restore=NO;
+    }
+    [burst->lock unlock];
+    os_unfair_lock_lock(&hwm_ax_lock);
+    if(!--burst->runners) [hwm_ax_app_bursts removeObjectIdenticalTo:burst];
+    os_unfair_lock_unlock(&hwm_ax_lock);
+}
+
 static void hwm_ax_run(TanaAXJob *job)
 {
     // Electron and friends resize in slow steps while "enhanced UI" is on.
     // It is switched off once for the whole burst rather than around every size.
-    bool enhanced=job->app && ax_enhanced_userinterface(job->app);
-    if(enhanced) AXUIElementSetAttributeValue(job->app,kAXEnhancedUserInterface,kCFBooleanFalse);
     for(;;) {
-        os_unfair_lock_lock(&hwm_ax_lock);
-        if(!job->pending) { job->running=NO; os_unfair_lock_unlock(&hwm_ax_lock); break; }
-        CGSize size=job->size;
-        uint64_t epoch=job->epoch;
-        job->pending=NO; job->claimed=YES; job->claimed_epoch=epoch;
-        os_unfair_lock_unlock(&hwm_ax_lock);
+        TanaAXAppBurst *burst=hwm_ax_app_begin(job->app);
+        for(;;) {
+            os_unfair_lock_lock(&hwm_ax_lock);
+            if(!job->pending) { os_unfair_lock_unlock(&hwm_ax_lock); break; }
+            CGSize size=job->size;
+            uint64_t epoch=job->epoch;
+            job->pending=NO; job->claimed=YES; job->claimed_epoch=epoch;
+            os_unfair_lock_unlock(&hwm_ax_lock);
 #ifdef HWM_AX_TESTING
-        if(hwm_ax_test_before_issue) hwm_ax_test_before_issue(epoch);
+            if(hwm_ax_test_before_issue) hwm_ax_test_before_issue(epoch);
 #endif
-        /* AXValue creation is local.  The lock below is the issue boundary:
-         * cancellation can still win until `issued` becomes true, but never
-         * waits for an AX round trip that has already crossed that boundary. */
-        CFTypeRef value=AXValueCreate(kAXValueTypeCGSize,(void *)&size);
+            /* AXValue creation is local.  The lock below is the issue boundary:
+             * cancellation can still win until `issued` becomes true, but never
+             * waits for an AX round trip that has already crossed that boundary. */
+            CFTypeRef value=AXValueCreate(kAXValueTypeCGSize,(void *)&size);
+            os_unfair_lock_lock(&hwm_ax_lock);
+            bool cancelled=epoch<=job->cancel_through;
+            if(job->claimed && job->claimed_epoch==epoch) job->claimed=NO;
+            if(!cancelled && value) job->issued=YES;
+            os_unfair_lock_unlock(&hwm_ax_lock);
+            if(cancelled || !value) { if(value) CFRelease(value); continue; }
+            uint64_t began=read_os_timer();
+            AXUIElementSetAttributeValue(job->window,kAXSizeAttribute,value); CFRelease(value);
+            double ms=(double)(read_os_timer()-began)*1000/(double)read_os_freq();
+            ++hwm_ax_resizes_sent; if(ms>hwm_ax_resize_max_ms) hwm_ax_resize_max_ms=ms;
+            os_unfair_lock_lock(&hwm_ax_lock);
+            job->issued=NO;
+            os_unfair_lock_unlock(&hwm_ax_lock);
+        }
+        hwm_ax_app_end(burst);
+        /* Keep the runner's ownership until restoration finishes. Otherwise a new
+         * runner can observe the temporary setting and race the old restore. */
         os_unfair_lock_lock(&hwm_ax_lock);
-        bool cancelled=epoch<=job->cancel_through;
-        if(job->claimed && job->claimed_epoch==epoch) job->claimed=NO;
-        if(!cancelled && value) job->issued=YES;
+        bool again=job->pending;
+        if(!again) job->running=NO;
         os_unfair_lock_unlock(&hwm_ax_lock);
-        if(cancelled || !value) { if(value) CFRelease(value); continue; }
-        uint64_t began=read_os_timer();
-        AXUIElementSetAttributeValue(job->window,kAXSizeAttribute,value); CFRelease(value);
-        double ms=(double)(read_os_timer()-began)*1000/(double)read_os_freq();
-        ++hwm_ax_resizes_sent; if(ms>hwm_ax_resize_max_ms) hwm_ax_resize_max_ms=ms;
-        os_unfair_lock_lock(&hwm_ax_lock);
-        job->issued=NO;
-        os_unfair_lock_unlock(&hwm_ax_lock);
+        if(!again) break;
     }
-    if(enhanced) AXUIElementSetAttributeValue(job->app,kAXEnhancedUserInterface,kCFBooleanTrue);
 }
 
 /* Ask a window for a size. Returns at once; position is never set here, because

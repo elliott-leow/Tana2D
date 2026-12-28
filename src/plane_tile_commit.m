@@ -5,8 +5,10 @@
  * their sizes: if one cannot become narrow enough, everything returns to
  * where it was before the drag rather than being left overlapping half-done. */
 #include "plane_push.h"
+#ifndef HWM_TILE_RESTORE_MAX
 #define HWM_TILE_RESTORE_MAX 96
-typedef struct { uint32_t id; HWMPlaneRect rect; } HWMTileRestore;
+#endif
+typedef struct { uint32_t id; pid_t pid; HWMPlaneRect rect,assigned; bool full_width; } HWMTileRestore;
 static struct {
     bool active;
     double began;
@@ -23,13 +25,66 @@ static void hwm_tile_assign(struct window *w,HWMPlaneRect r)
     w->strip_world_x=r.x; w->strip_world_y=r.y;
     w->strip_width=r.width; w->strip_height=r.height;
     w->strip_full_width=false;
-    w->strip_native_move_pending=false; w->strip_native_resize_pending=false;
+    w->strip_native_move_pending=w->strip_native_move_confirmed=false; w->strip_native_resize_pending=false;
     w->strip_transform_dirty=true;
 }
 static void hwm_tile_remember(uint32_t id,HWMPlaneRect rect)
 {
-    if(hwm_tile_split.restore_count<HWM_TILE_RESTORE_MAX)
-        hwm_tile_split.restore[hwm_tile_split.restore_count++]=(HWMTileRestore){id,rect};
+    struct window *w=window_manager_find_window(&g_window_manager,id);
+    if(w && w->application && hwm_tile_split.restore_count<HWM_TILE_RESTORE_MAX)
+        hwm_tile_split.restore[hwm_tile_split.restore_count++]=(HWMTileRestore){.id=id,.pid=w->application->pid,.rect=rect,.full_width=w->strip_full_width};
+}
+/* Capture the assigned geometry after all pushes. Later user placements own
+ * their windows and must not be overwritten by an asynchronous refusal. */
+static void hwm_tile_seal_restore(void)
+{
+    for(size_t i=0;i<hwm_tile_split.restore_count;i++) {
+        HWMTileRestore *saved=&hwm_tile_split.restore[i];
+        struct window *w=window_manager_find_window(&g_window_manager,saved->id);
+        if(w && w->application && w->application->pid==saved->pid) saved->assigned=hwm_tile_world_rect(w);
+    }
+}
+static bool hwm_tile_rect_matches(HWMPlaneRect a,HWMPlaneRect b)
+{
+    return fabs(a.x-b.x)<=.5 && fabs(a.y-b.y)<=.5 &&
+           fabs(a.width-b.width)<=.5 && fabs(a.height-b.height)<=.5;
+}
+/* The renderer can adopt an app's confirmed size before the split tick.
+ * Mark only untouched windows before that synchronous model update, so its
+ * result remains owned by the transaction without swallowing user edits. */
+static bool hwm_tile_adoption_owned[HWM_TILE_RESTORE_MAX];
+static bool hwm_tile_split_begin_renderer_adoption(struct view *view,struct window *window)
+{
+    if(!view || !window || !hwm_tile_split.active || hwm_paused) return false;
+    bool member=false;
+    for(size_t i=0;i<hwm_tile_split.plan.count;i++) {
+        if(i>=hwm_tile_split.restore_count) return false;
+        HWMTileRestore *s=&hwm_tile_split.restore[i];
+        struct window *w=window_manager_find_window(&g_window_manager,s->id);
+        if(!w || !w->application || w->application->pid!=s->pid || !view_find_window_node(view,w->id) ||
+           w->strip_close_pending || hwm_drag_window==w->id || hwm_edge_window==w->id ||
+           !hwm_tile_rect_matches(hwm_tile_world_rect(w),s->assigned)) return false;
+        if(w==window) member=true;
+    }
+    if(!member) return false;
+    for(size_t i=0;i<hwm_tile_split.restore_count;i++) {
+        HWMTileRestore *s=&hwm_tile_split.restore[i];
+        struct window *w=window_manager_find_window(&g_window_manager,s->id);
+        hwm_tile_adoption_owned[i]=w && w->application && w->application->pid==s->pid &&
+            view_find_window_node(view,w->id) && hwm_tile_rect_matches(hwm_tile_world_rect(w),s->assigned);
+    }
+    return true;
+}
+static void hwm_tile_split_end_renderer_adoption(struct view *view)
+{
+    for(size_t i=0;i<hwm_tile_split.restore_count;i++) if(hwm_tile_adoption_owned[i]) {
+        HWMTileRestore *s=&hwm_tile_split.restore[i];
+        struct window *w=window_manager_find_window(&g_window_manager,s->id);
+        if(w && w->application && w->application->pid==s->pid && view_find_window_node(view,w->id)) {
+            s->assigned.width=w->strip_width;
+            s->assigned.height=w->strip_height;
+        }
+    }
 }
 /* The smallest rectangle holding both; an invalid one holds nothing. */
 static HWMPlaneRect hwm_tile_union(HWMPlaneRect a,HWMPlaneRect b)
@@ -117,12 +172,6 @@ static bool hwm_tile_effects(struct view *view,const HWMPlaneTilePlan *plan,HWMT
     if(whole.width*hwm_plane_scale>16380 || whole.height*hwm_plane_scale>16380) return false;
     *count=n; return true;
 }
-/* Push aside every window the block covers, remembering each for a refusal.
- * The group grows out of where its windows were (`from`). */
-static void hwm_tile_make_room(struct view *view,const HWMPlaneTilePlan *plan,HWMPlaneRect from)
-{
-    (void)hwm_plane_push_aside(view,from,plan->block,plan->ids,plan->count,hwm_tile_remember);
-}
 static bool hwm_tile_commit(struct view *view,struct window *moving)
 {
     if(!view || !moving || !hwm_tile_offer.armed || hwm_tile_offer.moving!=moving->id) return false;
@@ -131,7 +180,11 @@ static bool hwm_tile_commit(struct view *view,struct window *moving)
     for(size_t i=0;i<plan.count;i++) {
         members[i]=window_manager_find_window(&g_window_manager,plan.ids[i]);
         // A window that closed or left the plane while held: never tile a stale preview.
-        if(!members[i] || !hwm_plane_split_member(view,members[i])) { hwm_tile_reason="target-gone"; return false; }
+        if(!members[i] || !members[i]->application || members[i]->application->pid!=hwm_tile_offer.member_pid[i] ||
+           !hwm_plane_split_member(view,members[i])) { hwm_tile_reason="target-gone"; return false; }
+        if(i!=plan.moving && !hwm_tile_rect_matches(hwm_tile_world_rect(members[i]),hwm_tile_offer.member_before[i])) {
+            hwm_tile_reason="preview-changed"; return false;
+        }
     }
     HWMTileEffect current[HWM_TILE_EFFECT_MAX]; size_t current_count=0;
     if(!hwm_tile_effects(view,&plan,current,&current_count) || current_count!=hwm_tile_offer.effect_count) {
@@ -157,6 +210,7 @@ static bool hwm_tile_commit(struct view *view,struct window *moving)
         struct window *w=window_manager_find_window(&g_window_manager,current[i].id);
         if(w) { hwm_tile_remember(w->id,current[i].before); w->strip_world_x=current[i].after.x; w->strip_world_y=current[i].after.y; w->strip_transform_dirty=true; }
     }
+    hwm_tile_seal_restore();
     hwm_tile_reason="tiled";
     return true;
 }
@@ -190,10 +244,12 @@ static bool hwm_tile_split_tick(struct view *view,double now)
     struct window *members[HWM_PLANE_SPLIT_MAX];
     for(size_t i=0;i<plan.count;i++) {
         struct window *w=members[i]=window_manager_find_window(&g_window_manager,plan.ids[i]);
-        if(!view || !w || !view_find_window_node(view,w->id) || w->strip_close_pending ||
+        if(!view || !w || !w->application || i>=hwm_tile_split.restore_count ||
+           hwm_tile_split.restore[i].id!=w->id || hwm_tile_split.restore[i].pid!=w->application->pid ||
+           !view_find_window_node(view,w->id) || w->strip_close_pending ||
            hwm_drag_window==w->id || hwm_edge_window==w->id || hwm_paused) { hwm_tile_split.active=false; return false; }
         // A new user placement owns the geometry; never roll it back.
-        if(fabs(w->strip_world_x-plan.slots[i].x)>.5 || fabs(w->strip_world_y-plan.slots[i].y)>.5) { hwm_tile_split.active=false; return false; }
+        if(!hwm_tile_rect_matches(hwm_tile_world_rect(w),hwm_tile_split.restore[i].assigned)) { hwm_tile_split.active=false; return false; }
     }
 #ifdef HWM_NATIVE_ZOOM
     // Verified native handoffs already compared the projected and actual
@@ -228,8 +284,13 @@ static bool hwm_tile_split_tick(struct view *view,double now)
     hwm_tile_split.active=false;
     if(!refused) return false;
     for(size_t i=0;i<hwm_tile_split.restore_count;i++) {
-        struct window *w=window_manager_find_window(&g_window_manager,hwm_tile_split.restore[i].id);
-        if(w && view_find_window_node(view,w->id)) hwm_tile_assign(w,hwm_tile_split.restore[i].rect);
+        HWMTileRestore *saved=&hwm_tile_split.restore[i];
+        struct window *w=window_manager_find_window(&g_window_manager,saved->id);
+        if(w && w->application && w->application->pid==saved->pid && view_find_window_node(view,w->id) &&
+           hwm_tile_rect_matches(hwm_tile_world_rect(w),saved->assigned)) {
+            hwm_tile_assign(w,saved->rect);
+            w->strip_full_width=saved->full_width;
+        }
     }
     hwm_layout(view,true);
     const char *name=refused->application && refused->application->name ? refused->application->name : "An app";

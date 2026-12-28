@@ -86,4 +86,14 @@ int main(void) { @autoreleasepool {
     hwm_group_entry(2,false)->marked=true;
     assert(hwm_group_action(&v,"group-windows"));
     assert(hwm_group_count==0);
+
+    /* Imported group identifiers and counter wrap must not merge groups. */
+    hwm_group_entry(1,true)->group=1;
+    hwm_group_entry(2,true)->marked=true;
+    hwm_group_entry(3,true)->marked=true;
+    hwm_group_next=1;
+    assert(hwm_group_action(&v,"group-windows"));
+    assert(hwm_group_entry(1,false)->group==1);
+    assert(hwm_group_entry(2,false)->group==hwm_group_entry(3,false)->group);
+    assert(hwm_group_entry(2,false)->group!=1);
 } return 0; }

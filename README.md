@@ -225,8 +225,16 @@ that need their own ⌘-wheel zoom or middle-button drag at normal size
 (`settings.mouseApps` stores their bundle identifiers). You can still navigate
 over them while browsing. Trackpad scrolling keeps its normal behavior.
 
+Under **Settings → Navigation → Wheel zoom direction**, **Automatic** makes
+rolling forward zoom in, independent of Natural Scrolling. If a mouse driver
+rewrites the direction, choose **Follow scrolling** or **Reverse scrolling**.
+These choices affect both ⌘ + wheel and the browsing wheel. They leave the
+system scroll preference, app scrolling, trackpad gestures and dragging alone.
+The corresponding `settings.wheelZoomDirection` values are `device`, `follow`
+and `reverse`.
+
 With **Settings → Navigation → Auto-center windows** on, zooming in to 100% centers the window or split group
-under the pointer. One more upward notch at 100% also centers it. Zooming
+under the pointer. One more zoom-in notch at 100% also centers it. Zooming
 out stays anchored to the pointer. Releasing the middle button leaves the
 camera where you put it.
 

@@ -135,6 +135,10 @@ static void test_regressions(void) {
     NSDictionary *b=[s propertiesForBundleIdentifier:@"com.b" title:nil];
     assert([a[@"width"] intValue]==700 && !a[@"autoWidth"]);
     assert([b[@"autoWidth"] boolValue] && !b[@"width"]); [s release];
+    NSMutableArray *callerApps=[NSMutableArray arrayWithObject:@"com.a"];
+    assert([config setSetting:callerApps forKey:@"pinchApps" error:NULL]);
+    s=[config copySnapshot]; [callerApps addObject:@"com.b"];
+    assert([[s valueAt:@"pinchApps"] isEqual:@[@"com.a"]]); [s release];
     NSString *directory=[path stringByDeletingLastPathComponent];
     assert(chmod([directory fileSystemRepresentation],0755)==0);
     assert([config setSetting:@YES forKey:@"example" error:NULL]);
@@ -160,4 +164,39 @@ static void test_regressions(void) {
     [[NSFileManager defaultManager] removeItemAtPath:directory error:NULL];
 }
 
-int main(void) { @autoreleasepool { test_regressions(); test_plane_bindings(); test_rules_and_jump(); test_example_is_clean(); test_defaults(); test_malformed_is_atomic(); test_duplicates_and_invalid_numbers(); test_wrong_types_are_ignored(); test_persistence(); test_extended_settings(); puts("tana_config_test: OK"); } return 0; }
+static void test_implicit_function_collisions(void)
+{
+    NSString *path=test_path();
+    /* An explicit override has priority over the default F11 binding. */
+    write_text(path,@"{\"shortcuts\":{\"commands\":\"fn+keycode:103\"},\"exec\":{\"f11\":\"true\"},\"jump\":{\"fn+f11\":\"com.a\"}}");
+    TanaConfig *config=[[[TanaConfig alloc] initWithPath:path defaultShortcuts:hwm_default_shortcuts()] autorelease];
+    assert([config reload:NULL]); TanaConfigSnapshot *s=[config copySnapshot];
+    assert([[s actionForKeyCode:103 modifiers:NSEventModifierFlagFunction] isEqual:@"commands"]);
+    assert(![s actionForKeyCode:103 modifiers:0] && [s.shortcutConflicts containsObject:@"fullscreen"]);
+    assert(s.diagnostics.count==3); [s release];
+    /* On ordinary keys Fn is a real distinction and must stay bindable. */
+    write_text(path,@"{\"shortcuts\":{\"one\":\"cmd+a\",\"two\":\"cmd+fn+keycode:0\"}}");
+    assert([config reload:NULL]); s=[config copySnapshot];
+    assert([[s actionForKeyCode:0 modifiers:NSEventModifierFlagCommand] isEqual:@"one"]);
+    assert([[s actionForKeyCode:0 modifiers:NSEventModifierFlagCommand|NSEventModifierFlagFunction] isEqual:@"two"]);
+    [s release]; [[NSFileManager defaultManager] removeItemAtPath:[path stringByDeletingLastPathComponent] error:NULL];
+}
+
+static void test_invalid_and_duplicate_override_fallback(void)
+{
+    NSString *path=test_path();
+    NSDictionary *bindings=@{@"a":@"ctrl+a",@"b":@"ctrl+b",@"c":@"ctrl+c"};
+    write_text(path,@"{\"shortcuts\":{\"a\":\"alt+x\",\"b\":\"alt+x\",\"c\":0}}");
+    TanaConfig *config=[[[TanaConfig alloc] initWithPath:path defaultShortcuts:bindings] autorelease];
+    assert([config reload:NULL]); TanaConfigSnapshot *s=[config copySnapshot];
+    assert([[s actionForKeyCode:7 modifiers:NSEventModifierFlagOption] isEqual:@"a"]);
+    assert([[s actionForKeyCode:11 modifiers:NSEventModifierFlagControl] isEqual:@"b"]);
+    assert([[s actionForKeyCode:8 modifiers:NSEventModifierFlagControl] isEqual:@"c"]);
+    assert([s.shortcutConflicts containsObject:@"b"] && s.diagnostics.count==2); [s release];
+    write_text(path,@"{\"shortcuts\":{\"c\":false}}");
+    assert([config reload:NULL]); s=[config copySnapshot];
+    assert(![s actionForKeyCode:8 modifiers:NSEventModifierFlagControl]); [s release];
+    [[NSFileManager defaultManager] removeItemAtPath:[path stringByDeletingLastPathComponent] error:NULL];
+}
+
+int main(void) { @autoreleasepool { test_invalid_and_duplicate_override_fallback(); test_implicit_function_collisions(); test_regressions(); test_plane_bindings(); test_rules_and_jump(); test_example_is_clean(); test_defaults(); test_malformed_is_atomic(); test_duplicates_and_invalid_numbers(); test_wrong_types_are_ignored(); test_persistence(); test_extended_settings(); puts("tana_config_test: OK"); } return 0; }

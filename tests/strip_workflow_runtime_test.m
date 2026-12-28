@@ -143,9 +143,30 @@ static void test_marked_current_restores_other_window_and_previous_reaches_float
     assert(hwm_workflow_action("utility-mark"));
 }
 
+static void test_window_removed_tabs(void)
+{
+    reset();
+    assert(hwm_workflow_set_tab(1,hwm_workflow_identity(&windows[0])));
+    hwm_workflow_window_removed(&windows[0]);
+    assert(!hwm_workflow_tab(1));
+    /* A different app may later receive the same WindowServer ID. */
+    struct application new_app={.pid=99}; windows[0].application=&new_app;
+    assert(!hwm_workflow_tab_hidden(&windows[0]));
+    double y,height;
+    assert(!hwm_workflow_tab_geometry(&view,&windows[0],&y,&height));
+    reset();
+    windows[1].strip_column=1;
+    assert(hwm_workflow_set_tab(1,hwm_workflow_identity(&windows[0])));
+    assert(hwm_workflow_set_tab(3,hwm_workflow_identity(&windows[2])));
+    hwm_workflow_window_removed(&windows[0]);
+    assert(hwm_workflow_tab(1));
+    assert(hwm_workflow_same(hwm_workflow_tab(1)->active,hwm_workflow_identity(&windows[1])));
+    assert(hwm_workflow_tab(3));
+}
+
 int main(void)
 {
-    @autoreleasepool { test_plane_undo(); test_arrangement_undo_and_fit(); test_focus_tabs_and_utilities(); test_marked_current_restores_other_window_and_previous_reaches_float(); }
+    @autoreleasepool { test_plane_undo(); test_arrangement_undo_and_fit(); test_focus_tabs_and_utilities(); test_marked_current_restores_other_window_and_previous_reaches_float(); test_window_removed_tabs(); }
     puts("strip workflow runtime tests passed");
     return 0;
 }

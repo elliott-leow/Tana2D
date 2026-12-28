@@ -2,6 +2,9 @@
 #include "plane_geometry.h"
 static bool hwm_view_in_motion(struct view *view,double now);
 static void horizontal_event_settle(void);
+static void hwm_drag_native_pending_pan(struct view *view,struct window *window,double now);
+static bool hwm_tile_split_begin_renderer_adoption(struct view *view,struct window *window);
+static void hwm_tile_split_end_renderer_adoption(struct view *view);
 static double hwm_rendered_offset, hwm_rendered_camera_y; // The camera of the frame last drawn.
 /* Only correct a lost presentation, never an ordinary difference in
  * rounding. Tiny windows at deep zoom still have a visible centre. */
@@ -65,6 +68,7 @@ static bool hwm_render(struct view *view, double now)
              * AppKit's final surface. Never overwrite that surface with an old
              * model point while CGWindowList is unavailable. Adopt it using
              * the last displayed camera before applying any newer camera. */
+            if(direct_pan && window->strip_native_move_pending) hwm_drag_native_pending_pan(view,window,now);
             if(window->strip_native_move_pending) {
                 CGRect shown=CGRectNull,native=CGRectNull;
                 double old_scale=window->strip_last_plane_scale;
@@ -78,7 +82,7 @@ static bool hwm_render(struct view *view, double now)
                 window->strip_height=window->strip_from_height=native.size.height;
                 window->strip_last_frame=native; window->strip_last_frame.origin=shown.origin;
                 window->strip_start=now-hwm_duration;
-                window->strip_native_move_pending=false; window->strip_transform_dirty=true;
+                window->strip_native_move_pending=window->strip_native_move_confirmed=false; window->strip_transform_dirty=true;
             }
             if(hwm_workflow_tab_hidden(window)) {
                 if(!batched) { hwm_batch_begin_plane(); batched=true; }
@@ -102,7 +106,7 @@ static bool hwm_render(struct view *view, double now)
                 active=true;
                 bool size_animation=now-window->strip_start<hwm_duration &&
                     (fabs(window->strip_width-window->strip_from_width)>.5 || fabs(window->strip_height-window->strip_from_height)>.5);
-                if(!hwm_camera_animating && !size_animation && !window->strip_size_pending && !hwm_resize_busy(window)) {
+                if(!direct_pan && !hwm_camera_animating && !size_animation && !window->strip_size_pending && !hwm_resize_busy(window)) {
                     CGRect measured=CGRectNull;
                     horizontal_event_settle();
                     // A display-sized frame may be native fullscreen; the resize
@@ -248,7 +252,7 @@ static bool hwm_render(struct view *view, double now)
             }
             node->area = (struct area) { frame.origin.x, frame.origin.y, frame.size.width, frame.size.height };
             if (window->strip_size_pending) {
-                if (hwm_camera_animating || now-window->strip_size_sent_at < .25 || t < 1 || hwm_resize_busy(window)) {
+                if (direct_pan || hwm_camera_animating || now-window->strip_size_sent_at < .25 || t < 1 || hwm_resize_busy(window)) {
                     active = true;
                 } else {
                     window->strip_size_pending = false;
@@ -274,8 +278,10 @@ static bool hwm_render(struct view *view, double now)
                         // about minimum width. Learn only a rejected shrink.
                         if(actual.size.width>window->strip_width+1)
                             window->strip_min_width=fmax(window->strip_min_width,actual.size.width);
+                        bool tiling_adoption=hwm_tile_split_begin_renderer_adoption(view,window);
                         hwm_column_width(view,window,actual.size.width);
                         if(isfinite(actual.size.height) && actual.size.height>=100) window->strip_height=actual.size.height;
+                        if(tiling_adoption) hwm_tile_split_end_renderer_adoption(view);
                         window->strip_full_width = false;
                         window->strip_last_frame.size = actual.size;
                         if(batched) hwm_batch_end();
@@ -403,9 +409,15 @@ static bool horizontal_resize_event(struct window *window)
     if (window->id==hwm_edge_window) { hwm_edge_update(window,view); hwm_wake(); return true; }
     // Entering native fullscreen is a resize too. The tile is handed to
     // macOS here: the engine's own check can find this frame already cached.
-    if (hwm_fullscreen_began(window,view)) return true;
-    // A window moved to another Space is the engine's to handle.
-    if (hwm_window_left_strip(window)) return false;
+    if(hwm_mouse_pan_active(hwm_now())) {
+        // Querying a busy app about fullscreen can stall every tile. The
+        // drain checks the current Space and frame after the grab is over.
+        hwm_fullscreen_defer(window);
+    } else {
+        if(hwm_fullscreen_began(window,view)) return true;
+        // A window moved to another Space is the engine's to handle.
+        if(hwm_window_left_strip(window)) return false;
+    }
     window->strip_native_resize_pending=true;
     // AppKit may notify before WindowServer publishes the new bounds. Keep
     // sampling briefly so the first, still-old read cannot end reconciliation.

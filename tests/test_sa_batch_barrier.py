@@ -43,7 +43,19 @@ static int hwm_sa_try_receive_byte(int f,unsigned char *b) { (void)f; if(!ready)
 static int SLSMainConnectionID(void) { return 0; }
 static CGError SLSGetWindowBounds(int c,uint32_t w,CGRect *r) { (void)c;(void)w; *r=CGRectMake(1,2,300,200); return kCGErrorSuccess; }
 '''
+        # Exercise the manager's actual decision to service delivery, including
+        # frames that stay active because a middle drag is still held.
+        tick = (root / 'src/horizontal.m').read_text()
+        delivery = tick[tick.index('    // A busy helper'):tick.index('    if (hwm_planes_paint_until) EVENT_SECTION("planes_paint"')]
         checks = r'''
+static bool hwm_backend_ok=true;
+static const char *hwm_tick_reason;
+static void hwm_batch_failed(void) { assert(false); }
+static bool delivery_tick(bool active) {
+    hwm_tick_reason=NULL;
+''' + delivery + r'''
+    return active;
+}
 static void reset(void) { assert(!hwm_sa_batch_depth && !hwm_sa_plane_transform_count && !hwm_sa_plane_carried && !hwm_sa_plane_pending_count); barriers=packets=ordinary=shapes=pipeline_flushes=receives=0; require_guard=failed=receive_failed=bad_ack=ready=false; scripting_addition_batch_set_barrier(barrier); }
 static void transform(int i) { assert(scripting_addition_set_plane_transform(i+1,i,20,.7)); }
 static int thread_stream=-1;
@@ -111,12 +123,10 @@ int main(void) {
         assert(scripting_addition_batch_end_deferred());
     }
     assert(packets==2 && hwm_sa_plane_carried==1 && !receives);
-    scripting_addition_batch_begin();
-    assert(scripting_addition_batch_end_deferred() && packets==2 && hwm_sa_plane_carried==1 && !receives);
-    ready=true; scripting_addition_batch_begin();
-    assert(scripting_addition_batch_end_deferred() && packets==3 && !hwm_sa_plane_carried && hwm_sa_plane_pending_count==1);
-    scripting_addition_batch_begin();
-    assert(scripting_addition_batch_end_deferred() && receives==3 && !hwm_sa_plane_pending_count);
+    assert(delivery_tick(true) && packets==2 && hwm_sa_plane_carried==1 && !receives);
+    ready=true;
+    assert(delivery_tick(true) && packets==3 && !hwm_sa_plane_carried && hwm_sa_plane_pending_count==1);
+    assert(!delivery_tick(false) && receives==3 && !hwm_sa_plane_pending_count);
     /* Held records are applied, and waited for, before anything reads geometry. */
     reset(); scripting_addition_batch_begin(); transform(1); assert(scripting_addition_batch_end_deferred());
     scripting_addition_batch_begin(); transform(2); assert(scripting_addition_batch_end_deferred());

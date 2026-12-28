@@ -21,6 +21,8 @@ static int g_connection;
 static bool hwm_borders_external,hwm_overview_active,hwm_plane_fit_active,hwm_backend_ok=true;
 static uint64_t hwm_move_failures;
 static uint32_t hwm_drag_window;
+static bool direct_pan;
+static bool hwm_mouse_pan_active(double now) { (void)now; return direct_pan; }
 static int desktop_scans;
 static float alpha[3]={0,1,.75f};
 static CGRect frames[3];

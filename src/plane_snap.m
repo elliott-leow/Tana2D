@@ -119,12 +119,14 @@ typedef struct {
 static bool hwm_tile_holding(uint32_t wid);
 static bool hwm_drag_snap_proposal_at(struct view *view,struct window *moving,CGPoint raw,HWMDragSnap *out)
 {
-    if(!view || !moving || !out || hwm_snap_free || hwm_tile_holding(moving->id) || !isfinite(hwm_plane_scale) || hwm_plane_scale<=0) return false;
-    // Do not snag a passing seam while carrying a window across the plane.
-    if(hwm_now()-hwm_drag_edge_panned_at<.05) return false;
-    /* Do not catch a target while the pointer is deliberately passing it.
-     * Sampling is in screen points, independent of workspace zoom. */
-    if(hwm_snap_speed_sample(&hwm_snap_speed,raw.x,raw.y,hwm_now(),hwm_plane_scale)>1400) return false;
+    if(!view || !moving || !out || !isfinite(hwm_plane_scale) || hwm_plane_scale<=0) return false;
+    double now=hwm_now(),camera_x=hwm_offset(view,now),camera_y=hwm_plane_camera_y(now);
+    /* Use projected screen coordinates: a moving camera changes the world
+     * proposal even when the pointer barely moves, and vice versa. Keep
+     * sampling while snapping is disabled to avoid a stale speed on return. */
+    double speed=hwm_snap_speed_sample(&hwm_snap_speed,(raw.x-camera_x)*hwm_plane_scale,
+                                       (raw.y-camera_y)*hwm_plane_scale,now,1);
+    if(hwm_snap_free || hwm_tile_holding(moving->id) || now-hwm_drag_edge_panned_at<.05 || speed>1400) return false;
     if((hwm_snap_index_stale || hwm_snap_index_view!=view || hwm_snap_index_moving!=moving->id) && !hwm_snap_index_build(view,moving)) return false;
     size_t needed=hwm_snap_index.count;
     if(needed>hwm_drag_snap_capacity) {
@@ -146,13 +148,12 @@ static bool hwm_drag_snap_proposal_at(struct view *view,struct window *moving,CG
     double top=raw.y-reach,bottom=raw.y+moving->strip_height+reach;
     size_t count=0; HWMPlaneSnapTarget preferred={0}; bool has_preferred=false;
     CGRect bounds=hwm_bounds(view),screen=hwm_screen(view);
-    double now=hwm_now(),camera_x=hwm_offset(view,now),camera_y=hwm_plane_camera_y(now);
     hwm_snap_match_count=0;
     if(!hwm_spatial_query(&hwm_snap_index,left,top,right,bottom,hwm_snap_match,NULL)) return false;
     if(hwm_snap_match_count>1) qsort(hwm_snap_matches,hwm_snap_match_count,sizeof(*hwm_snap_matches),hwm_snap_match_order);
     for(size_t i=0;i<hwm_snap_match_count;i++) {
         struct window *w=window_manager_find_window(&g_window_manager,hwm_snap_matches[i].id);
-        if(!w || w==moving || !w->strip_initialized || w->strip_close_ghost || w->strip_close_pending ||
+        if(!w || !w->application || w==moving || !w->strip_initialized || w->strip_close_ghost || w->strip_close_pending ||
            w->application->is_hidden || window_check_flag(w,WINDOW_MINIMIZE) || hwm_workflow_tab_hidden(w)) continue;
         if(w->strip_world_x>right || w->strip_world_x+w->strip_width<left ||
            w->strip_world_y>bottom || w->strip_world_y+w->strip_height<top) continue;

@@ -80,6 +80,8 @@ test:
 	./build/plane_pinch_zone_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined tests/plane_displays_test.c -o build/plane_displays_test
 	./build/plane_displays_test
+	$(CC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined tests/plane_displays_place_test.m -framework Cocoa -o build/plane_displays_place_test
+	./build/plane_displays_place_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -Wno-unused-function -fsanitize=address,undefined tests/plane_multitouch_test.m -framework Cocoa -o build/plane_multitouch_test
 	./build/plane_multitouch_test
 	$(CC) -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined tests/plane_transform_test.m -framework Cocoa -o build/plane_transform_test
@@ -96,6 +98,8 @@ test:
 	./build/plane_snap_runtime_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -Wno-unused-function -fsanitize=address,undefined -g tests/plane_tile_runtime_test.m -framework Cocoa -o build/plane_tile_runtime_test
 	./build/plane_tile_runtime_test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Wno-unused-function -fsanitize=address,undefined -DHWM_TILE_RESTORE_MAX=3 -g tests/plane_tile_runtime_test.m -framework Cocoa -o build/plane_tile_capacity_test
+	./build/plane_tile_capacity_test --capacity
 	$(CC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined tests/plane_tile_intent_test.c -o build/plane_tile_intent_test
 	./build/plane_tile_intent_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined tests/plane_tidy_test.c -o build/plane_tidy_test

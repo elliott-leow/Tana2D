@@ -29,8 +29,15 @@
   verify(el("[data-switch=mouseMode]").getAttribute("aria-checked")==="true","revert");
   task("desktopRestore"); task("cancel");
   verify(st.desktop.active,"cancel desktop restore");
+  mock.s.desktop.invalid=true; mock.push();
+  verify(el('[data-row="desktop"]').textContent.includes("Preferences unavailable") && !el('[data-task="desktopRestore"]'),"unavailable desktop preferences");
+  delete mock.s.desktop.invalid; mock.push();
 
   tab("navigation");
+  verify(change("wheelZoomDirection").value==="device","physical wheel default");
+  set("[data-field=wheelZoomDirection]","reverse","change");
+  save();
+  verify(st.configuration.settings.wheelZoomDirection==="reverse","save reversed wheel zoom");
   verify(el("[data-switch=autoCenter]").getAttribute("aria-checked")==="true","centering default");
   click("[data-switch=autoCenter]");
   set("[data-field=autoCenterDistance]",135);
@@ -38,8 +45,12 @@
   verify(st.configuration.settings.autoCenter===false && st.configuration.settings.autoCenterDistance===135,"centering controls");
   set("[data-field=wheelGain]",1.85);
   tab("displays");
+  mock.s.screens[0].uuid="00000000-0000-0000-0000-0000000000AB"; mock.push();
   const [first,second,third]=st.screens.map(s=>s.uuid);
   const name=(id,k)=>"displays."+id+"."+k;
+  mock.s.configuration.settings.displays={[first.toLowerCase()]:{wheelGain:1.7}}; mock.push();
+  verify(Number(change(name(first,"wheelGain")).value)===1.7,"read lowercase display UUID");
+  delete mock.s.configuration.settings.displays; mock.push();
   const input=(id,k)=>`[data-field="${name(id,k)}"]`;
   verify(Number(change(name(first,"wheelGain")).value)===1.85,"inherit global speed");
   screen(1);
@@ -83,6 +94,14 @@
 
   tab("shortcuts");
   verify(document.querySelectorAll("[data-record]").length===Object.keys(shortcutDefaults).length,"shortcut count");
+  mock.s.configuration.settings.mod="ctrl + option";
+  mock.s.configuration.shortcuts={commands:"mod+p"}; mock.push();
+  click('[data-record="shortcut:commands"]');
+  verify(el("#record-keys").textContent.includes("⌃") && el("#record-keys").textContent.includes("⌥"),"custom mod whitespace and aliases");
+  set("#chord","ctrl+keycode:128"); task("assign");
+  verify(el("dialog").open && el("#dialog-error").textContent,"reject out-of-range keycode");
+  task("cancel");
+  delete mock.s.configuration.settings.mod; delete mock.s.configuration.shortcuts.commands; mock.push();
   click('[data-record="shortcut:commands"]');
   press("Enter","Enter",{metaKey:true});
   verify(el("#shortcut-hint").textContent.includes("override app commands"),"app shortcut warning");
@@ -92,6 +111,12 @@
   verify(el("dialog").open && el("#dialog-error").textContent.includes("Find window"),"shortcut conflict");
   press("a","KeyA"); task("assign");
   verify(el("dialog").open,"unmodified typing guard");
+  press("Escape","Escape",{ctrlKey:true});
+  verify(el("dialog").open && el("#record-keys").textContent.includes("Esc"),"record modified Escape");
+  set("#chord","ctrl+alt+cmd+keycode:13"); task("assign");
+  verify(el("dialog").open && el("#dialog-error").textContent.includes("Find window"),"numeric and named key collision");
+  set("#chord","fn+keycode:103"); task("assign");
+  verify(el("dialog").open && el("#dialog-error").textContent.includes("full screen"),"function key Fn overlap");
   press("p","KeyP",{ctrlKey:true,metaKey:true}); task("assign"); save();
   verify(st.configuration.shortcuts.commands==="ctrl+cmd+p","record shortcut");
   click('[data-record="shortcut:commands"]'); task("disable"); save();

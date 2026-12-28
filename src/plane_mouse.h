@@ -37,11 +37,35 @@ static double hwm_mouse_wheel_steps(CGEventRef event)
     if(!hwm_scroll_unphased(event)) return 0;
     double y=CGEventGetDoubleValueField(event,kCGScrollWheelEventPointDeltaAxis1);
     double x=CGEventGetDoubleValueField(event,kCGScrollWheelEventPointDeltaAxis2);
-    if(!isfinite(x) || !isfinite(y) || fabs(x)>fabs(y) ||
-       (!y && CGEventGetIntegerValueField(event,kCGScrollWheelEventDeltaAxis2))) return 0;
+    if(!isfinite(x) || !isfinite(y)) return 0;
     double lines=CGEventGetIntegerValueField(event,kCGScrollWheelEventDeltaAxis1);
-    double steps=CGEventGetIntegerValueField(event,kCGScrollWheelEventIsContinuous) || !lines ? y/12.0 : lines;
+    double sideways=CGEventGetIntegerValueField(event,kCGScrollWheelEventDeltaAxis2);
+    // Compare deltas in a single unit. Some continuous wheels report only
+    // integer lines. Do not drop those events or capture horizontal tilts.
+    bool pixels=x || y;
+    if(pixels ? fabs(x)>fabs(y) : fabs(sideways)>fabs(lines)) return 0;
+    double steps=pixels && (CGEventGetIntegerValueField(event,kCGScrollWheelEventIsContinuous) || !lines) ? y/12.0 : lines;
     return fmax(-3,fmin(3,steps));
+}
+
+/* CG scroll deltas include Natural Scrolling. A physical wheel should
+ * normally zoom in when rolled forward with either macOS preference.
+ * Drivers that rewrite the deltas may not report inversion reliably, so
+ * allow the signed scroll direction to be chosen explicitly as well. */
+typedef enum { HWM_WHEEL_DEVICE, HWM_WHEEL_FOLLOW, HWM_WHEEL_REVERSE } HWMWheelDirection;
+static HWMWheelDirection hwm_wheel_direction;
+static double hwm_wheel_directed(double steps,HWMWheelDirection direction,bool inverted)
+{
+    bool reverse=direction==HWM_WHEEL_DEVICE ? inverted : direction==HWM_WHEEL_REVERSE;
+    return reverse ? -steps : steps;
+}
+static double hwm_mouse_zoom_steps(CGEventRef event)
+{
+    // On the model loop only. The tap checks ownership without creating an NSEvent.
+    double steps=hwm_mouse_wheel_steps(event);
+    if(!steps) return 0;
+    bool inverted=hwm_wheel_direction==HWM_WHEEL_DEVICE && [NSEvent eventWithCGEvent:event].isDirectionInvertedFromDevice;
+    return hwm_wheel_directed(steps,hwm_wheel_direction,inverted);
 }
 
 static double hwm_mouse_wheel_scale(double scale,double steps,double floor_scale)
@@ -74,6 +98,11 @@ static bool hwm_middle_panning(void)
 }
 static bool hwm_plane_background_dragged;
 static double hwm_scroll_pan_until;
+static bool hwm_scroll_pan_held;
+static bool hwm_scroll_pan_active(double now)
+{
+    return hwm_scroll_pan_held || now<hwm_scroll_pan_until;
+}
 
 /* Direct pans set the camera without starting a spring. At 100% they must
  * still use motion frames until release. Otherwise each sample starts an AX
@@ -81,7 +110,7 @@ static double hwm_scroll_pan_until;
  * has no button release, so wait for a short quiet interval. */
 static bool hwm_mouse_pan_active(double now)
 {
-    return hwm_middle_panning() || now<hwm_scroll_pan_until ||
+    return hwm_middle_panning() || hwm_scroll_pan_active(now) ||
            (hwm_plane_background_dragged && atomic_load(&hwm_workspace_browsing));
 }
 

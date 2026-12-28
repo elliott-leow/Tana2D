@@ -30,6 +30,19 @@ static NSArray *tana_dp_keys(NSInteger major)
     if (major >= 15) [keys addObjectsFromArray:@[@"EnableTilingByEdgeDrag", @"EnableTopTilingByEdgeDrag", @"EnableTilingOptionAccelerator"]];
     return keys;
 }
+/* Never interpret damaged bookkeeping as permission to overwrite a user
+ * preference. Records are property lists and may be edited independently. */
+static BOOL tana_dp_bool(id value)
+{
+    return [value isKindOfClass:NSNumber.class] && CFGetTypeID((CFTypeRef)value)==CFBooleanGetTypeID();
+}
+static BOOL tana_dp_record_valid(id record)
+{
+    if (![record isKindOfClass:NSDictionary.class] || !tana_dp_bool(record[@"active"])) return NO;
+    if (![record[@"active"] boolValue]) return YES;
+    if (!tana_dp_bool(record[@"present"])) return NO;
+    return ![record[@"present"] boolValue] || record[@"value"]!=nil;
+}
 /* Internal domain-parameterized implementation also allows isolated tests. */
 static BOOL tana_dp_apply(NSString *domain, NSString *book, NSInteger major, BOOL explicitReapply)
 {
@@ -40,7 +53,7 @@ static BOOL tana_dp_apply(NSString *domain, NSString *book, NSInteger major, BOO
     BOOL ok = YES;
     for (NSString *key in tana_dp_keys(major)) {
         id oldRecord = records[key];
-        if (oldRecord && ![oldRecord isKindOfClass:[NSDictionary class]]) { ok = NO; continue; }
+        if (oldRecord && !tana_dp_record_valid(oldRecord)) { ok = NO; continue; }
         if (!explicitReapply && oldRecord) continue;
         if (CFPreferencesAppValueIsForced((CFStringRef)key, (CFStringRef)domain)) continue;
         id current = tana_dp_read(domain, key);
@@ -68,7 +81,8 @@ static BOOL tana_dp_restore(NSString *domain, NSString *book)
     BOOL ok = YES;
     for (NSString *key in [records allKeys]) {
         id record = records[key];
-        if (![record isKindOfClass:[NSDictionary class]] || ![record[@"active"] boolValue]) continue;
+        if (!tana_dp_record_valid(record)) { ok = NO; continue; }
+        if (![record[@"active"] boolValue]) continue;
         if (CFPreferencesAppValueIsForced((CFStringRef)key, (CFStringRef)domain)) { ok = NO; continue; }
         id current = tana_dp_read(domain, key);
         if ([current isEqual:@NO]) {
@@ -87,17 +101,19 @@ static BOOL tana_dp_restore(NSString *domain, NSString *book)
 }
 static NSDictionary *tana_dp_status(NSString *domain, NSString *book)
 {
-    tana_dp_sync(domain); tana_dp_sync(book);
+    BOOL synced = tana_dp_sync(domain) && tana_dp_sync(book);
     id records = tana_dp_read(book, TanaDesktopPreferencesRecordsKey);
+    BOOL invalid = !synced || (records && ![records isKindOfClass:[NSDictionary class]]);
     if (![records isKindOfClass:[NSDictionary class]]) records = @{};
     BOOL active = NO, changed = NO;
     for (NSString *key in records) {
         id record = records[key];
-        if (![record isKindOfClass:[NSDictionary class]] || ![record[@"active"] boolValue]) continue;
+        if (!tana_dp_record_valid(record)) { invalid = YES; continue; }
+        if (![record[@"active"] boolValue]) continue;
         active = YES;
         if (![tana_dp_read(domain, key) isEqual:@NO]) changed = YES;
     }
-    return @{@"initialized":@([records count] > 0), @"active":@(active), @"changed":@(changed)};
+    return @{@"initialized":@([records count] > 0), @"active":@(active), @"changed":@(changed), @"invalid":@(invalid)};
 }
 static NSInteger tana_dp_os_major(void) { return NSProcessInfo.processInfo.operatingSystemVersion.majorVersion; }
 static BOOL tana_desktop_preferences_apply_once(void) { return tana_dp_apply(TanaDesktopPreferencesDomain, TanaDesktopPreferencesBookkeepingDomain, tana_dp_os_major(), NO); }

@@ -1,6 +1,16 @@
+#include <stdlib.h>
+#include <stdbool.h>
+static bool test_fail_next_calloc;
+static void *tile_test_calloc(size_t count,size_t size)
+{
+    if(test_fail_next_calloc) { test_fail_next_calloc=false; return NULL; }
+    return calloc(count,size);
+}
+#define calloc tile_test_calloc
 #define main strip_runtime_harness_main
 #include "strip_runtime_test.m"
 #undef main
+#undef calloc
 #include "../src/plane_tile_screen.m"
 #include <time.h>
 
@@ -189,6 +199,7 @@ static void test_refused_size_puts_everything_back(void)
 {
     struct window *w=tile_scene(1);
     place(&windows[2],1000,100,300,250); // Under the new block: moves aside.
+    windows[1].strip_full_width=true;
     arrive(w,150,210,625,300); hold(w,.25); hwm_drag_release(&view,w);
     assert(hwm_tile_split.active && near_rect(w,606,0,594,900));
     assert(!(windows[2].strip_world_x<1200 && windows[2].strip_world_x+300>0 && windows[2].strip_world_y<900 && windows[2].strip_world_y+250>0));
@@ -199,6 +210,7 @@ static void test_refused_size_puts_everything_back(void)
     assert(hwm_tile_split_tick(&view,clock_now) && !hwm_tile_split.active);
     assert(near_rect(w,0,200,300,250)); // Back where the drag began.
     assert(near_rect(&windows[1],400,200,300,250) && near_rect(&windows[2],1000,100,300,250));
+    assert(windows[1].strip_full_width);
     // Accepted sizes (a terminal may keep whole cells) keep the split.
     w=tile_scene(1); arrive(w,150,210,625,300); hold(w,.25); hwm_drag_release(&view,w);
     actual[0].size=CGSizeMake(590,896); actual[1].size=CGSizeMake(594,900); clock_now+=1;
@@ -208,6 +220,74 @@ static void test_refused_size_puts_everything_back(void)
     w->strip_world_x+=50; clock_now+=1;
     assert(!hwm_tile_split_tick(&view,clock_now) && w->strip_world_x==656);
 }
+static void test_renderer_adoption_precedes_split_tick(void)
+{
+    struct window *w=tile_scene(.5);
+    place(&windows[2],1000,100,300,250);
+    arrive(w,150,210,625,300); hold(w,.25); hwm_drag_release(&view,w);
+    assert(hwm_tile_split.active);
+    clock_now+=1;
+    w->strip_start=clock_now-1;
+    w->strip_from_width=w->strip_width; w->strip_from_height=w->strip_height;
+    w->strip_last_frame.size=CGSizeMake(594,900);
+    w->strip_size_pending=true; w->strip_size_confirmed=true; w->strip_size_sent_at=clock_now-1;
+    actual[0].size=CGSizeMake(800,900); actual[1].size=CGSizeMake(594,900);
+    hwm_render(&view,clock_now); /* Production frame order: render before split tick. */
+    assert(hwm_tile_split_tick(&view,clock_now));
+    assert(!hwm_tile_split.active && near_rect(w,0,200,300,250));
+    assert(near_rect(&windows[1],400,200,300,250) && near_rect(&windows[2],1000,100,300,250));
+
+    w=tile_scene(.5);
+    arrive(w,150,210,625,300); hold(w,.25); hwm_drag_release(&view,w);
+    clock_now+=1;
+    w->strip_start=clock_now-1;
+    w->strip_from_width=w->strip_width; w->strip_from_height=w->strip_height;
+    w->strip_last_frame.size=CGSizeMake(594,900);
+    w->strip_size_pending=true; w->strip_size_confirmed=true; w->strip_size_sent_at=clock_now-1;
+    actual[0].size=CGSizeMake(590,896); actual[1].size=CGSizeMake(594,900);
+    hwm_render(&view,clock_now);
+    assert(!hwm_tile_split_tick(&view,clock_now));
+    assert(!hwm_tile_split.active && w->strip_width==590 && w->strip_height==896);
+}
+
+static void test_refusal_respects_new_neighbor_placement(void)
+{
+    struct window *w=tile_scene(1);
+    place(&windows[2],1000,100,300,250);
+    arrive(w,150,210,625,300); hold(w,.25); hwm_drag_release(&view,w);
+    assert(hwm_tile_split.active && windows[2].strip_world_x!=1000);
+    place(&windows[2],2500,-400,450,350); /* User moved and resized the pushed neighbor. */
+    actual[0].size=CGSizeMake(800,900); actual[1].size=CGSizeMake(594,900); clock_now+=1;
+    assert(hwm_tile_split_tick(&view,clock_now));
+    assert(near_rect(&windows[2],2500,-400,450,350));
+    assert(near_rect(w,0,200,300,250));
+
+    w=tile_scene(1);
+    arrive(w,150,210,625,300); hold(w,.25); hwm_drag_release(&view,w);
+    w->strip_width=650; /* A new resize owns the split member. */
+    actual[0].size=CGSizeMake(800,900); actual[1].size=CGSizeMake(594,900); clock_now+=1;
+    assert(!hwm_tile_split_tick(&view,clock_now));
+    assert(w->strip_width==650 && windows[1].strip_width==594);
+
+    w=tile_scene(1);
+    place(&windows[2],1000,100,300,250);
+    arrive(w,150,210,625,300); hold(w,.25); hwm_drag_release(&view,w);
+    HWMPlaneRect assigned=hwm_tile_world_rect(&windows[2]);
+    struct application replacement=application; replacement.pid=application.pid+1;
+    windows[2].application=&replacement; /* Window ID reused by another app. */
+    actual[0].size=CGSizeMake(800,900); actual[1].size=CGSizeMake(594,900); clock_now+=1;
+    assert(hwm_tile_split_tick(&view,clock_now));
+    assert(hwm_tile_rect_matches(hwm_tile_world_rect(&windows[2]),assigned));
+
+    w=tile_scene(1);
+    arrive(w,150,210,625,300); hold(w,.25); hwm_drag_release(&view,w);
+    replacement=application; replacement.pid=application.pid+1;
+    windows[1].application=&replacement; /* Reused split member ID. */
+    actual[0].size=CGSizeMake(800,900); actual[1].size=CGSizeMake(594,900); clock_now+=1;
+    assert(!hwm_tile_split_tick(&view,clock_now));
+    assert(w->strip_width==594 && windows[1].strip_width==594);
+}
+
 static void test_split_groups_are_recognised_from_geometry(void)
 {
     pair_scene();
@@ -372,6 +452,25 @@ static void test_changed_neighbor_rejects_stale_preview(void)
     assert(!strcmp(hwm_tile_reason,"preview-changed"));
     assert(windows[2].strip_world_x==1030);
 }
+static void test_changed_target_rejects_stale_preview(void)
+{
+    struct window *w=tile_scene(1);
+    arrive(w,150,210,625,300); hold(w,.25);
+    assert(hwm_tile_offer.armed);
+    windows[1].strip_world_x=2000; /* Moved after the last preview frame. */
+    assert(!hwm_tile_commit(&view,w));
+    assert(windows[1].strip_world_x==2000 && !hwm_tile_split.active);
+    w=tile_scene(1);
+    arrive(w,150,210,625,300); hold(w,.25);
+    windows[1].strip_width+=40;
+    assert(!hwm_tile_commit(&view,w));
+    w=tile_scene(1);
+    arrive(w,150,210,625,300); hold(w,.25);
+    struct application replacement=application; replacement.pid=application.pid+1;
+    windows[1].application=&replacement;
+    assert(!hwm_tile_commit(&view,w));
+}
+
 /* Fit to screen beside a split group pushes the group as one block: both
  * columns move together and it is still a group, filling a screen. */
 static void test_fit_to_screen_pushes_a_group_as_one(void)
@@ -549,8 +648,37 @@ static void test_edge_hold_over_target(void)
     assert(view.strip_offset==stopped && hwm_tile_offer.armed);
 }
 
+static void test_tile_screen_capacity_is_atomic(void)
+{
+    assert(HWM_TILE_RESTORE_MAX==3);
+    reset();
+    place(&windows[0],0,0,300,250);
+    place(&windows[1],400,0,300,250);
+    place(&windows[2],1190,0,300,250);
+    place(&windows[3],1502,0,300,250);
+    uint32_t skip[2]={windows[0].id,windows[1].id};
+    HWMTileEffect effects[HWM_TILE_EFFECT_MAX];
+    assert(hwm_plane_push_calculate(&view,(HWMPlaneRect){0,0,700,250},(HWMPlaneRect){0,0,1200,900},
+                                    skip,2,NULL,effects,true)==2);
+    hwm_plane_tile_screen(&view);
+    assert(!hwm_tile_split.active && tile_raise_count==0);
+    assert(near_rect(&windows[0],0,0,300,250));
+    assert(near_rect(&windows[1],400,0,300,250));
+    assert(near_rect(&windows[2],1190,0,300,250));
+    assert(near_rect(&windows[3],1502,0,300,250));
+    reset();
+    place(&windows[0],0,0,300,250);
+    place(&windows[1],400,0,300,250);
+    place(&windows[2],10000,10000,300,250);
+    place(&windows[3],12000,10000,300,250);
+    test_fail_next_calloc=true;
+    hwm_plane_tile_screen(&view);
+    assert(!test_fail_next_calloc && !hwm_tile_split.active && tile_raise_count==0);
+    assert(near_rect(&windows[0],0,0,300,250) && near_rect(&windows[1],400,0,300,250));
+}
 int main(int argc,char **argv)
 {
+    if(argc==2 && !strcmp(argv[1],"--capacity")) { test_tile_screen_capacity_is_atomic(); return 0; }
     if(argc==2 && !strcmp(argv[1],"--bench")) { benchmark_interactions(); return 0; }
     test_edge_hold_over_target();
     test_verified_split_skips_recheck();
@@ -568,6 +696,8 @@ int main(int argc,char **argv)
     test_release_freezes_what_was_offered();
     test_a_target_that_closes_is_never_tiled();
     test_refused_size_puts_everything_back();
+    test_refusal_respects_new_neighbor_placement();
+    test_renderer_adoption_precedes_split_tick();
     test_split_groups_are_recognised_from_geometry();
     test_showing_a_member_at_100_percent_frames_its_group();
     test_a_third_window_joins_as_a_column();
@@ -577,6 +707,7 @@ int main(int argc,char **argv)
     test_preview_columns_hold_still_while_the_camera_drifts();
     test_covered_windows_are_pushed_aside();
     test_changed_neighbor_rejects_stale_preview();
+    test_changed_target_rejects_stale_preview();
     test_fit_to_screen_pushes_a_group_as_one();
     test_a_zoomed_out_pair_forms_where_it_covers_least();
     puts("pointer-aimed tiling, split groups, framing, push-aside and rollback tests passed");

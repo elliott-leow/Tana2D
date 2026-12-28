@@ -481,9 +481,57 @@ static void test_native_item_edge_pan(void)
     }
 }
 
+/* Replayed content is a native gesture, but its click history is not
+ * committed until the release. An aborted or escaped replay stays absent. */
+static void test_replayed_content_history_completes_or_cancels(void)
+{
+    for(int mode=0;mode<4;mode++) {
+        reset(); hwm_plane_scale=.4; selection_hit=&windows[0];
+        hwm_render(&view,clock_now); hwm_plane_resize_publish(&view);
+        assert(pick_event(kCGEventLeftMouseDown,CGPointMake(200,200)));
+        assert(!pick_event(kCGEventLeftMouseDragged,CGPointMake(250,220)));
+        assert(hwm_plane_replay_down && atomic_load(&hwm_click_native_pending)==windows[0].id);
+        assert(!hwm_click_history.has_interaction);
+        CFRelease(hwm_plane_replay_down); hwm_plane_replay_down=NULL;
+        if(mode==1) hwm_click_native_cancel(true); /* Escape */
+        if(mode==2) hwm_pointer_sample_abort_left_press(); /* lifecycle */
+        if(mode==3) hwm_click_native_cancel(false); /* tap disabled */
+        hwm_plane_native_click_finish();
+        assert(hwm_click_history.has_interaction==(mode==0));
+        if(mode==0) assert(hwm_click_history.interacted_window==windows[0].id);
+        assert(!atomic_load(&hwm_click_native_pending) && !atomic_load(&hwm_click_replay_generation));
+    }
+    reset(); hwm_plane_scale=.4; selection_hit=&windows[0];
+    hwm_render(&view,clock_now); hwm_plane_resize_publish(&view);
+    assert(pick_event(kCGEventLeftMouseDown,CGPointMake(200,200)));
+    assert(!pick_event(kCGEventLeftMouseUp,CGPointMake(250,220)));
+    assert(hwm_click_history.has_interaction && hwm_click_history.interacted_window==windows[0].id);
+    CFRelease(hwm_plane_replay_down); hwm_plane_replay_down=NULL;
+    for(int right=0;right<2;right++) {
+        reset(); hwm_plane_scale=.4; selection_hit=&windows[0];
+        hwm_render(&view,clock_now); hwm_plane_resize_publish(&view);
+        assert(pick_event(kCGEventLeftMouseDown,CGPointMake(200,200)));
+        CGEventType type=right ? kCGEventRightMouseDown : kCGEventOtherMouseDown;
+        CGEventRef other=pointer_event(type,CGPointMake(220,220),30000+right,
+                                       right ? kCGMouseButtonRight : kCGMouseButtonCenter);
+        hwm_pointer_sample_event(type,other);
+        assert(!hwm_plane_pick_event(type,other)); CFRelease(other);
+        assert(hwm_plane_replay_down && !hwm_plane_select_click && !hwm_plane_content_down);
+        assert(CGPointEqualToPoint(CGEventGetLocation(hwm_plane_replay_down),CGPointMake(200,200)));
+        assert(test_input); HWMPlanePickInput *cancel=test_input; test_input=NULL;
+        assert(cancel->dragged && cancel->generation==atomic_load(&hwm_click_replay_generation));
+        hwm_plane_pick_dispatch(cancel); free(cancel);
+        CFRelease(hwm_plane_replay_down); hwm_plane_replay_down=NULL;
+        hwm_plane_native_click_finish();
+        assert(hwm_click_history.interacted_window==windows[0].id);
+    }
+    selection_hit=NULL;
+}
+
 int main(void)
 {
     @autoreleasepool {
+        test_replayed_content_history_completes_or_cancels();
         test_delayed_drag_never_remaps_to_right_or_new_left();
         test_three_quick_presses_keep_independent_final_drags();
         test_terminal_point_stays_with_its_left_generation();

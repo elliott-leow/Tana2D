@@ -31,6 +31,14 @@ static void hwm_middle_enqueue(CGPoint delta)
     os_unfair_lock_unlock(&hwm_middle_lock);
     if(pan) event_loop_post(&g_event_loop,HORIZONTAL_INPUT,pan,HWM_MIDDLE_PAN);
 }
+// The release can be the only report past click slop. Include its position
+// before publishing that this press is over, even when drags were coalesced.
+static bool hwm_middle_update(CGPoint point,bool released)
+{
+    CGPoint delta;
+    if(hwm_middle_motion(point,&delta)) hwm_middle_enqueue(delta);
+    return !released || hwm_middle_release();
+}
 static void hwm_middle_apply(HWMMiddlePan *pan)
 {
     os_unfair_lock_lock(&hwm_middle_lock);

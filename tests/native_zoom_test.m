@@ -11,8 +11,8 @@ struct view { struct window_node *root; bool strip_scrolling; };
 struct window {
     uint32_t id; struct application *application; AXUIElementRef ref;
     double strip_world_x,strip_world_y,strip_width,strip_height,strip_last_offset,strip_last_camera_y,strip_last_plane_scale,strip_start;
-    double strip_from_width,strip_from_height,strip_size_sent_at;
-    bool strip_initialized,strip_plane_scaled,strip_transform_dirty,strip_native_move_pending,strip_size_pending,strip_native_resize_pending,strip_offscreen;
+    double strip_from_width,strip_from_height,strip_size_sent_at,strip_native_resize_until;
+    bool strip_initialized,strip_plane_scaled,strip_transform_dirty,strip_native_move_pending,strip_native_move_confirmed,strip_size_pending,strip_native_resize_pending,strip_offscreen;
     CGRect frame,strip_last_frame;
     double strip_native_verified_at; uint64_t strip_native_verified_epoch;
     CGPoint strip_server_moved; int strip_native_failures; bool strip_native_riding; bool strip_plane_carried;
@@ -75,7 +75,12 @@ static bool hwm_resize_busy(struct window *w) { (void)w;return false; }
 static bool hwm_fullscreen_frame_adoptable(struct window *w,CGRect frame) { (void)w;(void)frame;return true; }
 static unsigned indexFor(AXUIElementRef e) { int value=0;assert(CFNumberGetValue((CFNumberRef)e,kCFNumberIntType,&value));assert(value>=1&&value<=2);return (unsigned)value-1; }
 static AXError mockTimeout(AXUIElementRef e,float t) { (void)e;assert(t<=.2f);return 0; }
-static bool ax_enhanced_userinterface(AXUIElementRef e) { (void)e;return false; }
+typedef struct { int unused; } TanaAXAppBurst;
+static TanaAXAppBurst test_burst;
+static _Atomic unsigned burst_begins,burst_ends;
+static bool block_burst; static dispatch_semaphore_t burst_entered,burst_continue;
+static TanaAXAppBurst *hwm_ax_app_begin(AXUIElementRef e) { if(!e)return NULL; ++burst_begins; if(block_burst) { dispatch_semaphore_signal(burst_entered); dispatch_semaphore_wait(burst_continue,DISPATCH_TIME_FOREVER); } return &test_burst; }
+static void hwm_ax_app_end(TanaAXAppBurst *burst) { if(burst)++burst_ends; }
 static AXError mockSet(AXUIElementRef e,CFStringRef attr,CFTypeRef value) {
     if(CFEqual(attr,kAXSizeAttribute)) {
         unsigned i=indexFor(e);CGSize size;assert(AXValueGetValue(value,kAXValueTypeCGSize,&size));
@@ -94,6 +99,20 @@ static AXError mockCopy(AXUIElementRef e,CFStringRef attr,CFTypeRef *out) { asse
 #define AXUIElementSetAttributeValue mockSet
 #define AXUIElementCopyAttributeValue mockCopy
 static bool hwm_planes_spills(CGRect frame) { (void)frame; return false; } // One display.
+static bool tile_transaction_active;
+static double tile_assigned_width,tile_assigned_height;
+static unsigned tile_adoption_begins,tile_adoption_ends;
+static bool hwm_tile_split_begin_renderer_adoption(struct view *v,struct window *w)
+{
+    (void)v;
+    if(!tile_transaction_active || w!=&windows[0] || w->strip_width!=tile_assigned_width || w->strip_height!=tile_assigned_height) return false;
+    ++tile_adoption_begins; return true;
+}
+static void hwm_tile_split_end_renderer_adoption(struct view *v)
+{
+    (void)v; ++tile_adoption_ends;
+    tile_assigned_width=windows[0].strip_width; tile_assigned_height=windows[0].strip_height;
+}
 #include "../src/native_zoom.m"
 #undef AXUIElementSetMessagingTimeout
 #undef AXUIElementSetAttributeValue
@@ -110,9 +129,10 @@ static void reset(void) {
         native[i]=CGRectMake(100+i*50,100,400,600);app_position[i]=native[i].origin;shown[i]=CGRectMake(200,200,200,300);
         nodes[i]=(struct window_node){.window_count=1,.window_list={id},.next=i==0?&nodes[1]:NULL};
     }
-    position_calls=0;size_calls=0;ax_fail=false;display_disagrees=false;ax_clamp_top=false;deferred_native_reads=0;job_clock=0;projections=0;
+    position_calls=0;size_calls=0;burst_begins=0;burst_ends=0;block_burst=false;ax_fail=false;display_disagrees=false;ax_clamp_top=false;deferred_native_reads=0;job_clock=0;projections=0;
     hwm_zoom_workspace=false;hwm_plane_selecting=true;hwm_plane_fit_active=true;
     hwm_camera_animating=false;hwm_plane_y_scrolling=false;view.strip_scrolling=false;
+    tile_transaction_active=false;tile_adoption_begins=tile_adoption_ends=0;
 }
 static void drain(void) { assert(dispatch_group_wait(hwm_zoom_group,dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC))==0); }
 static void test_handoff_waits_and_preserves_sizes(void) {
@@ -230,6 +250,46 @@ static void test_saved_layout_size_is_restored_explicitly(void) {
     assert(!hwm_zoom_render_native(&view,11));
     assert(size_calls==1&&windows[0].strip_width==400&&native[0].size.width==400);
 }
+static void test_early_native_notification_remains_pending(void) {
+    reset(); assert(hwm_zoom_render_native(&view,10)); drain(); assert(!hwm_zoom_render_native(&view,11));
+    windows[0].strip_native_resize_pending=true; windows[0].strip_native_resize_until=12.15;
+    windows[0].strip_transform_dirty=true;
+    assert(hwm_zoom_render_native(&view,12));
+    assert(windows[0].strip_native_resize_pending);
+    native[0].size=CGSizeMake(420,650); shown[0].size=native[0].size;
+    (void)hwm_zoom_render_native(&view,12.1);
+    assert(windows[0].strip_width==420 && windows[0].strip_height==650);
+    (void)hwm_zoom_render_native(&view,12.2);
+    assert(!windows[0].strip_native_resize_pending);
+}
+static void test_pending_async_size_is_not_adopted_early(void) {
+    reset(); assert(hwm_zoom_render_native(&view,10)); drain(); assert(!hwm_zoom_render_native(&view,11));
+    windows[0].strip_width=500; windows[0].strip_from_width=500;
+    windows[0].strip_size_pending=true; windows[0].strip_size_sent_at=12;
+    assert(hwm_zoom_render_native(&view,12.1));
+    assert(windows[0].strip_width==500 && windows[0].strip_size_pending);
+    native[0].size.width=500; shown[0].size.width=500;
+    (void)hwm_zoom_render_native(&view,12.3);
+    assert(windows[0].strip_width==500);
+}
+static void test_native_resize_releases_shared_app_burst_on_failure(void) {
+    reset(); app.ref=CFRetain(windows[0].ref); ax_fail=true;
+    CGRect accepted=CGRectNull;
+    assert(hwm_zoom_native_position(&windows[0],CGPointMake(200,200),CGSizeMake(500,600),CGPointMake(12,51),&accepted)==0);
+    drain();
+    assert(burst_begins==1 && burst_ends==1);
+    CFRelease(app.ref); app.ref=NULL;
+}
+static void test_cancel_while_waiting_for_app_gate(void) {
+    reset(); app.ref=CFRetain(windows[0].ref); block_burst=true;
+    burst_entered=dispatch_semaphore_create(0); burst_continue=dispatch_semaphore_create(0);
+    CGRect accepted=CGRectNull;
+    assert(hwm_zoom_native_position(&windows[0],CGPointMake(200,200),CGSizeMake(500,600),CGPointMake(12,51),&accepted)==0);
+    assert(dispatch_semaphore_wait(burst_entered,dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC))==0);
+    hwm_zoom_cancel_native(); dispatch_semaphore_signal(burst_continue); drain();
+    assert(position_calls==0 && size_calls==0 && burst_ends==1);
+    CFRelease(app.ref); app.ref=NULL; block_burst=false;
+}
 static void test_two_window_screen_split_resizes_both_apps(void) {
     reset();
     for(int i=0;i<2;i++) {
@@ -297,7 +357,40 @@ static void test_duplicate_visible_leaf(void)
     assert(!windows[0].strip_plane_scaled && !windows[0].strip_offscreen);
 }
 
+static void test_split_owned_native_size_adoption(void)
+{
+    reset();
+    tile_transaction_active=true;tile_assigned_width=400;tile_assigned_height=600;
+    native[0].size=CGSizeMake(500,600);
+    (void)hwm_zoom_render_native(&view,10);
+    assert(windows[0].strip_width==500);
+    assert(tile_adoption_begins==1 && tile_adoption_ends==1 && tile_assigned_width==500);
+    if(hwm_zoom_group) drain();
+
+    reset();
+    tile_transaction_active=true;tile_assigned_width=400;tile_assigned_height=600;
+    CFRelease(windows[0].ref); windows[0].ref=NULL;
+    native[0].size=CGSizeMake(500,600);
+    (void)hwm_zoom_render_native(&view,10);
+    assert(windows[0].strip_width==500);
+    assert(tile_adoption_begins==1 && tile_adoption_ends==1 && tile_assigned_width==500);
+    if(hwm_zoom_group) drain();
+
+    reset();
+    tile_transaction_active=true;tile_assigned_width=400;tile_assigned_height=600;
+    hwm_zoom_native_adopt(&view,&windows[0],CGRectMake(100,100,500,600),10);
+    assert(tile_adoption_begins==1 && tile_adoption_ends==1 && tile_assigned_width==500);
+
+    /* A subsequent explicit resize is not claimed by the transaction. */
+    reset();
+    tile_transaction_active=true;tile_assigned_width=400;tile_assigned_height=600;
+    windows[0].strip_width=450;
+    hwm_zoom_native_adopt(&view,&windows[0],CGRectMake(100,100,500,600),10);
+    assert(tile_adoption_begins==0 && tile_assigned_width==400);
+}
+
 int main(void) { @autoreleasepool {
+    test_split_owned_native_size_adoption();
     test_duplicate_visible_leaf();
     test_firefox_without_accessibility();
     test_visible_snapshot();
@@ -309,6 +402,10 @@ int main(void) { @autoreleasepool {
     test_cancelled_queue_never_issues_position();
     test_zoom_never_resizes_an_app_changed_window();
     test_saved_layout_size_is_restored_explicitly();
+    test_native_resize_releases_shared_app_burst_on_failure();
+    test_cancel_while_waiting_for_app_gate();
+    test_early_native_notification_remains_pending();
+    test_pending_async_size_is_not_adopted_early();
     test_two_window_screen_split_resizes_both_apps();
     test_slow_window_does_not_block_ready_window();
     test_native_camera_animation_keeps_input_live();

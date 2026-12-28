@@ -41,14 +41,19 @@ static inline bool hwm_overview_grid(HWMOverviewRect bounds, size_t count, doubl
     aspect = 1.2; /* Balanced cells; each window keeps its own aspect ratio. */
     columns = 1U;
     double best = -1;
-    for (size_t candidate=1; candidate<=count; ++candidate) {
-        size_t candidate_rows=(count+candidate-1)/candidate;
-        double w=(usable_width-gap*(candidate-1))/candidate;
-        double h=(usable_height-gap*(candidate_rows-1))/candidate_rows;
-        if(w<=0 || h<=0) continue;
-        double image_width=fmin(w,h*aspect);
-        double score=image_width*image_width - (double)(candidate*candidate_rows-count)*.01;
-        if(score>best) { best=score; columns=candidate; }
+    for (int attempt=0; attempt<2 && best<0; ++attempt) {
+        /* On a small screen or with many windows, the normal fixed gaps can
+         * consume the entire grid. Shrink them only when no layout fits. */
+        if(attempt) gap=fmin(gap,fmin(usable_width,usable_height)/(2.0*(double)count));
+        for (size_t candidate=1; candidate<=count; ++candidate) {
+            size_t candidate_rows=(count+candidate-1)/candidate;
+            double w=(usable_width-gap*(candidate-1))/candidate;
+            double h=(usable_height-gap*(candidate_rows-1))/candidate_rows;
+            if(w<=0 || h<=0) continue;
+            double image_width=fmin(w,h*aspect);
+            double score=image_width*image_width - (double)(candidate*candidate_rows-count)*.01;
+            if(score>best) { best=score; columns=candidate; }
+        }
     }
     rows = (count + columns - 1U) / columns;
     if (columns > 1U) usable_width -= gap * (double)(columns - 1U);

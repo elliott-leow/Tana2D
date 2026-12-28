@@ -68,22 +68,41 @@ static void hwm_plane_tile_screen(struct view *view)
                         bounds.size.width,bounds.size.height};
     HWMPlaneTilePlan plan;
     if(!hwm_plane_split_plan(block,count,0,gap,&plan)) { hwm_hud(@"The screen is too small to tile these windows"); return; }
-    hwm_plane_pointer_finish(false);
-    hwm_undo_capture();
-    memset(&hwm_tile_split,0,sizeof(hwm_tile_split));
+    HWMPlaneRect from={0,0,0,0}; // The group spreads out from where its windows were.
     for(size_t i=0;i<count;i++) {
         plan.ids[i]=chosen[i]->id;
         if(chosen[i]==focused) plan.moving=i; // Raised last, so it stays in front.
-    }
-    hwm_tile_split.active=true; hwm_tile_split.began=now; hwm_tile_split.plan=plan;
-    HWMPlaneRect from={0,0,0,0}; // The group spreads out from where its windows were.
-    for(size_t i=0;i<count;i++) {
         from=hwm_tile_union(from,hwm_tile_world_rect(chosen[i]));
+    }
+    /* Calculate every displacement before changing anything. If the push
+     * cannot be calculated or fully rolled back, decline the operation. */
+    HWMTileEffect effects[HWM_TILE_EFFECT_MAX];
+    if(hwm_plane_split_collect(view,NULL,(HWMPlaneRect){0,0,0,0})<count) {
+        hwm_hud(@"Unable to tile these windows"); return;
+    }
+    size_t effect_count=hwm_plane_push_calculate(view,from,plan.block,plan.ids,plan.count,NULL,effects,true);
+    if(effect_count==SIZE_MAX) { hwm_hud(@"Unable to tile these windows"); return; }
+    if(effect_count+count>HWM_TILE_RESTORE_MAX) {
+        hwm_hud(@"Too many windows to tile safely"); return;
+    }
+    hwm_plane_pointer_finish(false);
+    hwm_undo_capture();
+    memset(&hwm_tile_split,0,sizeof(hwm_tile_split));
+    hwm_tile_split.active=true; hwm_tile_split.began=now; hwm_tile_split.plan=plan;
+    for(size_t i=0;i<count;i++) {
         hwm_tile_remember(chosen[i]->id,hwm_tile_world_rect(chosen[i]));
         (void)hwm_ax_cancel_resize(chosen[i]->id);
         hwm_tile_assign(chosen[i],plan.slots[i]);
     }
-    hwm_tile_make_room(view,&plan,from);
+    for(size_t i=0;i<effect_count;i++) {
+        struct window *w=window_manager_find_window(&g_window_manager,effects[i].id);
+        if(w) {
+            hwm_tile_remember(w->id,effects[i].before);
+            w->strip_world_x=effects[i].after.x; w->strip_world_y=effects[i].after.y;
+            w->strip_transform_dirty=true;
+        }
+    }
+    hwm_tile_seal_restore();
     hwm_layout(view,true);
     hwm_tile_raise_group();
     hwm_plane_transition_to(view,block.x,block.y,1,true);

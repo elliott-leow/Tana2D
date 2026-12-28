@@ -145,7 +145,7 @@ static bool hwm_plane_center_click(CGEventRef event)
     bool landing=id==hwm_click_selected_window && animating && now>=hwm_click_selected_time && now-hwm_click_selected_time<.45;
     bool single=CGEventGetIntegerValueField(event,kCGMouseEventClickState)<=1;
     bool capture=(fn || (eligible && landing)) ||
-        hwm_plane_click_should_select(&hwm_click_history,(HWMPlaneClickContext){.window=id,.now=now,.scale=scale,.far_threshold=hwm_zoom_click_threshold,.eligible=eligible && single});
+        hwm_plane_click_should_select(&hwm_click_history,(HWMPlaneClickContext){.window=id,.now=now,.scale=shownScale,.far_threshold=hwm_zoom_click_threshold,.eligible=eligible && single});
     os_unfair_lock_unlock(&hwm_click_history_lock);
     if(!capture) hwm_click_native_pending=id;
     return capture;

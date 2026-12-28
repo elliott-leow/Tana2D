@@ -54,6 +54,8 @@ static void hwm_plane_clear_legacy_pointer(struct window *w)
     legacy_pointer_generation=0; legacy_pointer_button=-1;
 }
 
+static bool hwm_scroll_pan_held,hwm_settle_pending;
+static double hwm_scroll_pan_until;
 static void hwm_workspace_cancel(void) {}
 #include "../src/plane_interaction_lifecycle.m"
 
@@ -123,7 +125,9 @@ static void test_tap_disabled_native_drag_defers_finalization_to_native_recovery
     assert(!legacy_clears);
 
     /* A real lifecycle boundary still owns an immediate model finalization. */
+    hwm_scroll_pan_held=hwm_settle_pending=true; hwm_scroll_pan_until=123;
     hwm_plane_abort_interaction(NULL,HWM_PLANE_INTERRUPT_SUSPEND);
+    assert(!hwm_scroll_pan_held && !hwm_settle_pending && !hwm_scroll_pan_until);
     assert(drag_finalizations==1 && !hwm_drag_window);
     assert(legacy_clears==1 && !legacy_window);
 }
