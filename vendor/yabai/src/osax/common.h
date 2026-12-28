@@ -25,6 +25,8 @@
 #define OSAX_ATTRIB_PLANE_ALPHA     0x400
 #define OSAX_ATTRIB_PLANE_DOCUMENT  0x800
 #define OSAX_ATTRIB_PLANE_STREAM    0x1000
+// Optional. An immediate alpha transaction cancels a worker fade in order.
+#define OSAX_ATTRIB_ORDERED_FADE    0x2000
 
 #define OSAX_ATTRIB_ALL             (OSAX_ATTRIB_DOCK_SPACES | \
                                      OSAX_ATTRIB_DPPM | \

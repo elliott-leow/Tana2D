@@ -287,6 +287,7 @@ static void hwm_visibility_set(struct window *w,bool hidden,CGRect frame)
             // while a failed reveal can expose a border without its app.
             return;
         }
+        w->strip_fade_duration=0;
         if(alpha>0) w->strip_alpha=alpha;
     }
     if(!hwm_visibility_has_companion(w->id)) return;
@@ -338,7 +339,7 @@ static bool hwm_visibility_defer_reveal(struct window *w)
 {
     if(!w || !w->application || !w->strip_offscreen || hwm_visibility_companions.count || hwm_visibility_reveal_count>=256 ||
        scripting_addition_plane_alpha_supported() || !hwm_visibility_owned(w->id,w->application->pid)) return false;
-    w->strip_offscreen=false;
+    w->strip_offscreen=false; w->strip_fade_duration=0;
     hwm_visibility_reveals[hwm_visibility_reveal_count++]=(struct HWMVisibilityReveal){w->id,w->application->pid};
     return true;
 }

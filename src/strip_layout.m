@@ -42,7 +42,31 @@ static void hwm_batch_begin(void)
  * model said it was shown: nothing sends alpha again until that state next
  * changes, so it stayed invisible at rest. The next good frame sends every
  * window's alpha again (hwm_alpha_resync_flush). */
-static bool hwm_alpha_resync;
+static bool hwm_alpha_resync,hwm_transitions_live;
+static const double HWMCloseDuration=.15;
+static int hwm_close_style; /* 1 slides the projected image while closing */
+
+/* A worker on a legacy helper can outlive an immediate hide. Keep the
+ * animation on our existing display clock instead, in the same transaction
+ * as the window. No worker, extra timer or additional bounds query. */
+static float hwm_fade_sample(struct window *w,double now)
+{
+    double t=fmax(0,fmin(1,(now-w->strip_fade_start)/w->strip_fade_duration));
+    return w->strip_fade_from+(w->strip_fade_to-w->strip_fade_from)*t;
+}
+static bool hwm_alpha_transition(struct window *w,float from,float to,double duration)
+{
+    if(duration>0 && !w->strip_offscreen && !scripting_addition_ordered_fade_supported() &&
+       scripting_addition_plane_alpha_supported()) {
+        double now=hwm_now();
+        w->strip_fade_from=w->strip_fade_duration>0 ? hwm_fade_sample(w,now) : from;
+        w->strip_fade_to=to; w->strip_fade_start=now; w->strip_fade_duration=duration;
+        hwm_transitions_live=true; hwm_wake();
+        return true;
+    }
+    w->strip_fade_duration=0;
+    return scripting_addition_set_opacity(w->id,to,duration);
+}
 /* Visibility and close transactions own alpha until they reveal the window.
  * A focus fade started here must never outlive an immediate reveal. */
 static void hwm_alpha_apply(struct window *w,bool restore)
@@ -50,8 +74,8 @@ static void hwm_alpha_apply(struct window *w,bool restore)
     if(w->strip_offscreen || w->strip_close_pending || w->strip_close_ghost || w->strip_close_restore_at>0) return;
     float current=w->strip_alpha>0 ? w->strip_alpha : 1;
     float target=restore ? 1 : hwm_window_alpha(w);
-    if(fabsf(current-target)<.001f) return;
-    if(scripting_addition_set_opacity(w->id,target,.16f)) w->strip_alpha=target;
+    if(fabsf(current-target)<.001f && !(restore && w->strip_fade_duration>0)) return;
+    if(hwm_alpha_transition(w,current,target,restore ? 0 : .16)) w->strip_alpha=target;
     else hwm_alpha_resync=true;
 }
 static void hwm_visibility_batch_failed(void);

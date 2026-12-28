@@ -1065,6 +1065,7 @@ static void do_handshake(int sockfd)
     attrib |= OSAX_ATTRIB_PLANE_ALPHA;
     attrib |= OSAX_ATTRIB_PLANE_DOCUMENT;
     attrib |= OSAX_ATTRIB_PLANE_STREAM;
+    attrib |= OSAX_ATTRIB_ORDERED_FADE;
 
     char bytes[BUFSIZ] = {};
     int version_length = strlen(OSAX_VERSION);

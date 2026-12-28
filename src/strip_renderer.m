@@ -165,6 +165,14 @@ static bool hwm_render(struct view *view, double now)
                 x+=(round(window->strip_world_x)-window->strip_world_x)*grid;
                 y+=(round(window->strip_world_y)-window->strip_world_y)*grid;
             }
+            // A save sheet can cancel the close. Slide only the image, so
+            // neither the layout nor a saved camera inherits the effect.
+            bool sliding=window->strip_close_pending && window->strip_close_ghost && hwm_close_style==1 && hwm_duration>.01;
+            if(sliding) {
+                double progress=fmax(0,fmin(1,(now-window->strip_close_start)/HWMCloseDuration));
+                y+=fmin(120,height*.12)*progress*progress;
+                view->strip_projected_until=fmax(view->strip_projected_until,window->strip_close_start+HWMCloseDuration);
+            }
             x=hwm_pixel(x*plane_scale)/plane_scale; y=hwm_pixel(y*plane_scale)/plane_scale;
             own_offset=hwm_pixel(own_offset*plane_scale)/plane_scale; own_y=hwm_pixel(own_y*plane_scale)/plane_scale;
             CGRect base=CGRectMake(round(hwm_plane_project_physical(x,own_offset,bounds.origin.x,plane_scale)),
@@ -224,7 +232,7 @@ static bool hwm_render(struct view *view, double now)
             bool restore_size=!resize && window->frame.size.width>0 && window->frame.size.height>0 &&
                 hwm_zoom_size_restoring(window->id) &&
                 (fabs(base.size.width-window->frame.size.width)>1 || fabs(base.size.height-window->frame.size.height)>1);
-            bool ride=!restore_size && !direct_pan && !hwm_wheel_projecting(now) && !(hwm_camera_wheel && hwm_camera_animating) && plane_scale==1 && !resize && !anchor_moved && !hidden && !window->strip_size_pending &&
+            bool ride=!sliding && !restore_size && !direct_pan && !hwm_wheel_projecting(now) && !(hwm_camera_wheel && hwm_camera_animating) && plane_scale==1 && !resize && !anchor_moved && !hidden && !window->strip_size_pending &&
                       !window->strip_native_resize_pending && frame.origin.y>=screen.origin.y-.5 &&
                       !hwm_planes_spills(frame) && !hwm_planes_overlaps_other(frame) && scripting_addition_plane_native_supported();
             bool send=ride ? move || window->strip_transform_dirty || !window->strip_native_riding :

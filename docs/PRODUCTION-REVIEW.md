@@ -8,7 +8,7 @@ not add to the total. Record the regression check alongside each fix.
 
 ## December 28, 2026
 
-**209 distinct fixes verified by automated checks or live probes.** Physical
+**213 distinct fixes verified by automated checks or live probes.** Physical
 acceptance remains open. The first 23 fixes landed in `c5961ad` and `de4db48`.
 
 | ID | Failure and corrected behavior | Evidence |
@@ -222,6 +222,10 @@ acceptance remains open. The first 23 fixes landed in `c5961ad` and `de4db48`.
 | 207 | A clipped tile could keep an expired native resize pending indefinitely, blocking idle recovery. Retire the pending flag after sampling its constrained frame. | native_zoom_test |
 | 208 | A large displaced tile could overlap its expected rectangle and escape recovery. Compare displayed position and dimensions across successive idle checks. | strip_runtime_test |
 | 209 | A submitted close request could blink back into view when panned offscreen and back before macOS replied. Preserve the close delay across immediate and deferred reveals. | strip_runtime_test |
+| 210 | An interrupted close with Slide enabled displaced the saved tile. Move only the projection during the effect so canceling returns to the original location. | plane_transition_failure_test |
+| 211 | A repeated close while the app was still replying could send a second close request and overlap the earlier restore. Wait for the response interval to end. | plane_transition_failure_test |
+| 212 | Canceling a close during a focus fade could leave the window at intermediate opacity. Restore the current resting value when the manager owns opacity. | plane_transition_failure_test |
+| 213 | A failed opacity update on a floating app window could leave it dimmed indefinitely. Include eligible floating windows in recovery without changing unrelated panels. | plane_transition_failure_test |
 
 The Settings editor also checks collisions against custom exec and jump
 bindings, uses the configured modifier, and exposes per-app mouse exceptions
@@ -263,9 +267,12 @@ and centering controls. These changes are outside the count above.
 - A zoom sweep had 16 samples with a missing tile along the physical edge.
   After the change, all 1,293 visible samples in the follow-up sweep were
   present. These checks measure WindowServer state with synthetic input.
-- The helper fade fix is covered by a deterministic mock. The signed app
-  bundle includes it, but the separately installed privileged helper was
-  not replaced during testing.
+- The development Mac kept its installed 0.5.12 helper. It advertises
+  frame opacity but lacks ordered fade cancellation. Tana2D samples tile
+  dimming and closing on its display clock there, so a visibility change
+  cancels the animation in the same transaction. The bundled helper
+  advertises ordered fades. The batch sender and transition fixtures test
+  both paths. The privileged helper was not replaced during testing.
 - Recheck with a physical wheel, fast reversals, prolonged stationary holds,
   release on another display, app-owned CAD drags, actual Docs page breaks,
   scaled and native windows, sleeping displays, and an app slow to answer

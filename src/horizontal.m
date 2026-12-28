@@ -1227,22 +1227,6 @@ static bool horizontal_event_settles(int type,void *context,int param1)
              (CGEventGetType((CGEventRef)context)==kCGEventScrollWheel ||
               (CGEventGetType((CGEventRef)context)==29 && CGEventGetIntegerValueField((CGEventRef)context,110)==8)));
 }
-/* After a failed helper batch (hwm_alpha_resync): every plane window's alpha
- * as its state says it should be, in one batch. A window mid-fade lands at
- * the end of its fade at once; nothing is left transparent by mistake. */
-static void hwm_alpha_resync_flush(void)
-{
-    hwm_alpha_resync=false; ++hwm_alpha_resyncs;
-    scripting_addition_batch_begin();
-    table_for(struct window *w,g_window_manager.window, {
-        struct view *home=window_manager_find_managed_window(&g_window_manager,w);
-        if(!home || home->layout!=VIEW_STRIP || !w->strip_initialized) continue;
-        float alpha=w->strip_offscreen || w->strip_close_pending || w->strip_close_restore_at>0 ? 0 : hwm_window_alpha(w);
-        if(!scripting_addition_set_opacity(w->id,alpha,0)) { hwm_alpha_resync=true; continue; }
-        if(alpha>0) w->strip_alpha=alpha;
-    })
-    if(!scripting_addition_batch_end()) hwm_batch_failed();
-}
 static int hwm_backend_misses;
 static void horizontal_tick(void)
 {
@@ -1809,7 +1793,8 @@ static void hwm_action(int action)
         return;
     }
     if(action==HWM_CLOSE) {
-        if(node && !window->strip_close_pending && !window->strip_close_ghost) {
+        if(window->strip_close_pending || window->strip_close_restore_at>0) return;
+        if(node && !window->strip_close_ghost) {
             // Give up the window's place now: its neighbours close in while it
             // fades, instead of waiting for the application to finish closing.
             window->strip_close_ghost=true; window->strip_ghost_time=hwm_now();
@@ -4188,7 +4173,7 @@ static void horizontal_reconcile(void)
                 if(!(w->strip_alpha_suspect_at>0)) w->strip_alpha_suspect_at=now;
                 else if(now-w->strip_alpha_suspect_at>=.4) {
                     w->strip_alpha_suspect_at=0;
-                    if(scripting_addition_set_opacity(w->id,hwm_window_alpha(w),.12f)) {
+                    if(hwm_alpha_transition(w,0,hwm_window_alpha(w),.12)) {
                         ++hwm_alpha_repairs;
                         debug("tana2d: %d was transparent on screen; opacity restored\n",w->id);
                     }

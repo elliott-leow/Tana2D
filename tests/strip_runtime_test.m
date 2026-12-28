@@ -55,6 +55,8 @@ struct window {
     CGRect strip_float_from,strip_float_last,strip_float_target;
     double strip_float_start,strip_close_start;
     float strip_close_alpha;
+    double strip_fade_start,strip_fade_duration;
+    float strip_fade_from,strip_fade_to;
     double strip_close_restore_at;
     bool strip_plane_scaled,strip_close_ghost;
     int strip_shelf; double strip_last_shift; float strip_rule_alpha,strip_alpha;
@@ -107,7 +109,8 @@ static struct view *window_manager_find_managed_window(void *manager,struct wind
 static bool window_check_flag(struct window *w,int flag) { (void)w; return flag==WINDOW_RESIZABLE; }
 static CGError SLSGetWindowAlpha(int connection,uint32_t id,float *alpha) { (void)connection; *alpha=alphas[id-1]; return kCGErrorSuccess; }
 static double fade_duration[4];
-static bool plane_alpha_supported;
+static bool plane_alpha_supported,ordered_fade=true;
+static bool scripting_addition_ordered_fade_supported(void) { return ordered_fade; }
 static bool scripting_addition_plane_alpha_supported(void) { return plane_alpha_supported; }
 static int opacity_writes[4];
 static bool fail_opacity;
@@ -290,6 +293,9 @@ static void hwm_group_resize_finish(struct view *v,struct window *w) { (void)v;(
 static int event_settles;
 static void horizontal_event_settle(void) { ++event_settles; }
 #include "../src/strip_renderer.m"
+static uint64_t hwm_alpha_resyncs;
+static bool window_manager_is_plane_window(struct window *w) { return w->application!=NULL; }
+static bool window_manager_is_window_eligible(struct window *w) { return w->application!=NULL; }
 #include "../src/window_transitions.m"
 static double hwm_motion_scale=1,hwm_drag_present_total_ms,hwm_drag_present_max_ms;
 static uint64_t hwm_drag_present_count;

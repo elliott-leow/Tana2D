@@ -162,6 +162,8 @@ struct window
     bool strip_close_ghost; /* vacated its place in the strip while it fades out */
     double strip_ghost_time;
     float strip_alpha; /* opacity Tana last requested; 0 means untouched */
+    double strip_fade_start, strip_fade_duration;
+    float strip_fade_from, strip_fade_to;
     CGRect strip_float_saved;
     int strip_shelf;          /* which stacked strip the window lives on */
     double strip_last_shift;  /* retained for legacy shelf floats */

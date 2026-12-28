@@ -11,6 +11,9 @@ class BatchBarrierTest(unittest.TestCase):
         source = (root / 'vendor/yabai/src/sa.m').read_text()
         batch = source.split('static __thread HwmSaPipeline hwm_sa_pipeline;', 1)[1]
         batch = 'static __thread HwmSaPipeline hwm_sa_pipeline;' + batch.split('bool scripting_addition_focus_space', 1)[0]
+        # Exercise the actual opacity sender with both generations of helper.
+        batch = source[source.index('#define sa_payload_init()'):source.index('// Between begin and end')] + batch
+        batch += source[source.index('bool scripting_addition_set_opacity('):source.index('/* Every focus change')]
         harness = r'''
 #import <Cocoa/Cocoa.h>
 #include <assert.h>
@@ -62,6 +65,20 @@ static int thread_stream=-1;
 static void *stream_thread(void *unused)
 { (void)unused; scripting_addition_batch_begin(); transform(8); assert(scripting_addition_batch_end()); thread_stream=hwm_sa_plane_stream; return NULL; }
 int main(void) {
+    // A legacy helper must never start a worker that can overwrite
+    // a newer visibility transaction after release.
+    reset(); hwm_sa_capabilities|=OSAX_ATTRIB_PLANE_ALPHA;
+    assert(!scripting_addition_ordered_fade_supported());
+    scripting_addition_batch_begin();
+    assert(scripting_addition_set_opacity(1,.5f,.16f));
+    assert(hwm_sa_plane_transform_count==1 && !ordinary);
+    assert(hwm_sa_plane_transforms[0].wid==(1|HWM_PLANE_TRANSFORM_ALPHA));
+    assert(scripting_addition_batch_end());
+    reset(); hwm_sa_capabilities|=OSAX_ATTRIB_ORDERED_FADE;
+    assert(scripting_addition_ordered_fade_supported());
+    assert(scripting_addition_set_opacity(1,.5f,.16f));
+    assert(ordinary==1 && !hwm_sa_plane_transform_count);
+    hwm_sa_capabilities=OSAX_ATTRIB_PLANE_TRANSFORM;
     // A pointer crossing the native origin is a lock, only an explicit
     // release returns ownership to the app. Exercise the deployed decoder.
     reset(); scripting_addition_batch_begin();

@@ -1,10 +1,5 @@
 /* Display-clock transitions for floating windows and safe closure. */
 static bool hwm_close_fade=true;
-static int hwm_close_style; /* 1 sinks as it fades */
-/* Set wherever a float glide or closing starts. While it is clear no
- * window can need those renderers, so a frame skips walking every window for
- * them; hwm_render_transitions clears it once a walk finds nothing left. */
-static bool hwm_transitions_live;
 
 static CGRect hwm_mix_frame(CGRect from,CGRect to,double p)
 {
@@ -105,43 +100,78 @@ static bool hwm_render_floating(double now)
     return active;
 }
 
-static const double HWMCloseDuration=.15;
+/* After a failed helper batch (hwm_alpha_resync): every plane window's alpha
+ * as its state says it should be, in one batch. A window mid-fade lands at
+ * the end of its fade at once; nothing is left transparent by mistake. */
+static void hwm_alpha_resync_flush(void)
+{
+    hwm_alpha_resync=false; ++hwm_alpha_resyncs;
+    scripting_addition_batch_begin();
+    table_for(struct window *w,g_window_manager.window, {
+        struct view *home=window_manager_find_managed_window(&g_window_manager,w);
+        bool tiled=home && home->layout==VIEW_STRIP && w->strip_initialized;
+        // Floating app windows also receive the dim setting. Restrict
+        // recovery to opacity we own, leaving unrelated panels alone.
+        if(!w->application || (!tiled && !((w->strip_alpha>0 || w->strip_rule_alpha>0 || w->strip_close_pending ||
+            w->strip_close_restore_at>0) && window_manager_is_window_eligible(w) && window_manager_is_plane_window(w)))) continue;
+        float alpha=w->strip_offscreen || w->strip_close_pending || w->strip_close_restore_at>0 ? 0 : hwm_window_alpha(w);
+        if(!scripting_addition_set_opacity(w->id,alpha,0)) { hwm_alpha_resync=true; continue; }
+        w->strip_fade_duration=0;
+        if(alpha>0) w->strip_alpha=alpha;
+    })
+    if(!scripting_addition_batch_end()) hwm_batch_failed();
+}
+
 static void hwm_close_animated(struct window *w)
 {
-    if(w->strip_close_pending) return;
+    if(w->strip_close_pending || w->strip_close_restore_at>0) return;
     float alpha=1;
     if(SLSGetWindowAlpha(g_connection,w->id,&alpha)!=kCGErrorSuccess) alpha=1;
     w->strip_close_alpha=alpha; w->strip_close_start=hwm_now();
     w->strip_close_pending=true; hwm_transitions_live=true;
-    // One request: the helper fades on its own clock, so the fade stays even
-    // whatever else this frame is doing.
-    scripting_addition_set_opacity(w->id,0,hwm_duration>.01 && hwm_close_fade ? HWMCloseDuration : 0);
+    if(!hwm_alpha_transition(w,alpha,0,hwm_duration>.01 && hwm_close_fade ? HWMCloseDuration : 0))
+        hwm_alpha_resync=true;
     if(hwm_close_style==1 && hwm_duration>.01 && w->strip_close_ghost) {
-        // A ghost has left the layout, so its own spring is free to carry it down.
-        double elapsed=hwm_now()-w->strip_start, unused;
-        w->strip_from_x=hwm_window_sample(w->strip_from_x,w->strip_world_x,w->strip_vel_x,elapsed,hwm_window_zeta,&unused);
-        w->strip_from_y=hwm_window_sample(w->strip_from_y,w->strip_world_y,w->strip_vel_y,elapsed,hwm_window_zeta,&unused);
-        w->strip_from_width=w->strip_width; w->strip_from_height=w->strip_height;
-        w->strip_world_x=w->strip_from_x; w->strip_world_y=w->strip_from_y+fmin(120,w->strip_height*.12);
-        w->strip_vel_x=w->strip_vel_y=w->strip_vel_width=w->strip_vel_height=0; w->strip_start=hwm_now();
+        struct view *view=window_manager_find_managed_window(&g_window_manager,w);
+        if(view) view->strip_projected_until=fmax(view->strip_projected_until,w->strip_close_start+HWMCloseDuration);
     }
     hwm_wake();
+}
+
+/* A sampled mid-fade alpha is not a new resting level. Keep unmanaged
+ * custom opacity when Tana has never applied a dim or app rule. */
+static float hwm_close_restore_alpha(struct window *w)
+{
+    if(w->strip_offscreen) return 0;
+    if(w->strip_alpha>0 || w->strip_rule_alpha>0 || hwm_inactive_alpha<1 || w->strip_close_alpha<=.05f) {
+        w->strip_alpha=hwm_window_alpha(w);
+        return w->strip_alpha;
+    }
+    return w->strip_close_alpha;
 }
 
 static bool hwm_render_closing(double now)
 {
     bool active=false;
     table_for(struct window *w,g_window_manager.window, {
+        if(w->strip_fade_duration>0) {
+            bool done=now>=w->strip_fade_start+w->strip_fade_duration;
+            float alpha=done ? w->strip_fade_to : hwm_fade_sample(w,now);
+            hwm_batch_begin_plane();
+            if(!scripting_addition_set_opacity(w->id,alpha,0)) { done=true; hwm_alpha_resync=true; }
+            hwm_batch_end();
+            if(done) w->strip_fade_duration=0;
+            else active=true;
+        }
         if(w->strip_close_restore_at>0) {
             /* Still here after the request had time to land: the application
              * declined, or is asking first (a save sheet). */
             if(now>=w->strip_close_restore_at) {
                 w->strip_close_restore_at=0;
-                /* What it had when the close began, unless that was caught
-                 * mid-fade at nothing: then what its state says it should be. */
-                float alpha=w->strip_offscreen ? 0 :
-                    (w->strip_close_alpha>.05f ? w->strip_close_alpha : hwm_window_alpha(w));
-                if(!scripting_addition_set_opacity(w->id,alpha,.14)) hwm_alpha_resync=true;
+                w->strip_close_ghost=false;
+                float alpha=hwm_close_restore_alpha(w);
+                if(!hwm_alpha_transition(w,0,alpha,w->strip_offscreen ? 0 : .14)) hwm_alpha_resync=true;
+                if(w->strip_fade_duration>0) active=true;
             }
             else active=true;
         }
@@ -176,10 +206,9 @@ static void hwm_cancel_closing(void)
     table_for(struct window *w,g_window_manager.window, {
         if(!w->strip_close_pending && w->strip_close_restore_at<=0) continue;
         w->strip_close_pending=false; w->strip_close_restore_at=0;
-        /* Offscreen windows remain hidden. A fade that began at zero is not
-         * a useful restore target for a visible window. */
-        float alpha=w->strip_offscreen ? 0 :
-            (w->strip_close_alpha>.05f ? w->strip_close_alpha : hwm_window_alpha(w));
+        w->strip_close_ghost=false;
+        float alpha=hwm_close_restore_alpha(w);
+        w->strip_fade_duration=0;
         if(!scripting_addition_set_opacity(w->id,alpha,0)) hwm_alpha_resync=true;
     })
 }

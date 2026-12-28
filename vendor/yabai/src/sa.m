@@ -771,6 +771,11 @@ bool scripting_addition_plane_alpha_supported(void)
     return hwm_sa_capabilities_known && (hwm_sa_capabilities & OSAX_ATTRIB_PLANE_ALPHA);
 }
 
+bool scripting_addition_ordered_fade_supported(void)
+{
+    return hwm_sa_capabilities_known && (hwm_sa_capabilities & OSAX_ATTRIB_ORDERED_FADE);
+}
+
 bool scripting_addition_plane_document_supported(void)
 {
     return hwm_sa_capabilities_known && (hwm_sa_capabilities & OSAX_ATTRIB_PLANE_DOCUMENT);
@@ -905,6 +910,10 @@ bool scripting_addition_move_window(uint32_t wid, int x, int y)
 
 bool scripting_addition_set_opacity(uint32_t wid, float opacity, float duration)
 {
+    // Older workers could write after a later hide or reveal. The manager
+    // samples tile fades itself on those helpers. Other alpha changes take
+    // effect immediately without starting an uncancellable worker.
+    if (!scripting_addition_ordered_fade_supported()) duration = 0;
     /* An immediate change joins the frame's compositor transaction, so it
      * lands together with the movement queued beside it. */
     if (duration <= 0.0f && wid && !(wid & HWM_PLANE_TRANSFORM_FLAGS) && scripting_addition_plane_alpha_supported()) {
