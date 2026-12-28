@@ -158,16 +158,31 @@ static bool hwm_render_satellites(struct view *view,double now)
         if(resting) to=CGPointMake(round(to.x),round(to.y));
         CGRect frame=CGRectMake(to.x,to.y,native.size.width*scale,native.size.height*scale);
         bool hidden=!CGRectIntersectsRect(frame,surface);
-        // Above the menu bar AppKit would push a native frame back down.
-        bool ride=!direct_pan && scale==1 && !hidden && to.y>=screen.origin.y-.5 &&
-                  !hwm_planes_spills(frame) && scripting_addition_plane_native_supported();
+        /* Native alignment can appear successful before AppKit clamps a
+         * clipped title bar or a window overlapping another display. */
+        bool keep_projection=hwm_zoom_keep_projection(frame,screen) || hwm_planes_spills(frame);
+        bool ride=!direct_pan && scale==1 && !hidden && !keep_projection &&
+                  scripting_addition_plane_native_supported();
         bool moved=!CGPointEqualToPoint(to,w->strip_sat_shown) || w->strip_sat_scale!=scale;
+        /* Four denotes a known AX clamp at this exact displayed position.
+         * Keep its projection until the owner or scale changes. */
+        if(w->strip_sat_failures==4) {
+            if(moved) w->strip_sat_failures=0;
+            else ride=false;
+        }
         if(!hidden && (moved || (ride ? w->strip_plane_scaled : !w->strip_plane_scaled))) {
+            if(w->strip_sat_failures>=3 && now-w->strip_sat_moved<.5) continue;
             if(!batched) { hwm_batch_begin_plane(); batched=true; }
             if(ride ? !scripting_addition_set_plane_native(w->id,to.x,to.y) : !scripting_addition_set_plane_transform(w->id,to.x,to.y,scale)) {
-                // Usually a window closing under us, not a lost helper: the
-                // tiles' own commands report a helper that stopped answering.
-                ++hwm_move_failures; w->strip_owner=0; continue;
+                /* Do not drop ownership or reveal a hidden panel when a
+                 * helper request fails. After brief retries, back off without
+                 * keeping the display clock busy for a closing window. */
+                ++hwm_move_failures;
+                if(w->strip_sat_failures<3) ++w->strip_sat_failures;
+                w->strip_sat_moved=now;
+                if(w->strip_sat_failures<3) active=true;
+                else dispatch_after(dispatch_time(DISPATCH_TIME_NOW,500*NSEC_PER_MSEC),dispatch_get_main_queue(),^{ hwm_wake(); });
+                continue;
             }
             w->strip_plane_scaled=!ride; w->strip_native_riding=ride;
             w->strip_sat_shown=to; w->strip_sat_scale=scale; w->strip_sat_synced=false; w->strip_sat_moved=now; w->strip_sat_failures=0;
@@ -179,19 +194,44 @@ static bool hwm_render_satellites(struct view *view,double now)
         }
         // A projected panel has nothing to land until the next actual-size
         // frame. Waiting here kept the display link alive at every lower zoom.
-        if(hidden || w->strip_sat_synced || hwm_plane_scale!=1) continue;
+        if(hidden || keep_projection || w->strip_sat_synced || hwm_plane_scale!=1) continue;
+        if(w->strip_sat_failures>=3 && now-w->strip_sat_moved<.5) continue;
         if(!resting || owner_moving || now-w->strip_sat_moved<.1) { active=true; continue; }
         // At rest: give AppKit the frame that is shown.
         CGRect accepted=CGRectNull;
         int state=hwm_zoom_native_position(w,to,CGSizeZero,bounds.origin,&accepted);
         if(state==0) continue; // The placement wakes the clock when it lands.
+        if(state>0 && (fabs(accepted.origin.x-to.x)>1.1 || fabs(accepted.origin.y-to.y)>1.1)) {
+            /* AX can acknowledge a clamped frame. Never reveal that frame at
+             * a different position from the panel the user was interacting with. */
+            if(!w->strip_plane_scaled) {
+                if(!batched) { hwm_batch_begin_plane(); batched=true; }
+                if(!scripting_addition_set_plane_transform(w->id,to.x,to.y,scale)) {
+                    ++hwm_move_failures; w->strip_sat_moved=now; active=true; continue;
+                }
+                w->strip_plane_scaled=true;
+            }
+            w->strip_native_riding=false; w->strip_sat_synced=true; w->strip_sat_failures=4;
+            continue;
+        }
         // A placement cancelled by input is tried again; AppKit's top-edge
         // clamp fails every time and leaves the presentation transform.
         if(state<0 && ++w->strip_sat_failures<3) { w->strip_sat_moved=now; active=true; continue; }
-        w->strip_sat_failures=0; w->strip_sat_synced=true; w->strip_native_riding=false;
-        if(state>0 && w->strip_plane_scaled && reset_count<16) resets[reset_count++]=w;
+        w->strip_sat_synced=true; w->strip_native_riding=false;
+        if(state>0 && w->strip_plane_scaled) {
+            if(reset_count<16) resets[reset_count++]=w;
+            else { w->strip_sat_synced=false; active=true; }
+        } else w->strip_sat_failures=0;
     })
     if(batched) hwm_batch_end();
-    for(int i=0;i<reset_count;i++) (void)hwm_plane_reset_transform(resets[i]);
+    for(int i=0;i<reset_count;i++) {
+        if(!hwm_plane_reset_transform(resets[i])) {
+            /* A queued reset is not a handoff until the helper confirms it. */
+            resets[i]->strip_sat_synced=false; resets[i]->strip_sat_moved=now;
+            if(resets[i]->strip_sat_failures<3) ++resets[i]->strip_sat_failures;
+            if(resets[i]->strip_sat_failures<3) active=true;
+            else dispatch_after(dispatch_time(DISPATCH_TIME_NOW,500*NSEC_PER_MSEC),dispatch_get_main_queue(),^{ hwm_wake(); });
+        } else resets[i]->strip_sat_failures=0;
+    }
     return active;
 }

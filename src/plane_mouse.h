@@ -9,16 +9,16 @@ static bool hwm_mouse_browsing(void)
     return (atomic_load(&hwm_mouse_mode) || atomic_load(&hwm_spring_active)) && atomic_load(&hwm_workspace_browsing);
 }
 
-static int hwm_mouse_history_direction(unsigned button)
-{
-    if(!hwm_mouse_browsing() || atomic_load(&hwm_spring_active)) return 0;
-    return button==3 ? -1 : button==4 ? 1 : 0;
-}
-
 static CGEventFlags hwm_mouse_modifiers(CGEventRef event)
 {
     return CGEventGetFlags(event)&(kCGEventFlagMaskControl|kCGEventFlagMaskAlternate|
         kCGEventFlagMaskCommand|kCGEventFlagMaskShift|kCGEventFlagMaskSecondaryFn);
+}
+
+static int hwm_mouse_history_direction(unsigned button,CGEventRef event)
+{
+    if(hwm_mouse_modifiers(event) || !hwm_mouse_browsing() || atomic_load(&hwm_spring_active)) return 0;
+    return button==3 ? -1 : button==4 ? 1 : 0;
 }
 
 /* A wheel has no gesture phases. Leave trackpad gestures (including momentum)
@@ -28,6 +28,19 @@ static bool hwm_scroll_unphased(CGEventRef event)
 {
     return !CGEventGetIntegerValueField(event,kCGScrollWheelEventScrollPhase) &&
            !CGEventGetIntegerValueField(event,kCGScrollWheelEventMomentumPhase);
+}
+/* Some wheel drivers deliver only integral lines. Keep the same scale
+ * used by the zoom path without treating the two representations as
+ * additional movement. Phased lifts and cancellations carry no fallback. */
+static CGPoint hwm_mouse_pan_points(CGEventRef event)
+{
+    double x=CGEventGetDoubleValueField(event,kCGScrollWheelEventPointDeltaAxis2);
+    double y=CGEventGetDoubleValueField(event,kCGScrollWheelEventPointDeltaAxis1);
+    if(!x && !y && hwm_scroll_unphased(event)) {
+        x=12*fmax(-12,fmin(12,CGEventGetIntegerValueField(event,kCGScrollWheelEventDeltaAxis2)));
+        y=12*fmax(-12,fmin(12,CGEventGetIntegerValueField(event,kCGScrollWheelEventDeltaAxis1)));
+    }
+    return CGPointMake(x,y);
 }
 static double hwm_mouse_wheel_steps(CGEventRef event)
 {
@@ -117,6 +130,21 @@ static bool hwm_middle_panning(void)
 {
     return atomic_load(&hwm_middle_state)==HWM_MIDDLE_PANNING || atomic_load(&hwm_middle_batches)>0;
 }
+/* Activation and focus callbacks can trail a release. Keep pan intent
+ * independent of the generic last-input timer that activation resets.
+ * A deliberate press always ends this guard immediately. */
+static _Atomic double hwm_middle_released_until;
+static bool hwm_middle_protects_camera(double now)
+{
+    return atomic_load(&hwm_middle_state)!=HWM_MIDDLE_IDLE || atomic_load(&hwm_middle_batches)>0 ||
+           now<atomic_load(&hwm_middle_released_until);
+}
+static void hwm_middle_scroll_intent(CGEventRef event)
+{
+    // Tail events from an earlier trackpad scroll can arrive after a pan.
+    if(hwm_scroll_unphased(event) || (CGEventGetIntegerValueField(event,kCGScrollWheelEventScrollPhase)&1))
+        atomic_store(&hwm_middle_released_until,0);
+}
 static bool hwm_plane_background_dragged;
 static double hwm_scroll_pan_until;
 static bool hwm_scroll_pan_held;
@@ -138,6 +166,7 @@ static bool hwm_mouse_pan_active(double now)
 static void hwm_middle_cancel(void)
 {
     atomic_fetch_add(&hwm_middle_epoch,1);
+    atomic_store(&hwm_middle_released_until,0);
     atomic_store(&hwm_middle_state,HWM_MIDDLE_IDLE);
 }
 static void hwm_middle_clear(void)

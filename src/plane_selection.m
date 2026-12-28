@@ -1,8 +1,35 @@
+/* A window parked outside the viewport still determines how far the
+ * user can zoom out. It must not become a click or focus target. */
+static bool hwm_plane_window_available(struct window *w)
+{
+    return w && w->application && !w->strip_close_ghost && !w->strip_close_pending && w->strip_close_restore_at<=0 &&
+           !hwm_workflow_tab_hidden(w) && !window_check_flag(w,WINDOW_MINIMIZE) && !w->application->is_hidden;
+}
 static bool hwm_plane_window_selectable(struct view *view,struct window *w)
 {
-    return view && w && w->application && view_find_window_node(view,w->id) &&
-           !w->strip_close_ghost && !w->strip_offscreen && !hwm_workflow_tab_hidden(w) &&
-           !window_check_flag(w,WINDOW_MINIMIZE) && !w->application->is_hidden;
+    return view && hwm_plane_window_available(w) && !w->strip_offscreen && view_find_window_node(view,w->id);
+}
+static bool hwm_plane_contains(struct window *w,CGPoint point)
+{
+    CGRect frame=w->strip_last_frame;
+    if(CGRectIsEmpty(frame)) return false;
+    double scale=w->strip_last_plane_scale>0 ? w->strip_last_plane_scale : 1;
+    frame.size.width*=scale; frame.size.height*=scale;
+    return CGRectContainsPoint(frame,point);
+}
+static double hwm_pinch_floor_for(struct view *view)
+{
+    double x0=INFINITY,y0=INFINITY,x1=-INFINITY,y1=-INFINITY;
+    for(struct window_node *n=window_node_find_first_leaf(view->root);n;n=window_node_find_next_leaf(n)) for(int i=0;i<n->window_count;i++) {
+        struct window *w=window_manager_find_window(&g_window_manager,n->window_list[i]);
+        if(!hwm_plane_window_available(w) || !(w->strip_width>0) || !(w->strip_height>0)) continue;
+        x0=fmin(x0,w->strip_world_x); y0=fmin(y0,w->strip_world_y);
+        x1=fmax(x1,w->strip_world_x+w->strip_width); y1=fmax(y1,w->strip_world_y+w->strip_height);
+    }
+    CGRect bounds=hwm_bounds(view);
+    if(!(x1>x0) || !(y1>y0) || bounds.size.width<=0 || bounds.size.height<=0) return HWM_PINCH_FLOOR;
+    double fit=.85*fmin(bounds.size.width/(x1-x0),bounds.size.height/(y1-y0));
+    return fmax(HWM_PLANE_MIN_SCALE,fmin(HWM_PINCH_FLOOR,fit));
 }
 /* A surface above the plane that the pointer must not reach through: a menu,
  * popup or panel of an application on the plane, or anything at menu level.
@@ -39,11 +66,19 @@ static struct window *hwm_plane_surface_at(struct view *view,CGPoint point,bool 
         if(SLSFindWindowAndOwner(g_connection,previous,depth?-1:1,0,&point,&local,&wid,&owner)!=kCGErrorSuccess || !wid || wid==previous) break;
         previous=wid;
         struct window *candidate=window_manager_find_window(&g_window_manager,wid);
-        if(hwm_plane_window_selectable(view,candidate)) { target=candidate; break; }
+        if(hwm_plane_window_selectable(view,candidate)) {
+            // A locked tile's native hit region can remain at a different
+            // location from its displayed surface after a pan.
+            if(!hwm_plane_contains(candidate,point)) continue;
+            target=candidate; break;
+        }
         if(owner==g_connection) continue; // Our own border and overlays.
-        if(candidate && floating && candidate->is_root && !view_find_window_node(view,candidate->id) &&
+        if(candidate && candidate->application && candidate->is_root && !view_find_window_node(view,candidate->id) &&
            window_check_flag(candidate,WINDOW_FLOAT) && !window_check_flag(candidate,WINDOW_MINIMIZE) &&
-           !candidate->application->is_hidden && window_manager_is_window_eligible(candidate)) { *floating=true; return candidate; }
+           !candidate->application->is_hidden && window_manager_is_window_eligible(candidate)) {
+            if(!floating) return NULL;
+            *floating=true; return candidate;
+        }
         if(hwm_plane_surface_blocks(view,wid,owner,&desktop)) return NULL;
     }
 #else
@@ -55,15 +90,14 @@ static struct window *hwm_plane_surface_at(struct view *view,CGPoint point,bool 
      * the walk reached the desktop: over empty plane every pointer move made
      * those queries for nothing (up to 11 ms). */
     if(!target && !desktop) target=window_manager_find_window_at_point(&g_window_manager,point);
-    if(!hwm_plane_window_selectable(view,target)) target=NULL;
+    if(target && !view_find_window_node(view,target->id) && window_check_flag(target,WINDOW_FLOAT)) return NULL;
+    if(!hwm_plane_window_selectable(view,target) || !hwm_plane_contains(target,point)) target=NULL;
     // Empty space keeps selection open. Use displayed geometry so a click
     // during the zoom animation selects the surface actually under the pointer.
     for(struct window_node *n=window_node_find_first_leaf(view->root);!target && n;n=window_node_find_next_leaf(n)) for(int i=0;i<n->window_count;i++) {
         struct window *w=window_manager_find_window(&g_window_manager,n->window_list[i]);
         if(!hwm_plane_window_selectable(view,w)) continue;
-        CGRect frame=w->strip_last_frame;
-        frame.size.width*=w->strip_last_plane_scale; frame.size.height*=w->strip_last_plane_scale;
-        if(CGRectContainsPoint(frame,point)) { target=w; break; }
+        if(hwm_plane_contains(w,point)) { target=w; break; }
     }
     return target;
 }
@@ -432,7 +466,7 @@ static bool horizontal_native_hover(CGPoint point,uint64_t timestamp)
     bool center=hwm_plane_hover_intent(&hwm_hover_intent,target->id,
         (HWMPlanePoint){point.x,point.y},(HWMPlaneRect){frame.origin.x,frame.origin.y,frame.size.width,frame.size.height},
         (HWMPlaneRect){bounds.origin.x,bounds.origin.y,bounds.size.width,bounds.size.height},now);
-    if(center && hwm_magnetic_centering && !hwm_camera_animating && hwm_motion_scale>0) {
+    if(center && hwm_magnetic_centering && !hwm_middle_protects_camera(now) && !hwm_camera_animating && hwm_motion_scale>0) {
         HWMPlaneRect r=hwm_plane_frame_rect(view,target);
         double x=r.x+r.width*.5-bounds.size.width/(2*hwm_plane_scale);
         double y=r.y-fmax(0,(bounds.size.height/hwm_plane_scale-r.height)*.5);

@@ -13,6 +13,7 @@ static bool hwm_mouse_direct_allowed(CGEventRef event)
 typedef struct { CGPoint delta,origin; unsigned epoch; uint64_t press; } HWMMiddlePan;
 static os_unfair_lock hwm_middle_lock=OS_UNFAIR_LOCK_INIT;
 static HWMMiddlePan *hwm_middle_pending;
+static _Atomic uint64_t hwm_middle_released_press;
 static void hwm_middle_enqueue(CGPoint delta)
 {
     os_unfair_lock_lock(&hwm_middle_lock);
@@ -37,6 +38,10 @@ static bool hwm_middle_update(CGPoint point,bool released)
 {
     CGPoint delta;
     if(hwm_middle_motion(point,&delta)) hwm_middle_enqueue(delta);
+    if(released && hwm_middle.dragged && hwm_middle.epoch==atomic_load(&hwm_middle_epoch)) {
+        atomic_store(&hwm_middle_released_press,hwm_middle.press);
+        atomic_store(&hwm_middle_released_until,hwm_now()+.4);
+    }
     return !released || hwm_middle_release();
 }
 static void hwm_middle_apply(HWMMiddlePan *pan)
@@ -70,7 +75,13 @@ static void hwm_middle_apply(HWMMiddlePan *pan)
         hwm_drag_camera_owned=true;
         hwm_plane_set_camera(view,camera.x-pan->delta.x/camera.scale,camera.y-pan->delta.y/camera.scale,false);
         hwm_drag_camera_owned=false;
+        hwm_middle_draw_space=view->sid;
         hwm_last_input=now;
+        // A stalled model loop can draw the last batch after the release
+        // deadline. Only extend an uncancelled deadline for this press.
+        double until=atomic_load(&hwm_middle_released_until);
+        if(until>0 && until<now+.4 && pan->press==atomic_load(&hwm_middle_released_press))
+            atomic_compare_exchange_strong(&hwm_middle_released_until,&until,now+.4);
     }
     free(pan);
 }

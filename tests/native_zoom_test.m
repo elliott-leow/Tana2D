@@ -112,9 +112,9 @@ static AXError mockCopy(AXUIElementRef e,CFStringRef attr,CFTypeRef *out) { asse
 #define AXUIElementSetMessagingTimeout mockTimeout
 #define AXUIElementSetAttributeValue mockSet
 #define AXUIElementCopyAttributeValue mockCopy
-static bool across_seam;
+static bool across_seam,center_on_other;
 static bool hwm_planes_overlaps_other(CGRect frame) { return across_seam && frame.origin.x<50; }
-static bool hwm_planes_spills(CGRect frame) { (void)frame; return false; } // One display.
+static bool hwm_planes_spills(CGRect frame) { return center_on_other && frame.origin.x<0; }
 static bool tile_transaction_active;
 static double tile_assigned_width,tile_assigned_height;
 static unsigned tile_adoption_begins,tile_adoption_ends;
@@ -243,6 +243,10 @@ static void test_top_edge_clamp_keeps_the_window_visible(void) {
     assert(!hwm_zoom_render_native(&view,11));
     assert(server_moves==0 && native[1].origin.y==51 && windows[1].strip_plane_scaled && shown[1].origin.y==-449);
     assert(!windows[1].strip_offscreen);
+    windows[1].strip_native_resize_pending=true; windows[1].strip_native_resize_until=12.15;
+    assert(hwm_zoom_render_native(&view,12) && windows[1].strip_native_resize_pending);
+    assert(!hwm_zoom_render_native(&view,12.2) && !windows[1].strip_native_resize_pending);
+    assert(windows[1].strip_plane_scaled && shown[1].origin.y==-449);
     unsigned writes=position_calls;
     assert(!hwm_zoom_render_native(&view,13));assert(position_calls==writes && !server_moves);
 }
@@ -464,6 +468,18 @@ int main(void) { @autoreleasepool {
     test_handoff_waits_and_preserves_sizes();test_native_failure_does_not_block_input();
     test_native_job_waits_for_appkit_and_server_agreement();
     test_failed_placement_recovers_without_blocking_other_apps();
+    reset(); center_on_other=true;
+    windows[0].strip_world_x=-320;
+    windows[0].strip_width=windows[0].strip_from_width=610;
+    windows[0].strip_height=windows[0].strip_from_height=576;
+    if(!hwm_zoom_restore_sizes) hwm_zoom_restore_sizes=[NSMutableSet new];
+    [hwm_zoom_restore_sizes addObject:@1];
+    assert(hwm_zoom_render_native(&view,10));drain();
+    assert(!hwm_zoom_render_native(&view,11));
+    assert(windows[0].strip_plane_scaled && !hwm_zoom_size_restoring(1));
+    assert(CGPointEqualToPoint(native[0].origin,hwm_bounds(&view).origin));
+    assert(native[0].size.width==610 && native[0].size.height==576 && shown[0].origin.x==-308);
+    center_on_other=false;
     test_delayed_pullback_after_release();
     test_top_edge_clamp_keeps_the_window_visible();
     test_pixel_rounding_does_not_restart_projection();

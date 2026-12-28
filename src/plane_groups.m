@@ -6,7 +6,7 @@ static struct hwm_group_entry hwm_groups[HWM_GROUP_LIMIT];
 static size_t hwm_group_count;
 static uint32_t hwm_group_next=1;
 static bool hwm_group_tiling;
-static struct { uint32_t id; double x,y; } hwm_group_drag[HWM_GROUP_LIMIT];
+static struct { uint32_t id; pid_t pid; double x,y; } hwm_group_drag[HWM_GROUP_LIMIT];
 static size_t hwm_group_drag_count;
 static CGPoint hwm_group_drag_origin;
 
@@ -133,7 +133,8 @@ static void hwm_group_drag_begin(struct view *view,struct window *window)
     struct hwm_group_entry *leader=hwm_group_entry(window->id,false);
     if(!leader) return;
     size_t marked=0;
-    for(size_t i=0;i<hwm_group_count;i++) if(hwm_groups[i].marked && view_find_window_node(view,hwm_groups[i].id)) marked++;
+    for(size_t i=0;i<hwm_group_count;i++) if(hwm_groups[i].marked && view_find_window_node(view,hwm_groups[i].id) &&
+        hwm_plane_split_shown(window_manager_find_window(&g_window_manager,hwm_groups[i].id))) marked++;
     bool selection=leader->marked && marked>=2;
     if(!selection && !leader->group) return;
     hwm_group_drag_origin=CGPointMake(window->strip_world_x,window->strip_world_y);
@@ -142,7 +143,7 @@ static void hwm_group_drag_begin(struct view *view,struct window *window)
         if(e->id==window->id || !(selection ? e->marked : e->group==leader->group) || !view_find_window_node(view,e->id)) continue;
         struct window *w=window_manager_find_window(&g_window_manager,e->id);
         if(!hwm_plane_split_shown(w)) continue;
-        hwm_group_drag[hwm_group_drag_count++]=(__typeof__(hwm_group_drag[0])){w->id,w->strip_world_x,w->strip_world_y};
+        hwm_group_drag[hwm_group_drag_count++]=(__typeof__(hwm_group_drag[0])){w->id,w->application->pid,w->strip_world_x,w->strip_world_y};
     }
 }
 static void hwm_group_drag_move(struct view *view,struct window *window,CGPoint world)
@@ -151,7 +152,7 @@ static void hwm_group_drag_move(struct view *view,struct window *window,CGPoint 
     double dx=world.x-hwm_group_drag_origin.x,dy=world.y-hwm_group_drag_origin.y;
     for(size_t i=0;i<hwm_group_drag_count;i++) {
         struct window *w=window_manager_find_window(&g_window_manager,hwm_group_drag[i].id);
-        if(w && view_find_window_node(view,w->id))
+        if(hwm_plane_split_shown(w) && w->application->pid==hwm_group_drag[i].pid && view_find_window_node(view,w->id))
             hwm_drag_present_plane(view,w,CGPointMake(hwm_group_drag[i].x+dx,hwm_group_drag[i].y+dy),false,NULL);
     }
 }
@@ -164,7 +165,7 @@ static void hwm_group_drag_finish(struct view *view,struct window *window,bool c
 }
 /* Capture neighbours once. Subsequent native AX replies cannot change the
  * geometry the user grabbed. Resize followers once the leader has settled. */
-static struct { uint32_t id; HWMPlaneRect rect; unsigned edge; } hwm_group_resize[HWM_GROUP_LIMIT];
+static struct { uint32_t id; pid_t pid; HWMPlaneRect rect; unsigned edge; } hwm_group_resize[HWM_GROUP_LIMIT];
 static size_t hwm_group_resize_count;
 static HWMPlaneRect hwm_group_resize_leader;
 static unsigned hwm_group_resize_edge;
@@ -177,7 +178,8 @@ static void hwm_group_resize_begin(struct view *view,struct window *window,unsig
     hwm_group_limit_delta(hwm_group_resize_leader,edge,&hwm_group_xmin,&hwm_group_xmax,&hwm_group_ymin,&hwm_group_ymax);
     struct hwm_group_entry *leader=hwm_group_entry(window->id,false);
     size_t marked=0;
-    for(size_t i=0;i<hwm_group_count;i++) if(hwm_groups[i].marked && view_find_window_node(view,hwm_groups[i].id)) marked++;
+    for(size_t i=0;i<hwm_group_count;i++) if(hwm_groups[i].marked && view_find_window_node(view,hwm_groups[i].id) &&
+        hwm_plane_split_shown(window_manager_find_window(&g_window_manager,hwm_groups[i].id))) marked++;
     bool selection=leader && leader->marked && marked>=2;
     bool grouped=leader && (selection || leader->group);
     for(struct window_node *n=window_node_find_first_leaf(view->root);n;n=window_node_find_next_leaf(n)) for(int i=0;i<n->window_count;i++) {
@@ -188,7 +190,7 @@ static void hwm_group_resize_begin(struct view *view,struct window *window,unsig
         bool member=grouped && e && (selection ? e->marked : e->group==leader->group);
         unsigned other=member ? edge : (!grouped ? hwm_group_adjacent_edge(hwm_group_resize_leader,r,edge,fmax(0,view->window_gap)) : 0);
         if(!other || hwm_group_resize_count==HWM_GROUP_LIMIT) continue;
-        hwm_group_resize[hwm_group_resize_count++]=(__typeof__(hwm_group_resize[0])){w->id,r,other};
+        hwm_group_resize[hwm_group_resize_count++]=(__typeof__(hwm_group_resize[0])){w->id,w->application->pid,r,other};
         hwm_group_limit_delta(r,other,&hwm_group_xmin,&hwm_group_xmax,&hwm_group_ymin,&hwm_group_ymax);
     }
 }
@@ -207,7 +209,7 @@ static void hwm_group_resize_finish(struct view *view,struct window *window)
     double dy=(hwm_group_resize_edge&HWM_EDGE_TOP) ? window->strip_world_y-hwm_group_resize_leader.y : window->strip_height-hwm_group_resize_leader.height;
     for(size_t i=0;i<hwm_group_resize_count;i++) {
         struct window *w=window_manager_find_window(&g_window_manager,hwm_group_resize[i].id);
-        if(!w || !view_find_window_node(view,w->id)) continue;
+        if(!hwm_plane_split_shown(w) || w->application->pid!=hwm_group_resize[i].pid || !view_find_window_node(view,w->id)) continue;
         HWMPlaneRect r=hwm_group_edge_rect(hwm_group_resize[i].rect,hwm_group_resize[i].edge,dx,dy);
         hwm_tile_assign(w,r);
     }

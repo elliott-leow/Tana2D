@@ -90,6 +90,8 @@ static bool hwm_plane_reset_transform(struct window *w) { (void)w; ++resets; ret
 static bool hwm_view_live(struct view *v) { return v==&plane; }
 static bool hwm_planes_switchable(bool force) { (void)force; return true; }
 static void hwm_planes_activate(int index) { (void)index; ++activations; }
+static double protected_until;
+static bool hwm_middle_protects_camera(double now) { return now<protected_until; }
 static bool hwm_plane_pointer_owned(void) { return false; }
 static bool hwm_planes_hidden_now(void) { return (hwm_space && !space_is_visible(hwm_space)) || hwm_planes_pointer_hidden; }
 static void hwm_hover_reset(void) {}
@@ -253,6 +255,14 @@ static void test_exit(void)
     assert(transitions==1 && last_transition.scale==1 && layouts>=2);
     assert(last_transition.x==(500-1710)*.5 && last_transition.y==20-(1074-600)*.5 && hwm_preserve_focus_window==1);
     horizontal_fullscreen_exited(w); assert(transitions==1); // Once only.
+
+    // A delayed exit still restores the tile, without interrupting a recent pan.
+    w->strip_fullscreen_away=true; protected_until=clock_now+.4;
+    horizontal_fullscreen_exited(w);
+    assert(!w->strip_fullscreen_away && transitions==1 && !activations);
+    w->strip_fullscreen_away=true; clock_now+=.41;
+    horizontal_fullscreen_exited(w);
+    assert(transitions==2); protected_until=0;
 
     // The exit notification read fullscreen still: the sweep finds it back.
     reset(); w=&windows[1]; g_window_manager.focused_window_id=1;

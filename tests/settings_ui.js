@@ -43,7 +43,16 @@
   verify(el('[data-row="desktop"]').textContent.includes("Preferences unavailable") && !el('[data-task="desktopRestore"]'),"unavailable desktop preferences");
   delete mock.s.desktop.invalid; mock.push();
 
+  mock.s.configuration.settings.mouseMode="false";
+  mock.s.configuration.settings.autofocus=" POINTER-MOVEMENT "; mock.push();
+  verify(el("[data-switch=mouseMode]").getAttribute("aria-checked")==="false" && change("autofocus").value==="pointer-movement","malformed boolean and normalized autofocus match runtime");
+  delete mock.s.configuration.settings.mouseMode; mock.s.configuration.settings.autofocus="pointer-movement";
+  mock.s.configuration.settings.panMomentum=0;
+  mock.s.configuration.settings.gestureActivation="invalid";
+  mock.s.configuration.settings.wheelGain=99; mock.push();
   tab("navigation");
+  verify(el("[data-switch=panMomentum]").getAttribute("aria-checked")==="true" && change("gestureActivation").value==="fn" && Number(change("wheelGain").value)===1,"invalid values display runtime fallbacks");
+  delete mock.s.configuration.settings.panMomentum; delete mock.s.configuration.settings.gestureActivation; delete mock.s.configuration.settings.wheelGain; mock.push();
   verify(change("wheelZoomDirection").value==="device","physical wheel default");
   set("[data-field=wheelZoomDirection]","reverse","change");
   save();
@@ -84,6 +93,11 @@
   mock.s.screens=mock.s.screens.filter(s=>s.uuid!==second); mock.push();
   verify(change(name(third,"edgePanDelay")).value==="0.38","hot unplug");
 
+  mock.s.configuration.settings.border={enabled:"false"}; mock.push(); tab("appearance");
+  verify(change("border.enabled").value==="true","invalid border override shows runtime fallback");
+  mock.s.configuration.settings.border.enabled=null; mock.push();
+  verify(change("border.enabled").value==="true","explicit null border override shows runtime fallback");
+  delete mock.s.configuration.settings.border; mock.push();
   press("f","KeyF",{metaKey:true});
   verify(document.activeElement.id==="pref-search","focus search");
   set("#pref-search","xyz-no-match");
@@ -121,6 +135,9 @@
 
   tab("shortcuts");
   verify(document.querySelectorAll("[data-record]").length===Object.keys(shortcutDefaults).length,"shortcut count");
+  mock.s.configuration.shortcuts={commands:"cmd+typo+p"}; mock.push();
+  verify(el('[data-record="shortcut:commands"]').textContent.includes("⌃") && el('[data-record="shortcut:commands"]').textContent.includes("⌥"),"invalid shortcut displays effective default");
+  delete mock.s.configuration.shortcuts.commands; mock.push();
   mock.s.configuration.settings.mod="ctrl + option";
   mock.s.configuration.shortcuts={commands:"mod+p"}; mock.push();
   click('[data-record="shortcut:commands"]');

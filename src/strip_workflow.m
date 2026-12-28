@@ -165,6 +165,11 @@ static void hwm_workflow_clear_tab(uint64_t column)
     }
 }
 
+static bool hwm_workflow_tab_unavailable(struct window *window)
+{
+    return !window || !window->application || window->application->is_hidden || window_check_flag(window,WINDOW_MINIMIZE);
+}
+
 /* Call only on confirmed destruction, while the window and its view still
  * exist. A failed close or a temporary ordered-out event is not destruction. */
 static void hwm_workflow_window_removed(struct window *window)
@@ -176,11 +181,13 @@ static void hwm_workflow_window_removed(struct window *window)
     HWMTabColumn *tab = hwm_workflow_tab(column);
     if (!tab) return;
     struct window *remaining = NULL;
-    for (struct window_node *node = window_node_find_first_leaf(view->root); node && !remaining; node = window_node_find_next_leaf(node)) {
+    for (struct window_node *node = window_node_find_first_leaf(view->root); node; node = window_node_find_next_leaf(node)) {
         for (int i = 0; i < node->window_count; ++i) {
             struct window *candidate = window_manager_find_window(&g_window_manager,node->window_list[i]);
-            if (candidate && candidate != window && hwm_workflow_in_view(view,candidate) &&
-                hwm_workflow_column(candidate) == column) { remaining = candidate; break; }
+            if (!candidate || candidate == window || !candidate->application || !hwm_workflow_in_view(view,candidate) ||
+                hwm_workflow_column(candidate) != column) continue;
+            if (!remaining || (hwm_workflow_tab_unavailable(remaining) && !hwm_workflow_tab_unavailable(candidate)))
+                remaining = candidate;
         }
     }
     if (!remaining) hwm_workflow_clear_tab(column);
@@ -201,7 +208,8 @@ static bool hwm_workflow_tab_hidden(struct window *window)
     if (!tab) return false;
     struct window *active = hwm_workflow_live(tab->active);
     struct view *view = window_manager_find_managed_window(&g_window_manager, window);
-    if (!active || !view || !hwm_workflow_in_view(view, active) || hwm_workflow_column(active) != tab->column)
+    if (!active || !view || !hwm_workflow_in_view(view, active) || hwm_workflow_column(active) != tab->column ||
+        (hwm_workflow_tab_unavailable(active) && !hwm_workflow_tab_unavailable(window)))
         tab->active = hwm_workflow_identity(window);
     return !hwm_workflow_same(tab->active, hwm_workflow_identity(window));
 }
@@ -458,8 +466,17 @@ static bool hwm_snapshot_restore(void)
     for (size_t i = 0U; i < hwm_workflow_undo.tab_count; ++i) {
         HWMTabColumn tab = hwm_workflow_undo.tabs[i];
         struct window *active = hwm_workflow_live(tab.active);
-        if (active && hwm_workflow_in_view(view, active) && hwm_workflow_column(active) == tab.column)
-            (void)hwm_workflow_set_tab(tab.column, tab.active);
+        if (!active || !hwm_workflow_in_view(view, active) || hwm_workflow_column(active) != tab.column) {
+            /* The active tab may have closed since capture. Keep the saved
+             * tabbed column and select a surviving captured member. */
+            active = NULL;
+            for (size_t j=0U; j<hwm_workflow_undo.count && !active; ++j) {
+                struct window *candidate=hwm_workflow_live(hwm_workflow_undo.windows[j].identity);
+                if (candidate && hwm_workflow_in_view(view,candidate) && hwm_workflow_column(candidate)==tab.column)
+                    active=candidate;
+            }
+        }
+        if (active) (void)hwm_workflow_set_tab(tab.column,hwm_workflow_identity(active));
     }
     if (restored) {
         /* The zoom animates back with the camera: set directly it changed in

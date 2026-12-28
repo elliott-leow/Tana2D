@@ -471,7 +471,7 @@ static void hwm_plane_labels_ordered(uint32_t wid)
 static bool hwm_plane_label_text(struct window *w,double now,char *out,size_t size,bool compact)
 {
     bool stale=false;
-    NSString *title=hwm_ax_title_peek(w->id,&stale);
+    NSString *title=hwm_ax_title_peek_window(w->id,w->ref,&stale);
     /* A window retitling itself several times a second (a progress count, a
      * spinner, unread badges) is read and repainted at most twice a second;
      * a wake brings the latest title once the half second is up. */

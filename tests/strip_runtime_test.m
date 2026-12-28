@@ -10,6 +10,7 @@
 #include "../src/plane_click_runtime.h"
 static _Atomic bool hwm_workspace_browsing;
 #include "../src/plane_mouse.h"
+#include "../src/plane_commands.h"
 static bool hwm_plane_pan_press;
 static void hwm_menu_status(void) {}
 #include "../src/plane_geometry.h"
@@ -56,7 +57,7 @@ struct window {
     float strip_close_alpha;
     double strip_close_restore_at;
     bool strip_plane_scaled,strip_close_ghost;
-    int strip_shelf; double strip_last_shift; float strip_rule_alpha;
+    int strip_shelf; double strip_last_shift; float strip_rule_alpha,strip_alpha;
     int strip_native_failures; bool strip_native_riding;
     uint32_t strip_plane_display; double strip_plane_pinned; bool strip_plane_carried;
 };
@@ -108,7 +109,9 @@ static CGError SLSGetWindowAlpha(int connection,uint32_t id,float *alpha) { (voi
 static double fade_duration[4];
 static bool plane_alpha_supported;
 static bool scripting_addition_plane_alpha_supported(void) { return plane_alpha_supported; }
-static bool scripting_addition_set_opacity(uint32_t id,float alpha,double duration) { fade_duration[id-1]=duration; alphas[id-1]=alpha; return true; }
+static int opacity_writes[4];
+static bool fail_opacity;
+static bool scripting_addition_set_opacity(uint32_t id,float alpha,double duration) { ++opacity_writes[id-1]; if(fail_opacity) return false; fade_duration[id-1]=duration; alphas[id-1]=alpha; return true; }
 static int scale_calls;
 static int plane_transform_calls[4];
 static bool scripting_addition_scale_window(uint32_t id,float x,float y,float w,float h) { (void)id; (void)x; (void)y; (void)w; (void)h; ++scale_calls; return true; }
@@ -119,6 +122,13 @@ static bool scripting_addition_set_plane_transform(uint32_t id,double x,double y
     if(!isfinite(y)) y=actual[id-1].origin.y;
     test_scales[id-1]=scale;
     projected[id-1]=CGRectMake(x,y,actual[id-1].size.width*scale,actual[id-1].size.height*scale);
+    return true;
+}
+static uint32_t restoring_id;
+static bool hwm_zoom_size_restoring(uint32_t id) { return id==restoring_id; }
+static bool scripting_addition_set_plane_transform_xy(uint32_t id,double x,double y,double sx,double sy) {
+    if(!scripting_addition_set_plane_transform(id,x,y,sx)) return false;
+    projected[id-1].size.height=actual[id-1].size.height*sy;
     return true;
 }
 static bool native_ride_supported;
@@ -357,6 +367,7 @@ static struct window *selection_hit;
 
 static struct window *window_manager_find_window_at_point(void *manager,CGPoint point) { (void)manager; (void)point; return selection_hit; }
 static void hwm_feedback_focus(void *old,struct window *next) { (void)old; (void)next; }
+#define HWM_PINCH_FLOOR .2
 #include "../src/plane_selection.m"
 static void hwm_plane_camera_stop(struct view *v,double now) { (void)v; (void)now; hwm_camera_animating=false; }
 #include "../src/plane_pointer.m"
@@ -488,6 +499,21 @@ static void reset(void)
 /* At 100% a helper that can move native frames inside the transaction does
  * so: no transform is left on the window, and the frame stays atomic. A window
  * the camera carries above the top edge keeps the presentation transform. */
+static void test_first_drag_preserves_restoring_size(void)
+{
+    reset(); restoring_id=1;
+    struct window *w=&windows[0];
+    actual[0].size=w->frame.size=CGSizeMake(w->strip_width-210,w->strip_height+24);
+    for(int i=0;i<8;i++) {
+        view.strip_offset+=10; hwm_plane_scale=i%2?.75:1;
+        hwm_render(&view,clock_now+.01*i);
+        assert(fabs(projected[0].size.width-w->strip_width*hwm_plane_scale)<.01);
+        assert(fabs(projected[0].size.height-w->strip_height*hwm_plane_scale)<.01);
+    }
+    assert(hwm_resize_operations==0);
+    restoring_id=0;
+}
+
 static void test_late_size(void)
 {
     reset();
@@ -501,7 +527,7 @@ static void test_late_size(void)
 
 static void test_close_handoff(void)
 {
-    for(int scenario=0;scenario<9;scenario++) {
+    for(int scenario=0;scenario<10;scenario++) {
         reset(); view.sid=7; g_window_manager.focused_window_id=1;
         hwm_close_source=hwm_close_target=last_handoff=0;
         hwm_previous_focus=0; application.pid=105; application.is_hidden=false; close_menu=false;
@@ -526,6 +552,7 @@ static void test_close_handoff(void)
             case 4: windows[2].application=NULL; break;
             case 5: application.pid++; break;
             case 6: hidden_tab=3; break;
+            case 9: windows[2].strip_last_frame.origin.x=-8000; break;
         }
         assert(!hwm_close_tick(&view,clock_now+.06));
         assert(!hwm_close_target && last_handoff==(scenario ? 0 : 3));
@@ -594,8 +621,14 @@ static void test_transition_walks_skip_when_idle(void)
     hwm_close_animated(w); assert(hwm_transitions_live);
     clock_now+=.07; assert(hwm_render_transitions(clock_now));
     clock_now+=.1; hwm_render_transitions(clock_now);
-    assert(!w->strip_close_pending);
+    assert(!w->strip_close_pending && w->strip_close_restore_at>0);
+    hwm_visibility_set(w,true,CGRectNull); hwm_visibility_set(w,false,CGRectNull);
+    assert(alphas[1]==0 && !hwm_plane_window_selectable(&view,w));
+    hwm_visibility_set(w,true,CGRectNull);
+    assert(hwm_visibility_defer_reveal(w)); hwm_visibility_flush_reveals();
+    assert(alphas[1]==0);
     clock_now+=.31; hwm_render_transitions(clock_now); // A refused close is shown again.
+    assert(alphas[1]==1 && hwm_plane_window_selectable(&view,w));
     assert(!hwm_render_transitions(clock_now) && !hwm_transitions_live);
 }
 
@@ -603,6 +636,31 @@ static void test_transition_walks_skip_when_idle(void)
 
 
 
+static void test_visibility_owns_alpha(void)
+{
+    reset();
+    struct window *w=&windows[0];
+    hidden_tab=w->id; hwm_render(&view,clock_now);
+    assert(w->strip_offscreen && alphas[0]==0);
+    int before=opacity_writes[0];
+    hwm_inactive_alpha=.7f; hwm_alpha_focus=2;
+    hwm_alpha_apply(w,false);
+    w->strip_rule_alpha=.6f; hwm_alpha_apply(w,false);
+    assert(opacity_writes[0]==before && alphas[0]==0);
+    hidden_tab=0; hwm_visibility_set(w,false,CGRectNull);
+    assert(w->strip_alpha==.6f && alphas[0]==.6f);
+    hwm_render(&view,clock_now+.1);
+    assert(opacity_writes[0]==before+1 && !fade_duration[0]);
+    w->strip_rule_alpha=0; w->strip_close_restore_at=clock_now+.3;
+    hwm_alpha_apply(w,false);
+    assert(opacity_writes[0]==before+1);
+    w->strip_close_restore_at=0; fail_opacity=true; hwm_alpha_resync=false;
+    hwm_alpha_apply(w,false);
+    assert(w->strip_alpha==.6f && hwm_alpha_resync);
+    fail_opacity=hwm_alpha_resync=false; hwm_alpha_apply(w,false);
+    assert(w->strip_alpha==.7f && alphas[0]==.7f);
+    hwm_inactive_alpha=1; hwm_alpha_focus=0;
+}
 static void test_layout_and_display_boundaries(void)
 {
     reset(); plane_alpha_supported=true;
@@ -947,8 +1005,15 @@ static void test_plane_click_to_center(void)
     assert(w->strip_width==400 && w->strip_height==300 && ax_calls==0 && moves==0);
     // A real WindowServer hit selects the topmost window in overlapping surfaces.
     hwm_plane_selecting=true; selection_hit=&windows[1]; windows[1].strip_offscreen=false;
+    windows[1].strip_last_frame=CGRectMake(90,90,300,220);
     hwm_plane_choose_at(CGPointMake(100,100));
     assert(!hwm_plane_selecting && hwm_nav_window==windows[1].id);
+    // Stale hit at the native origin must not eclipse the visible tile.
+    windows[1].strip_last_frame=CGRectMake(75,60,80,80); windows[1].strip_last_plane_scale=.25;
+    assert(hwm_plane_window_at(&view,CGPointMake(100,100))==w);
+    assert(!hwm_plane_window_at(&view,CGPointMake(400,190)));
+    windows[1].strip_close_pending=true;
+    assert(hwm_plane_window_at(&view,CGPointMake(80,70))==w);
     selection_hit=NULL;
     hwm_nav_pending=false; hwm_plane_selecting=false;
     hwm_plane_scale=.5; view.strip_offset=50; test_camera_y=80;
@@ -1123,7 +1188,11 @@ static void test_content_drag_cancel_and_workspace_handoff(void)
     hwm_render(&view,clock_now); hwm_plane_resize_publish(&view);
     assert(pick_event(kCGEventLeftMouseDown,CGPointMake(80,150)));
     CGEventRef escape=CGEventCreateKeyboardEvent(NULL,53,true);
+    CGEventSetFlags(escape,kCGEventFlagMaskCommand|kCGEventFlagMaskAlternate);
+    assert(!hwm_plane_pick_event(kCGEventKeyDown,escape) && hwm_plane_content_down);
+    CGEventSetFlags(escape,0);
     assert(hwm_plane_pick_event(kCGEventKeyDown,escape)); CFRelease(escape);
+    assert(hwm_key_release(53)==HWM_KEY_ONCE && hwm_key_release(53)==HWM_KEY_APP);
     assert(test_input); HWMPlanePickInput *cancel=test_input; test_input=NULL;
     assert(cancel->type==kCGEventLeftMouseUp && cancel->dragged);
     hwm_plane_pointer_release_at(cancel->point,false); free(cancel);
@@ -1252,6 +1321,7 @@ static void test_middle_queue(void)
         hwm_plane_scale=1./scale;
         view.strip_offset=18; test_camera_y=-30;
         assert(hwm_middle_begin(down));
+        assert(hwm_middle_protects_camera(clock_now) && !hwm_middle_panning());
         for(int i=1;i<=240;i++) {
             CGPoint p=CGPointMake(start.x+8+i*.5,start.y-i);
             assert(hwm_middle_motion(p,&delta)); hwm_middle_enqueue(delta);
@@ -1267,16 +1337,25 @@ static void test_middle_queue(void)
         assert(!hwm_middle_panning() && view.strip_offset==18 && test_camera_y==-30);
     }
     // No dragged report between down and up must still pan, never click.
-    hwm_plane_scale=1;
+    hwm_plane_scale=1; view.sid=27;
     assert(hwm_middle_begin(down));
     assert(hwm_middle_update(CGPointMake(520,510),true) && !hwm_middle_replay);
+    clock_now+=.6; // Even a late drain needs protection from queued activations.
     drain_middle_pan();
     assert(view.strip_offset==-2 && test_camera_y==-40);
+    assert(hwm_middle_draw_space==27);
+    hwm_render(&view,clock_now);
+    assert(!hwm_middle_draw_space);
+    hwm_last_input=0; // Delayed application activation.
+    assert(hwm_middle_protects_camera(clock_now+.32));
+    assert(!hwm_middle_protects_camera(clock_now+.41));
     // The up position supersedes the queued intermediate drag.
     assert(hwm_middle_begin(down));
     assert(hwm_middle_update(CGPointMake(491,497),false));
     assert(hwm_middle_update(CGPointMake(480,490),true) && !hwm_middle_replay);
+    atomic_store(&hwm_middle_released_until,0); // User pressed a key before draining.
     drain_middle_pan();
+    assert(!hwm_middle_protects_camera(clock_now));
     assert(view.strip_offset==18 && test_camera_y==-30);
     assert(hwm_middle_begin(down));
     assert(hwm_middle_motion(CGPointMake(600,580),&delta)); hwm_middle_enqueue(delta);
@@ -1369,14 +1448,21 @@ static void test_mouse_wheel(void)
     CGEventSetFlags(wheel,0);
     assert(hwm_mouse_wheel_steps(wheel)==0);
     atomic_store(&hwm_workspace_browsing,true);
-    assert(hwm_mouse_history_direction(3)==-1 && hwm_mouse_history_direction(4)==1);
-    assert(hwm_mouse_history_direction(2)==0);
+    assert(hwm_mouse_history_direction(3,wheel)==-1 && hwm_mouse_history_direction(4,wheel)==1);
+    assert(hwm_mouse_history_direction(2,wheel)==0);
+    CGEventFlags modified[]={kCGEventFlagMaskCommand,kCGEventFlagMaskAlternate,kCGEventFlagMaskControl,
+                             kCGEventFlagMaskShift,kCGEventFlagMaskSecondaryFn};
+    for(int i=0;i<5;i++) {
+        CGEventSetFlags(wheel,modified[i]);
+        assert(!hwm_mouse_history_direction(3,wheel) && !hwm_mouse_history_direction(4,wheel));
+    }
+    CGEventSetFlags(wheel,0);
     atomic_store(&hwm_spring_active,true);
-    assert(!hwm_mouse_history_direction(3));
+    assert(!hwm_mouse_history_direction(3,wheel));
     atomic_store(&hwm_mouse_mode,false);
     assert(hwm_mouse_browsing());
     atomic_store(&hwm_spring_active,false);
-    assert(!hwm_mouse_browsing() && !hwm_mouse_history_direction(4));
+    assert(!hwm_mouse_browsing() && !hwm_mouse_history_direction(4,wheel));
     atomic_store(&hwm_mouse_mode,true);
     assert(hwm_mouse_zoom_steps(wheel)==-1);
     hwm_wheel_direction=HWM_WHEEL_FOLLOW;
@@ -1410,6 +1496,24 @@ static void test_mouse_wheel(void)
     CGEventSetIntegerValueField(wheel,kCGScrollWheelEventPointDeltaAxis1,0);
     CGEventSetIntegerValueField(wheel,kCGScrollWheelEventDeltaAxis2,0);
     assert(hwm_mouse_wheel_steps(wheel)==2);
+    assert(CGPointEqualToPoint(hwm_mouse_pan_points(wheel),CGPointMake(0,24)));
+    CGEventSetIntegerValueField(wheel,kCGScrollWheelEventDeltaAxis2,-67);
+    CGEventSetIntegerValueField(wheel,kCGScrollWheelEventPointDeltaAxis2,0);
+    assert(CGPointEqualToPoint(hwm_mouse_pan_points(wheel),CGPointMake(-144,24)));
+    CGEventSetIntegerValueField(wheel,kCGScrollWheelEventScrollPhase,4);
+    assert(CGPointEqualToPoint(hwm_mouse_pan_points(wheel),CGPointZero));
+    atomic_store(&hwm_middle_released_until,clock_now+.4);
+    hwm_middle_scroll_intent(wheel);
+    assert(hwm_middle_protects_camera(clock_now));
+    CGEventSetIntegerValueField(wheel,kCGScrollWheelEventScrollPhase,0);
+    CGEventSetIntegerValueField(wheel,kCGScrollWheelEventMomentumPhase,2);
+    hwm_middle_scroll_intent(wheel);
+    assert(hwm_middle_protects_camera(clock_now));
+    CGEventSetIntegerValueField(wheel,kCGScrollWheelEventMomentumPhase,0);
+    CGEventSetIntegerValueField(wheel,kCGScrollWheelEventScrollPhase,1);
+    hwm_middle_scroll_intent(wheel);
+    assert(!hwm_middle_protects_camera(clock_now));
+    CGEventSetIntegerValueField(wheel,kCGScrollWheelEventScrollPhase,0);
     CGEventSetIntegerValueField(wheel,kCGScrollWheelEventDeltaAxis2,3);
     assert(hwm_mouse_wheel_steps(wheel)==0);
     CGEventSetIntegerValueField(wheel,kCGScrollWheelEventDeltaAxis2,0);
@@ -1517,7 +1621,7 @@ static void test_recorded_cursor_stall(void)
         for(int i=1;i<4;i++) windows[i].strip_world_y=10000;
         hwm_render(&view,clock_now); hwm_plane_resize_publish(&view); selection_hit=w;
         CGPoint recorded=CGPointMake([trace[0][@"event"][0] doubleValue],[trace[0][@"event"][1] doubleValue]);
-        CGPoint down=mode==2?CGPointMake(CGRectGetMaxX(projected[0]),CGRectGetMaxY(projected[0])):CGPointMake(400,400);
+        CGPoint down=mode==2?CGPointMake(CGRectGetMaxX(projected[0]),CGRectGetMaxY(projected[0])):CGPointMake(CGRectGetMidX(projected[0]),CGRectGetMidY(projected[0]));
         CGRect viewport=hwm_bounds(&view);
     double x=(projected[0].origin.x-viewport.origin.x)/hwm_plane_scale,y=(projected[0].origin.y-viewport.origin.y)/hwm_plane_scale,width=w->strip_width,height=w->strip_height;
         g_mouse_state.window=w; g_mouse_state.down_location=down; g_mouse_state.current_action=MOUSE_MODE_MOVE;
@@ -1755,6 +1859,8 @@ static void test_zoom_defers_geometry_reads(void)
     assert(hwm_projection_missing(shown,shown,screen,true));
     assert(hwm_projection_missing(shown,CGRectOffset(shown,0,1112),screen,false));
     assert(!hwm_projection_missing(shown,CGRectOffset(shown,.5,0),screen,false));
+    assert(hwm_projection_missing(shown,CGRectOffset(shown,-37,28),screen,false));
+    assert(hwm_projection_missing(shown,CGRectMake(240,220,88,100),screen,false));
     assert(!hwm_projection_missing(CGRectOffset(shown,0,1112),shown,screen,true));
     assert(hwm_projection_missing(CGRectMake(40,40,1,1),CGRectNull,screen,true));
     plane_alpha_supported=true;
@@ -1786,9 +1892,20 @@ static void test_zoom_defers_geometry_reads(void)
 int main(void)
 {
     @autoreleasepool {
+    reset();
+    windows[3].strip_world_x=80000; windows[3].strip_offscreen=true;
+    assert(hwm_pinch_floor_for(&view)<.1 && !hwm_plane_window_selectable(&view,&windows[3]));
+    windows[3].strip_close_pending=true;
+    assert(hwm_pinch_floor_for(&view)==HWM_PINCH_FLOOR);
+    windows[0].strip_initialized=false; windows[0].strip_last_frame=CGRectMake(312,151,400,600);
+    hwm_plane_scale=.5; view.strip_offset=2900; test_camera_y=1200;
+    hwm_layout(&view,true);
+    assert(windows[0].strip_from_x==3500 && windows[0].strip_from_y==1400);
+    test_first_drag_preserves_restoring_size();
     test_late_size(); test_close_handoff(); test_zoom_defers_geometry_reads();
     test_resize_mismatch_only_learns_an_actual_width_minimum();
     test_drag_feedback_cost_and_snap_axes();
+    test_visibility_owns_alpha();
     test_layout_and_display_boundaries(); test_native_ride_at_full_size(); test_half_point_world_rests_where_it_rode();
     test_owned_edge_resize();
     test_overview_pointer();

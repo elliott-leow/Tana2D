@@ -18,8 +18,13 @@ static HWMDisplayNow current;
 static struct { int view; } g_space_manager;
 static int g_window_manager,loads,attempts[2];
 static bool fail_first,missing_dest;
+static uint32_t waiting_id;
+static double hwm_rehome_due;
 static double now_clock=10;
 static double hwm_now(void) { return now_clock; }
+static void hwm_rehome_retry(double now) { (void)now; }
+static bool hwm_rehome_waiting(uint32_t id) { return id && id==waiting_id; }
+static void hwm_reconnect_arm(void) {}
 static int hwm_planes_for_display_uuid(NSString *uuid) { return [uuid isEqualToString:@"monitor"] ? 0 : -1; }
 static struct view *space_manager_find_view(void *m,uint64_t sid) { (void)m; return sid==2 && !missing_dest ? &dest : NULL; }
 static struct view *mock_table_find(void *table,uint64_t *sid) { (void)table; return *sid==2 ? &dest : NULL; }
@@ -92,6 +97,13 @@ int main(void) { @autoreleasepool {
     r->windows[0]=(struct hwm_reconnect_window){.id=1,.identity=&windows[0],.pid=42,.armed=true,.fallback_space=1,.fallback_x=10,.fallback_y=20,.fallback_width=400,.fallback_height=300};
     hwm_reconnect_retry_due=14; now_clock=14; hwm_reconnect_retry();
     assert(attempts[0]==3 && windows[0].strip_world_x==30 && !r->uuid[0] && !hwm_reconnect_retry_due);
+    // A failed fallback transfer is still unarmed when the monitor returns.
+    strlcpy(r->uuid,"monitor",sizeof(r->uuid)); r->plane.space=9; r->count=1;
+    r->windows[0]=(struct hwm_reconnect_window){.id=1,.identity=&windows[0],.pid=42};
+    waiting_id=1; hwm_reconnect_restore(&current,1);
+    assert(r->uuid[0] && r->windows[0].id==1 && !r->windows[0].armed && hwm_reconnect_retry_due>now_clock);
+    waiting_id=0; hwm_reconnect_restore(&current,1);
+    assert(!r->uuid[0]);
     puts("reconnect retries only failed transfers without resetting camera");
     return 0;
 } }

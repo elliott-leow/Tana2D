@@ -62,6 +62,17 @@ int main(void)
         assert(hwm_redo_restore());
         assert(hwm_workflow_tab(windows[0].strip_column));
         reset();
+        /* A saved tab column survives its active window closing. */
+        windows[1].strip_column=1; windows[2].strip_column=1;
+        assert(hwm_workflow_set_tab(1,hwm_workflow_identity(&windows[0])));
+        hwm_undo_capture();
+        view.root=&nodes[1]; windows[0].application=NULL;
+        hwm_workflow_clear_tab(1);
+        assert(hwm_undo_restore());
+        HWMTabColumn *restored=hwm_workflow_tab(1);
+        assert(restored && hwm_workflow_same(restored->active,hwm_workflow_identity(&windows[1])));
+        assert(!hwm_workflow_tab_hidden(&windows[1]) && hwm_workflow_tab_hidden(&windows[2]));
+        reset();
     }
     return 0;
 }

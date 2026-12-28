@@ -8,7 +8,7 @@ not add to the total. Record the regression check alongside each fix.
 
 ## December 28, 2026
 
-**145 distinct fixes verified by automated checks or live probes.** Physical
+**209 distinct fixes verified by automated checks or live probes.** Physical
 acceptance remains open. The first 23 fixes landed in `c5961ad` and `de4db48`.
 
 | ID | Failure and corrected behavior | Evidence |
@@ -158,6 +158,70 @@ acceptance remains open. The first 23 fixes landed in `c5961ad` and `de4db48`.
 | 143 | Scrolling two windows quickly could turn the second window's next click into a zoom. Refresh the interaction target when the hit changes. | plane_click_scroll_test |
 | 144 | Wheels reporting only line deltas did not register app interaction. Accept line input in click history. | plane_click_scroll_test |
 | 145 | A stale hit outside a scaled window could capture an unrelated app click. Require containment in its published visible frame. | plane_click_scroll_test |
+| 146 | A tile straddling a smaller monitor could stay at the smaller native size until its center crossed back. Restore the saved dimensions at the home display's safe origin. | native_zoom_test |
+| 147 | A first pan after restart could shrink a window while its native resize was pending. Project using the actual native width and height until restoration completes. | strip_runtime_test, live first-drag replay |
+| 148 | A focus callback could pull the camera back after app activation reset the input timer. Preserve recent pan intent independently of that timer. | strip_runtime_test |
+| 149 | A queued pan delayed beyond the release grace interval left the final frame unprotected. Renew the guard when the matching batch lands, unless the user has already pressed again. | strip_runtime_test |
+| 150 | Old trackpad momentum and end events could clear the release guard. Recognize a fresh scroll separately from a tail. | strip_runtime_test |
+| 151 | An automatic camera move could start between wheel press and the drag threshold. Protect the initial hold while preserving a plain middle click. | strip_runtime_test |
+| 152 | A delayed fullscreen exit could switch displays and center a tile after a pan. Restore its tile without taking the camera during a grab or release. | plane_fullscreen_test |
+| 153 | Fn-wheel pan ignored drivers reporting only integral lines. Convert unphased line input to a bounded distance. | strip_runtime_test |
+| 154 | Zooming out could stop before distant windows were reachable. Include eligible parked tiles when computing the zoom limit. | strip_runtime_test |
+| 155 | A tile awaiting close could still be selected as the zoom target. Exclude it from selection immediately. | strip_runtime_test |
+| 156 | A displaced native hit region could center the wrong tile on wheel landing or selection. Verify the scaled surface before trusting the hit. | strip_runtime_test |
+| 157 | A new tile on an inactive display inherited the active display's zoom and vertical offset. Place it using the camera of the receiving display. | plane_new_window_test |
+| 158 | A new tile could animate from the origin of a different camera. Start the animation from the current projection when no previous frame exists. | strip_runtime_test |
+| 159 | The initial size read could undo an explicit app width. Preserve the rule for resizable windows. | plane_new_window_test |
+| 160 | A closing opener could pull its new window towards a disappearing tile. Discard an invalid anchor and try the focused window. | plane_new_window_test |
+| 161 | A clipped window discovered late could recenter the plane during the release interval. Allow placement without automatic follow. | plane_new_window_test |
+| 162 | A new window with a recently reused ID could inherit a different app's late placement. Match process identity and consume admission marks once. | plane_new_window_test |
+| 163 | A failed move from a retired display could strand its tile. Retry while the original window and placement still match. | plane_displays_rehome_test |
+| 164 | A delayed macOS Space migration could leave the tile in a retired view. Reconcile ownership with the matching surviving display. | plane_displays_rehome_test |
+| 165 | Loading another display could retain the previous display's wheel landing or projection deadline. Clear wheel state on load. | plane_displays_load_test |
+| 166 | Switching mid-glide could restore an undrawn target and mix it with another zoom scale. Freeze the last rendered camera as a unit. | plane_displays_load_test |
+| 167 | A secondary press on another display could transfer an active pan or pinch. Reject the switch and stop processing that plane press. | plane_displays_load_test |
+| 168 | A display switch between final pan delivery and drawing could skip the release position. Hold ownership until the model draws that Space. | plane_displays_load_test, strip_runtime_test |
+| 169 | A clipped attached panel could jump to its constrained native position after settling. Keep the projected panel locked at display boundaries. | plane_satellite_test |
+| 170 | A temporary panel placement failure could drop its owner and expose it elsewhere. Keep ownership and retry with backoff. | plane_satellite_test |
+| 171 | A failed panel transform reset could be marked complete. Require a confirmed handoff and retry failed resets. | plane_satellite_test |
+| 172 | An acknowledged panel move could land at a different origin even within display bounds. Verify the accepted frame and hold its projection until the owner moves. | plane_satellite_test |
+| 173 | A tab already revealed by the native renderer could fade in a second time on the next pan. Give the visibility transaction sole control of the reveal. | strip_runtime_test |
+| 174 | A focus fade could continue hiding an offscreen tile after it returned. Leave parked and closing windows to their visibility transactions. | strip_runtime_test |
+| 175 | Applying a late opacity rule could expose a hidden tab. Keep the rule until the tile is visible. | strip_runtime_test |
+| 176 | A failed opacity change could be cached as successful. Schedule resynchronization and cache the acknowledged value on reveal. | strip_runtime_test |
+| 177 | Reusing a follower's window ID during a grouped gesture could move or resize a replacement window. Match its original process. | plane_groups_test |
+| 178 | A hidden marked window could override the visible group selection. Count only available marked members. | plane_groups_test |
+| 179 | A follower hidden after a gesture began could keep moving. Recheck eligibility on each group update. | plane_groups_test |
+| 180 | Undo could dissolve a saved tab group if the selected tab had closed. Recover a surviving member of that column. | strip_history_test |
+| 181 | Closing an active tab could select a hidden or minimized sibling over a visible one. Prefer an available sibling. | strip_workflow_runtime_test |
+| 182 | Minimizing or hiding the active tab could leave an empty column. Expose an available member without waiting for a close. | strip_workflow_runtime_test |
+| 183 | A stale Accessibility title request could overwrite the title of a new window using the same ID. Associate pending reads and cached titles with the AX element. | plane_ax_title_test |
+| 184 | A transient title read failure could erase a valid label. Keep the last successful value during a retry. | plane_ax_title_test |
+| 185 | Settings could show an enabled switch for a malformed saved boolean. Display the effective runtime fallback. | settings_ui |
+| 186 | A saved out-of-range wheel gain was shown as a usable speed. Display the actual runtime value. | settings_ui |
+| 187 | Invalid gesture activation could appear to allow unmodified gestures even when Fn was required. Match the runtime mode. | settings_ui |
+| 188 | Mixed-case autofocus settings could report the wrong focus policy. Normalize before selecting the menu item. | settings_ui |
+| 189 | An invalid explicit border override could appear disabled or automatic while the border was active. Show the effective override. | settings_ui |
+| 190 | An unreadable shortcut override could display an inactive chord. Show the default that actually handles the key. | settings_ui |
+| 191 | A retired or misspelled command could consume an application shortcut without performing an action. Pass unsupported commands through. | plane_commands_test |
+| 192 | A malformed parameter or embedded null could trigger a truncated or empty shortcut action. Validate command arguments and the complete encoded action. | plane_commands_test |
+| 193 | Changing modifiers during arrow repeat could convert focus navigation into window movement. Limit repeats to the action that owns the original press. | plane_commands_test |
+| 194 | Vertical window movement stopped after the first press even though horizontal movement repeated. Enable repeat on both axes. | plane_commands_test |
+| 195 | An app key held while Overview opened could start editing its search on autorepeat. Keep repeats with the original key owner. | plane_commands_test |
+| 196 | A missing key-up could leave a spring shortcut armed for the next unrelated press. End the earlier action on a fresh down. | plane_commands_test |
+| 197 | Releasing any shortcut bound to Space sent a drag-overview end command. End it only for the matching drag press. | plane_commands_test |
+| 198 | Command-Space could trigger a drag overview during a window move. Require unmodified Space. | plane_commands_test |
+| 199 | Modified Escape could cancel a desktop drag and prevent the system shortcut. Reserve only bare Escape for cancellation. | strip_runtime_test, plane_commands_test |
+| 200 | Cancelling a pending content press consumed Escape down but let the matching release reach the app. Pair both halves. | strip_runtime_test |
+| 201 | A lost side-button release could swallow the end of a later app press. Retire old ownership on a new press of that button. | plane_commands_test |
+| 202 | Dragging after a tab selection could send an app a drag without a down. Consume the entire tab press, including its release across mode changes. | plane_commands_test |
+| 203 | A disabled event tap could leave shortcut, button and mark captures active. Reset input ownership on interruption. | plane_commands_test |
+| 204 | Fn with a mouse side button could travel through workspace history while browsing. Pass modified side buttons to the application. | strip_runtime_test |
+| 205 | An initial failed title fetch could leave a window unidentified for its lifetime. Keep it stale and allow one delayed retry, conditional on the same live cache entry. | plane_ax_title_test |
+| 206 | A title notification arriving during an AX read could publish a superseded title. Recheck the invalidation before calling listeners. | plane_ax_title_test |
+| 207 | A clipped tile could keep an expired native resize pending indefinitely, blocking idle recovery. Retire the pending flag after sampling its constrained frame. | native_zoom_test |
+| 208 | A large displaced tile could overlap its expected rectangle and escape recovery. Compare displayed position and dimensions across successive idle checks. | strip_runtime_test |
+| 209 | A submitted close request could blink back into view when panned offscreen and back before macOS replied. Preserve the close delay across immediate and deferred reveals. | strip_runtime_test |
 
 The Settings editor also checks collisions against custom exec and jump
 bindings, uses the configured modifier, and exposes per-app mouse exceptions
@@ -183,6 +247,19 @@ and centering controls. These changes are outside the count above.
   Its displayed frame stayed at (899, −192). The replay recorded 2,530
   visible samples without missing tiles or relative drift over four points.
   A separate first drag after restart exposed a transient size discrepancy.
+  After preserving the native size ratio during restore, a first-drag
+  replay with four tiles recorded 3,800 visible samples. No expected tile
+  was missing and no relative displacement exceeded four points. The
+  projection stayed stable through native anchor changes after release.
+  With a 120 ms stationary hold before release, a further replay recorded
+  3,838 visible samples without drift or loss. All four windows kept their
+  displayed position, size, opacity and onscreen state for the measured
+  1.68 seconds after release. Native anchor changes continued up to 231 ms.
+- The installed build passed Command-Return, unmodified wheel and middle
+  click through to the downstream event tap. With the reverse setting,
+  Command-wheel zoomed from 100% to 75.786%. The next drag moved content
+  24 by 12 screen points. Reversing it and zooming to 100% placed the
+  pointer's tile at its expected centered camera, including its top edge.
 - A zoom sweep had 16 samples with a missing tile along the physical edge.
   After the change, all 1,293 visible samples in the follow-up sweep were
   present. These checks measure WindowServer state with synthetic input.

@@ -201,7 +201,7 @@ static NSDictionary *hwm_rule_for(struct window *w,TanaConfigSnapshot *snapshot)
     NSString *title=nil;
     if(snapshot.hasTitleRules || hwm_auto_pip) {
         // A title fetched off this thread when it changed; read here only when none is known.
-        bool stale=false; NSString *fetched=hwm_ax_title_peek(w->id,&stale);
+        bool stale=false; NSString *fetched=hwm_ax_title_peek_window(w->id,w->ref,&stale);
         if(fetched && !stale) title=fetched;
         else { char *raw=window_title_ts(w); title=raw ? @(raw) : nil; }
     }
@@ -243,79 +243,7 @@ static void hwm_plane_arrange_grid(struct view *view)
     free(windows); free(widths); free(heights);
     hwm_layout(view,true); hwm_plane_fit_all(view);
 }
-/* Give a tile that has just joined the strip its place: beside the window it
- * was opened from, or in the gap between columns nearest the middle of the
- * screen. It is never left at the far end unless the configuration asks. */
-static void hwm_place_new(struct view *view,struct window *w,NSDictionary *rule)
-{
-    (void)rule;
-    CGRect bounds=hwm_bounds(view);
-    /* New plane windows appear in the current camera, beside the opener when
-     * available. This changes only the new point; existing windows never make
-     * room or get reordered. */
-    w->strip_placed=true; w->strip_shelf=0; w->strip_column=w->id;
-    CGRect native=CGRectNull;
-    bool measured=SLSGetWindowBounds(g_connection,w->id,&native)==kCGErrorSuccess &&
-                  isfinite(native.size.width) && isfinite(native.size.height) &&
-                  native.size.width>=160 && native.size.height>=100;
-    double width=measured?native.size.width:(w->frame.size.width>0?w->frame.size.width:fmax(160,w->strip_width));
-    double height=measured?native.size.height:(w->frame.size.height>0?w->frame.size.height:fmax(100,w->strip_height));
-    NSDictionary *saved=hwm_late_take(w->id,w->application->pid,hwm_now());
-    if(saved) {
-        NSString *display=[saved[@"display"] isKindOfClass:NSString.class] ? saved[@"display"] : nil;
-        int index=display.length ? hwm_planes_for_display_uuid(display) : -1;
-        bool local=!display.length || (index>=0 && hwm_planes.plane[index].space==view->sid);
-        HWMPlaneRect original={[saved[@"x"] doubleValue],[saved[@"y"] doubleValue],
-            window_can_resize(w) ? [saved[@"width"] doubleValue] : width,
-            window_can_resize(w) ? [saved[@"height"] doubleValue] : height};
-        HWMPlanePoint point=local ? (HWMPlanePoint){original.x,original.y} :
-            hwm_saved_fallback(hwm_view_camera(view,hwm_now()),bounds,measured?native:w->frame,width,height);
-        w->strip_world_x=point.x; w->strip_world_y=point.y;
-        w->strip_width=local?original.width:width; w->strip_height=local?original.height:height;
-        if(local) {
-            if(!hwm_zoom_restore_sizes) hwm_zoom_restore_sizes=[NSMutableSet new];
-            [hwm_zoom_restore_sizes addObject:@(w->id)];
-        }
-        hwm_layout(view,false);
-        if(!local) hwm_saved_transfer(w,view,display,original,index>=0);
-        return;
-    }
-    /* A window the engine missed when it opened (hwm_adopt_missed_windows)
-     * has been in sight, pinned to the screen, for a while already. It joins
-     * the plane where it is shown, at the nearest free place, and the camera
-     * stays put unless that place is out of view: flying it off beside the
-     * focused window and taking the camera after it read as the window
-     * snapping away long after it had appeared. */
-    double now=hwm_now();
-    if(measured && hwm_adopt_was_late(w->id,now) && CGRectIntersectsRect(native,bounds)) {
-        double scale=hwm_plane_scale>0 ? hwm_plane_scale : 1;
-        double x=hwm_offset(view,now)+(CGRectGetMidX(native)-bounds.origin.x)/scale-width*.5;
-        double y=hwm_plane_camera_y(now)+(CGRectGetMidY(native)-bounds.origin.y)/scale-height*.5;
-        hwm_plane_free_near(view,w,&x,&y,width,height);
-        w->strip_world_x=x; w->strip_world_y=y; w->strip_width=width; w->strip_height=height;
-        ++hwm_adopt_late_placed;
-        hwm_layout(view,true);
-        CGRect seen=CGRectMake(bounds.origin.x+(x-hwm_offset(view,now))*scale,bounds.origin.y+(y-hwm_plane_camera_y(now))*scale,width*scale,height*scale);
-        if(!CGRectContainsRect(CGRectInset(bounds,-1,-1),seen))
-            hwm_plane_set_camera(view,x-(bounds.size.width/scale-width)*.5,y-fmax(0,(bounds.size.height/scale-height)*.5),true);
-        return;
-    }
-    struct window *anchor=w->strip_rule_anchor!=w->id ? hwm_tile(w->strip_rule_anchor) : NULL;
-    if(!anchor) anchor=window_manager_find_window(&g_window_manager,g_window_manager.focused_window_id);
-    if(anchor && anchor!=w && view_find_window_node(view,anchor->id)) {
-        w->strip_world_x=anchor->strip_world_x+anchor->strip_width+view->window_gap;
-        w->strip_world_y=anchor->strip_world_y;
-    } else {
-        w->strip_world_x=view->strip_target_offset+(bounds.size.width/hwm_plane_scale-width)*.5;
-        w->strip_world_y=hwm_plane_y_target+(bounds.size.height/hwm_plane_scale-height)*.5;
-    }
-    /* The free place nearest that spot, as for windows a new split group
-     * covers: it fills holes near the window in use instead of stepping out
-     * past the edge of the arrangement, which spread windows out over time. */
-    hwm_plane_free_near(view,w,&w->strip_world_x,&w->strip_world_y,width,height);
-    w->strip_width=width; w->strip_height=height;
-    hwm_layout(view,true); hwm_plane_set_camera(view,w->strip_world_x-(bounds.size.width/hwm_plane_scale-width)*.5,w->strip_world_y-(bounds.size.height/hwm_plane_scale-height)*.5,true);
-}
+#include "plane_new_window.m"
 /* `full` is false while the engine is in the middle of tiling the window:
  * everything but floating it can be done there, and the rest follows at once. */
 static void hwm_apply_rule(struct window *w,bool full,bool late)
@@ -343,7 +271,7 @@ static void hwm_apply_rule(struct window *w,bool full,bool late)
         if(rule[@"titleMatched"] || full) w->strip_ruled=true;
         if([rule[@"autoWidth"] boolValue]) w->strip_width=fmax(240,fmin(bounds.size.width,w->frame.size.width));
         else if(rule[@"width"]) { double width=[rule[@"width"] doubleValue]; w->strip_width=fmax(160,width<=1 ? width*bounds.size.width : width); }
-        if(rule[@"opacity"]) { w->strip_rule_alpha=[rule[@"opacity"] floatValue]; scripting_addition_set_opacity(w->id,w->strip_rule_alpha,.16f); w->strip_alpha=w->strip_rule_alpha; }
+        if(rule[@"opacity"]) { w->strip_rule_alpha=[rule[@"opacity"] floatValue]; hwm_alpha_apply(w,false); }
         w->strip_no_border=[rule[@"noBorder"] boolValue];
         w->strip_sticky=[rule[@"sticky"] boolValue];
         int shelf=rule[@"strip"] ? hwm_shelf_named(rule[@"strip"]) : -1;
@@ -541,29 +469,6 @@ static bool hwm_plane_direction_action(const char *name)
     return true;
 }
 #include "plane_actions.m"
-
-/* `hwm_named_action` is also the daemon's fall-through parser. Keep this
- * recognition side-effect free so status and unknown tokens cannot commit a
- * pending navigation cursor merely by being inspected. Commands handled above
- * this helper intentionally preserve their existing no-flush behavior. */
-static bool hwm_named_action_requires_navigation_flush(const char *name)
-{
-    if(!name) return false;
-    if(hwm_navigation_command(name)) return true;
-    if(!strcmp(name,"reload-config") || !strcmp(name,"arrange-grid") || !strcmp(name,"tile-screen") || !strcmp(name,"maximize") ||
-       !strcmp(name,"select-window") || !strcmp(name,"select-window-alt") || !strcmp(name,"fit-all") ||
-       !strcmp(name,"fit-focused") || !strcmp(name,"actual-size") || !strcmp(name,"quit") ||
-       !strcmp(name,"commands") || !strcmp(name,"palette") || !strcmp(name,"remember-width") || !strcmp(name,"pinch-app") ||
-       !strcmp(name,"remember-floating") || !strcmp(name,"remember-beside") || !strcmp(name,"float") ||
-       !strcmp(name,"full") || !strcmp(name,"center") || !strcmp(name,"home") || !strcmp(name,"pause") ||
-       !strcmp(name,"reflow") || !strcmp(name,"close") || !strcmp(name,"terminal") || !strcmp(name,"browser") ||
-       !strcmp(name,"swap-left") || !strcmp(name,"swap-right") || !strcmp(name,"float-alt") || !strcmp(name,"full-alt") || !strcmp(name,"terminal-keypad") ||
-       !strcmp(name,"full-keypad") || !strcmp(name,"undo") || !strcmp(name,"redo") || !strcmp(name,"preset-width") ||
-       !strcmp(name,"previous") || !strcmp(name,"utility-mark") || !strcmp(name,"utility") ||
-       !strcmp(name,"mark") || !strcmp(name,"jump-mark") || !strcmp(name,"find-window") || !strcmp(name,"tidy")) return true;
-    return !strncmp(name,"exec:",5) || !strncmp(name,"jump:",5) || !strncmp(name,"goto:",5) ||
-           !strncmp(name,"layout-load:",12) || !strncmp(name,"layout-save:",12);
-}
 
 static bool hwm_named_action(const char *name)
 {

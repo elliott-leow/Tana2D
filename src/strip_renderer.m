@@ -5,14 +5,20 @@ static void horizontal_event_settle(void);
 static void hwm_drag_native_pending_pan(struct view *view,struct window *window,double now);
 static bool hwm_tile_split_begin_renderer_adoption(struct view *view,struct window *window);
 static void hwm_tile_split_end_renderer_adoption(struct view *view);
-static double hwm_rendered_offset, hwm_rendered_camera_y; // The camera of the frame last drawn.
+static uint64_t hwm_middle_draw_space;
+static double hwm_rendered_offset, hwm_rendered_camera_y, hwm_rendered_plane_scale; // The camera of the frame last drawn.
 /* Only correct a lost presentation, never an ordinary difference in
  * rounding. Tiny windows at deep zoom still have a visible centre. */
 static bool hwm_projection_missing(CGRect desired,CGRect shown,CGRect screen,bool hidden)
 {
     if(CGRectIsEmpty(desired) || !CGRectIntersectsRect(CGRectInset(desired,fmin(2,desired.size.width*.25),
                                                                 fmin(2,desired.size.height*.25)),screen)) return false;
-    return hidden || CGRectIsEmpty(shown) || !CGRectIntersectsRect(shown,desired);
+    // A lost transform can move a large window hundreds of points while
+    // both rectangles still overlap. Require a meaningful discrepancy
+    // beyond native pixel rounding, confirmed on two separate sweeps.
+    return hidden || CGRectIsEmpty(shown) || !CGRectIntersectsRect(shown,desired) ||
+        fabs(shown.origin.x-desired.origin.x)>4 || fabs(shown.origin.y-desired.origin.y)>4 ||
+        fabs(shown.size.width-desired.size.width)>4 || fabs(shown.size.height-desired.size.height)>4;
 }
 // A layout animation already drawn in motion must finish before native
 // landing, which uses the final world coordinates without interpolation.
@@ -25,6 +31,9 @@ static bool hwm_native_placement_ready(struct view *view,double now)
 }
 static bool hwm_render(struct view *view, double now)
 {
+    // Display changes and drawing share the model loop. Keep ownership
+    // through the tick that presents the final direct-pan sample.
+    if(view->sid==hwm_middle_draw_space) hwm_middle_draw_space=0;
 #ifdef HWM_NATIVE_ZOOM
     if(hwm_native_placement_ready(view,now)) {
         hwm_zoom_workspace=false;
@@ -42,7 +51,7 @@ static bool hwm_render(struct view *view, double now)
     double camera_y=hwm_plane_camera_y(now), plane_scale=hwm_plane_scale;
     double leadX=fmax(-240,fmin(240,3*(offset-hwm_rendered_offset)*plane_scale));
     double leadY=fmax(-240,fmin(240,3*(camera_y-hwm_rendered_camera_y)*plane_scale));
-    hwm_rendered_offset = offset; hwm_rendered_camera_y = camera_y;
+    hwm_rendered_offset = offset; hwm_rendered_camera_y = camera_y; hwm_rendered_plane_scale=plane_scale;
     bool active = hwm_camera_animating || view->strip_scrolling || hwm_plane_y_scrolling;
     bool batched=false;
     // While the strip is travelling, a window that is off screen before and
@@ -212,7 +221,10 @@ static bool hwm_render(struct view *view, double now)
              * menu bar AppKit would push the frame back down, and a window
              * completely off screen is pulled back to the edge: those, and
              * any resize, keep the presentation transform. */
-            bool ride=!direct_pan && !hwm_wheel_projecting(now) && !(hwm_camera_wheel && hwm_camera_animating) && plane_scale==1 && !resize && !anchor_moved && !hidden && !window->strip_size_pending &&
+            bool restore_size=!resize && window->frame.size.width>0 && window->frame.size.height>0 &&
+                hwm_zoom_size_restoring(window->id) &&
+                (fabs(base.size.width-window->frame.size.width)>1 || fabs(base.size.height-window->frame.size.height)>1);
+            bool ride=!restore_size && !direct_pan && !hwm_wheel_projecting(now) && !(hwm_camera_wheel && hwm_camera_animating) && plane_scale==1 && !resize && !anchor_moved && !hidden && !window->strip_size_pending &&
                       !window->strip_native_resize_pending && frame.origin.y>=screen.origin.y-.5 &&
                       !hwm_planes_spills(frame) && !hwm_planes_overlaps_other(frame) && scripting_addition_plane_native_supported();
             bool send=ride ? move || window->strip_transform_dirty || !window->strip_native_riding :
@@ -220,6 +232,8 @@ static bool hwm_render(struct view *view, double now)
             if(send) {
                 if(!batched) { hwm_batch_begin_plane(); batched=true; }
                 if(ride ? !scripting_addition_set_plane_native(window->id,frame.origin.x,frame.origin.y) :
+                   restore_size ? !scripting_addition_set_plane_transform_xy(window->id,frame.origin.x,frame.origin.y,
+                            base.size.width*plane_scale/window->frame.size.width,base.size.height*plane_scale/window->frame.size.height) :
                           !scripting_addition_set_plane_transform(window->id,frame.origin.x,frame.origin.y,plane_scale)) {
                     ++hwm_move_failures; hwm_backend_ok=false;
                     hwm_batch_end(); return false;

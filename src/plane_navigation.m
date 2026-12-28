@@ -153,13 +153,6 @@ static void hwm_summon(struct view *view,uint32_t wid)
     hwm_hud(@"Summoned · use Return summoned window to put it back");
 }
 #ifndef HWM_NAVIGATION_LOAN_TEST
-static bool hwm_navigation_command(const char *name)
-{
-    return !strcmp(name,"view-back") || !strcmp(name,"view-forward") || !strcmp(name,"save-view") ||
-        !strcmp(name,"recall-view") || !strncmp(name,"save-place:",11) || !strncmp(name,"visit-place:",12) ||
-        !strncmp(name,"remove-place:",13) || !strncmp(name,"summon:",7) || !strcmp(name,"return-window") ||
-        !strcmp(name,"mark-window") || !strcmp(name,"clear-marks") || !strcmp(name,"group-windows") || !strcmp(name,"tile-marked");
-}
 static void hwm_navigation_action(struct view *view,const char *name)
 {
     if(!view || hwm_suspended || hwm_paused || atomic_load(&hwm_plane_hidden)) return;

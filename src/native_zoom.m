@@ -219,7 +219,7 @@ static bool hwm_zoom_snapshot(HWMNativeTile *tiles,int count,uint64_t epoch)
     return true;
 }
 #endif
-static double hwm_rendered_camera_y; // With hwm_rendered_offset: the camera of the frame last drawn.
+static double hwm_rendered_camera_y,hwm_rendered_plane_scale; // With hwm_rendered_offset: the camera of the frame last drawn.
 /* A native frame can match for a few frames before AppKit moves it back
  * under the menu bar or onto one display. In that zone the projection
  * owns the visible position even after AX acknowledges the request. */
@@ -233,7 +233,7 @@ static bool hwm_zoom_render_native(struct view *view,double now)
     bool pending=false,unready=false,batched=false,waiting=false;
     CGRect bounds=hwm_bounds(view),screen=hwm_screen(view),surface=hwm_display_surface(view);
     double camera_x=hwm_offset(view,now),camera_y=hwm_plane_camera_y(now);
-    hwm_rendered_offset=camera_x;hwm_rendered_camera_y=camera_y;hwm_visibility_prepare(view,now);
+    hwm_rendered_offset=camera_x;hwm_rendered_camera_y=camera_y;hwm_rendered_plane_scale=1;hwm_visibility_prepare(view,now);
     HWMNativeTile local[64], *tiles=local;
     int count=0, hides=0, capacity=64; uint64_t seen=0;
     uint64_t epoch=atomic_load(&hwm_zoom_epoch);
@@ -313,6 +313,14 @@ static bool hwm_zoom_render_native(struct view *view,double now)
         if(CGRectIsNull(native)) {pending=unready=true;continue;}
         // A display-sized frame may be native fullscreen: ask before placing it.
         if(!hwm_fullscreen_frame_adoptable(w,native)) {pending=true;continue;}
+        // A recently restored surface may still have a different native
+        // size. The next pan must preserve the projection's size ratio.
+        if(hwm_zoom_size_restoring(w->id)) w->frame=native;
+        // A constrained tile can stay projected indefinitely. Once an
+        // eligible snapshot has arrived, age out its resize notification
+        // here too, so the idle sweep can repair a lost presentation.
+        if(locked && now>=w->strip_native_resize_until && !hwm_resize_busy(w))
+            w->strip_native_resize_pending=false;
         if(!w->ref || w->application->firefox_ax_unavailable) {
             // Restoring an old size would leave the tile projected forever
             // when the only available operation is a server move.
@@ -348,7 +356,7 @@ static bool hwm_zoom_render_native(struct view *view,double now)
                 hwm_backend_ok=false; pending=unready=true; continue;
             }
             w->strip_transform_dirty=false;
-            w->strip_plane_scaled=true; w->strip_plane_carried=false;
+            w->strip_plane_scaled=true; w->strip_plane_carried=false; w->strip_native_riding=false;
             tiles[i].shown=CGRectNull; // The transform postdates the snapshot.
         }
         w->strip_last_frame=desired;w->strip_last_offset=camera_x;w->strip_last_camera_y=camera_y;w->strip_last_plane_scale=1;
@@ -366,13 +374,24 @@ static bool hwm_zoom_render_native(struct view *view,double now)
 
     for(int i=0;i<count;i++) {
         struct window *w=tiles[i].window;
-        if(w->strip_offscreen || w->strip_fullscreen_probe || hwm_planes_spills(w->strip_last_frame)) continue;
+        if(w->strip_offscreen || w->strip_fullscreen_probe) continue;
         if(w->strip_size_pending && (hwm_resize_busy(w) || now-w->strip_size_sent_at<.25)) continue;
         // The projections above move no native frame: the snapshot still holds.
         CGRect desired=w->strip_last_frame,native=tiles[i].native,accepted=CGRectNull;
         if(CGRectIsNull(native) || hwm_resize_busy(w)) {pending=unready=true;continue;}
         bool resize=(fabs(native.size.width-desired.size.width)>1 || fabs(native.size.height-desired.size.height)>1) &&
             ([hwm_zoom_restore_sizes containsObject:@(w->id)] || fabs(w->strip_from_width-w->strip_width)>1 || fabs(w->strip_from_height-w->strip_height)>1);
+        bool spills=hwm_planes_spills(desired);
+        // A visible edge of a saved tile may be on this display while its
+        // center lies on a smaller monitor. Resize at the safe home anchor,
+        // never at the other monitor's origin or after the first pan.
+        if(spills && !resize) {
+            if(fabs(native.size.width-desired.size.width)<=1 && fabs(native.size.height-desired.size.height)<=1) {
+                w->strip_size_pending=false;
+                [hwm_zoom_restore_sizes removeObject:@(w->id)];
+            }
+            continue;
+        }
         int state;
         if(!w->ref || w->application->firefox_ax_unavailable) {
             // A Firefox document whose app stopped answering AX. Retain its
@@ -388,7 +407,8 @@ static bool hwm_zoom_render_native(struct view *view,double now)
                 continue;
             }
             accepted=native; state=1;
-        } else state=hwm_zoom_native_position(w,desired.origin,resize?desired.size:CGSizeZero,bounds.origin,&accepted);
+        } else state=hwm_zoom_native_position(w,spills ? bounds.origin : desired.origin,
+                                               resize?desired.size:CGSizeZero,bounds.origin,&accepted);
         if(state==0) {waiting=unready=true;continue;}
         if(state<0) {
             unready|=w->strip_plane_scaled;
@@ -402,7 +422,7 @@ static bool hwm_zoom_render_native(struct view *view,double now)
             }
             continue;
         }
-        if(w->strip_plane_scaled && hwm_zoom_keep_projection(desired,screen)) {
+        if(w->strip_plane_scaled && (spills || hwm_zoom_keep_projection(desired,screen))) {
             // Acknowledge any applied resize without releasing the position
             // lock. Never force a clamped title bar through a second move.
             if(!CGRectIsNull(native) && fabs(native.size.width-desired.size.width)<=1.1 &&

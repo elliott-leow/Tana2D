@@ -82,6 +82,14 @@ test:
 	./build/plane_pinch_zone_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined tests/plane_displays_test.c -o build/plane_displays_test
 	./build/plane_displays_test
+	$(CC) -std=c11 -Wall -Wextra -Werror -fno-objc-arc -fsanitize=address,undefined tests/plane_displays_load_test.m -framework Cocoa -o build/plane_displays_load_test
+	./build/plane_displays_load_test
+	$(CC) -std=c11 -Wall -Wextra -Werror -fno-objc-arc -fsanitize=address,undefined tests/plane_displays_rehome_test.m -framework Cocoa -o build/plane_displays_rehome_test
+	./build/plane_displays_rehome_test
+	$(CC) -std=c11 -Wall -Wextra -Werror -fno-objc-arc -fsanitize=address,undefined tests/plane_new_window_test.m -framework Cocoa -o build/plane_new_window_test
+	./build/plane_new_window_test
+	$(CC) -std=c11 -Wall -Wextra -Werror -fno-objc-arc -fsanitize=address,undefined tests/plane_commands_test.m -framework Cocoa -o build/plane_commands_test
+	./build/plane_commands_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined tests/plane_displays_place_test.m -framework Cocoa -o build/plane_displays_place_test
 	./build/plane_displays_place_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -Wno-unused-function -fno-objc-arc -fsanitize=address,undefined -g tests/plane_saved_display_test.m -framework Cocoa -o build/plane_saved_display_test
@@ -106,6 +114,8 @@ test:
 	./build/plane_native_drag_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -Wno-unused-function -fno-objc-arc -fblocks -fsanitize=address,undefined -g tests/plane_ax_cancel_test.m -framework Cocoa -o build/plane_ax_cancel_test
 	./build/plane_ax_cancel_test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Wno-unused-function -fno-objc-arc -fblocks -fsanitize=address,undefined -g tests/plane_ax_title_test.m -framework Cocoa -framework QuartzCore -o build/plane_ax_title_test
+	./build/plane_ax_title_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -Wno-unused-function -fsanitize=address,undefined -g tests/plane_snap_runtime_test.m -framework Cocoa -o build/plane_snap_runtime_test
 	./build/plane_snap_runtime_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -Wno-unused-function -fsanitize=address,undefined -g tests/plane_tile_runtime_test.m -framework Cocoa -o build/plane_tile_runtime_test

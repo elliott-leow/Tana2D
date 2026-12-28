@@ -15,7 +15,7 @@
 typedef int HStripPlacement;
 enum window_op_error { WINDOW_OP_ERROR_SUCCESS, WINDOW_OP_ERROR_CANT_MINIMIZE, WINDOW_OP_ERROR_ALREADY_MINIMIZED, WINDOW_OP_ERROR_NOT_MINIMIZED, WINDOW_OP_ERROR_DEMINIMIZE_FAILED };
 
-struct application { pid_t pid; ProcessSerialNumber psn; };
+struct application { pid_t pid; ProcessSerialNumber psn; bool is_hidden; };
 struct window {
     uint32_t id; struct application *application; AXUIElementRef ref; unsigned flags;
     uint64_t strip_column; double strip_width, strip_saved_width, strip_weight, strip_min_width, strip_world_x, strip_world_y, strip_height;
@@ -162,6 +162,26 @@ static void test_window_removed_tabs(void)
     assert(hwm_workflow_tab(1));
     assert(hwm_workflow_same(hwm_workflow_tab(1)->active,hwm_workflow_identity(&windows[1])));
     assert(hwm_workflow_tab(3));
+    reset();
+    windows[1].strip_column=1; windows[2].strip_column=1;
+    windows[1].flags|=WINDOW_MINIMIZE;
+    assert(hwm_workflow_set_tab(1,hwm_workflow_identity(&windows[0])));
+    hwm_workflow_window_removed(&windows[0]);
+    assert(hwm_workflow_same(hwm_workflow_tab(1)->active,hwm_workflow_identity(&windows[2])));
+    assert(!hwm_workflow_tab_hidden(&windows[2]));
+    /* Minimizing the active member also exposes a remaining visible tab. */
+    assert(hwm_workflow_set_tab(1,hwm_workflow_identity(&windows[1])));
+    assert(!hwm_workflow_tab_hidden(&windows[2]));
+    assert(hwm_workflow_same(hwm_workflow_tab(1)->active,hwm_workflow_identity(&windows[2])));
+    reset();
+    windows[1].strip_column=1; windows[2].strip_column=1;
+    struct application hidden_app={.pid=88,.is_hidden=true};
+    windows[1].application=&hidden_app;
+    assert(hwm_workflow_set_tab(1,hwm_workflow_identity(&windows[0])));
+    hwm_workflow_window_removed(&windows[0]);
+    assert(hwm_workflow_same(hwm_workflow_tab(1)->active,hwm_workflow_identity(&windows[2])));
+    assert(hwm_workflow_set_tab(1,hwm_workflow_identity(&windows[1])));
+    assert(!hwm_workflow_tab_hidden(&windows[2]));
 }
 
 int main(void)

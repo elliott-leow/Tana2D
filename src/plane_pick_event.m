@@ -98,7 +98,8 @@ static bool hwm_plane_pick_event(CGEventType type,CGEventRef event)
         if(type==kCGEventLeftMouseUp) { hwm_plane_select_click=false; hwm_plane_content_cancelled=false; }
         return true;
     }
-    if(hwm_plane_content_down && type==kCGEventKeyDown && CGEventGetIntegerValueField(event,kCGKeyboardEventKeycode)==53) {
+    if(hwm_plane_content_down && type==kCGEventKeyDown && hwm_key_plain(event,53)) {
+        hwm_keys[53]=HWM_KEY_ONCE;
         HWMPlanePickInput *cancel=calloc(1,sizeof(*cancel));
         if(cancel) {
             *cancel=(HWMPlanePickInput){.type=kCGEventLeftMouseUp,.point=hwm_plane_select_origin,.dragged=true,.generation=hwm_plane_content_generation};

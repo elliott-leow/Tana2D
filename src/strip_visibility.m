@@ -279,13 +279,15 @@ static void hwm_visibility_set(struct window *w,bool hidden,CGRect frame)
         // An alpha record is part of the frame's own transaction; only an
         // ordinary helper command needs screen updates held around it.
         if(!scripting_addition_plane_alpha_supported() || (w->id&HWM_PLANE_TRANSFORM_FLAGS)) hwm_batch_require_updates();
-        if(!scripting_addition_set_opacity(w->id,hidden || w->strip_close_pending ? 0 : hwm_window_alpha(w),0)) {
+        float alpha=hidden || w->strip_close_pending || w->strip_close_restore_at>0 ? 0 : hwm_window_alpha(w);
+        if(!scripting_addition_set_opacity(w->id,alpha,0)) {
             w->strip_offscreen=old; ++hwm_move_failures; hwm_backend_ok=false;
             // The primary did not change state, so neither may a companion.
             // Otherwise a failed hide leaves a visible app without its border,
             // while a failed reveal can expose a border without its app.
             return;
         }
+        if(alpha>0) w->strip_alpha=alpha;
     }
     if(!hwm_visibility_has_companion(w->id)) return;
     for(NSNumber *key in hwm_visibility_companions) {
@@ -352,9 +354,10 @@ static void hwm_visibility_flush_reveals(void)
         if(!w->application) { w->strip_offscreen=true; continue; }
         if(w->application->pid!=hwm_visibility_reveals[i].pid) continue;
         if(!hwm_visibility_owned(w->id,w->application->pid)) { w->strip_offscreen=true; continue; }
-        if(!scripting_addition_set_opacity(w->id,w->strip_close_pending ? 0 : hwm_window_alpha(w),0)) {
+        float alpha=w->strip_close_pending || w->strip_close_restore_at>0 ? 0 : hwm_window_alpha(w);
+        if(!scripting_addition_set_opacity(w->id,alpha,0)) {
             w->strip_offscreen=true; ++hwm_move_failures; hwm_backend_ok=false;
-        }
+        } else if(alpha>0) w->strip_alpha=alpha;
     }
     if(!scripting_addition_batch_end()) {
         /* Individual writes were only queued: a failed batch cannot confirm

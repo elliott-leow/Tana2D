@@ -1,3 +1,13 @@
+static double hwm_close_area(struct window *w,CGRect screen)
+{
+    CGRect f=w->strip_last_frame;
+    if(CGRectIsNull(f)) return 0;
+    double scale=w->strip_last_plane_scale>0 ? w->strip_last_plane_scale : 1;
+    f.size.width*=scale; f.size.height*=scale;
+    CGRect shown=CGRectIntersection(f,screen);
+    return CGRectIsEmpty(shown) ? 0 : shown.size.width*shown.size.height;
+}
+
 /* Pick a visible neighbor while the departing tile is still in the tree.
  * A refused close never unlinks it, so no delayed focus is delivered. */
 static void hwm_close_prepare(struct window *window,bool whole_app)
@@ -24,14 +34,7 @@ static void hwm_close_prepare(struct window *window,bool whole_app)
         struct window *w=window_manager_find_window(&g_window_manager,n->window_list[i]);
         if(!hwm_plane_window_selectable(view,w) || w==window || w->strip_close_pending ||
            hwm_shelf_of(w)!=hwm_shelf_of(window) || (whole_app && w->application==window->application)) continue;
-        double area=0;
-        CGRect f=w->strip_last_frame;
-        if(!CGRectIsNull(f)) {
-            double s=w->strip_last_plane_scale>0 ? w->strip_last_plane_scale : 1;
-            f.size.width*=s; f.size.height*=s;
-            CGRect v=CGRectIntersection(f,screen);
-            if(!CGRectIsNull(v)) area=v.size.width*v.size.height;
-        }
+        double area=hwm_close_area(w,screen);
         if(area<=0) continue;
         double d=hypot(w->strip_world_x+w->strip_width*.5-cx,w->strip_world_y+w->strip_height*.5-cy);
         if(area>shown+1 || (fabs(area-shown)<=1 && d<distance)) { best=w; distance=d; shown=area; }
@@ -60,7 +63,7 @@ static bool hwm_close_tick(struct view *view,double now)
     struct window *w=window_manager_find_window(&g_window_manager,hwm_close_target);
     hwm_close_target=0;
     if(!hwm_plane_window_selectable(view,w) || w->application->pid!=hwm_close_pid ||
-       w->strip_close_pending || hwm_shelf_of(w)!=hwm_shelf) return false;
+       w->strip_close_pending || hwm_shelf_of(w)!=hwm_shelf || hwm_close_area(w,hwm_screen(view))<=0) return false;
     hwm_preserve_focus_window=w->id; hwm_preserve_focus_until=now+.6; hwm_last_input=now;
     if(w->id!=g_window_manager.focused_window_id)
         EVENT_SECTION("close_focus", window_manager_focus_window_with_raise(&w->application->psn,w->id,w->ref));

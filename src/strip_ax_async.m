@@ -29,14 +29,21 @@
 
 static os_unfair_lock hwm_ax_lock=OS_UNFAIR_LOCK_INIT;
 static NSMutableDictionary *hwm_ax_jobs;   /* window id -> TanaAXJob */
-static NSMutableDictionary *hwm_ax_titles; /* window id -> @[title, @(time), @(fetching)]; time -INFINITY: expired */
+static NSMutableDictionary *hwm_ax_titles; /* window id -> @[title, @(time), @(fetching), identity]; -INFINITY: expired */
 static NSMutableDictionary *hwm_ax_title_waiters; /* window id -> callers to tell when the fetch in flight lands */
+/* Window ids can be reused while an AX request is still in flight. */
+@interface TanaAXTitleIdentity : NSObject { @public AXUIElementRef window; double retry_after; uint64_t revision; BOOL fetch_was_expired; }
+@end
+@implementation TanaAXTitleIdentity
+- (void)dealloc { if(window) CFRelease(window); [super dealloc]; }
+@end
 static _Atomic uint64_t hwm_ax_resizes_sent, hwm_ax_resizes_coalesced;
 static _Atomic double hwm_ax_resize_max_ms;
 
 #ifdef HWM_AX_TESTING
 /* Test-only deterministic gap between dequeue and the final issue fence. */
 static void (^hwm_ax_test_before_issue)(uint64_t epoch);
+static void (^hwm_ax_test_title_retry)(dispatch_block_t retry);
 #endif
 
 static dispatch_queue_t hwm_ax_queue(void)
@@ -215,20 +222,43 @@ static void hwm_ax_close(AXUIElementRef window)
 /* A window's title without waiting for its app. The first request returns the
  * fallback and starts a fetch; `ready` runs (on the AX queue) when a new title
  * arrives so the caller can redraw. Titles are refreshed at most every 2 s. */
-static NSString *hwm_ax_title(uint32_t wid,AXUIElementRef window,NSString *fallback,double now,void (^ready)(uint32_t wid,NSString *title))
+static NSString *hwm_ax_title_request(uint32_t wid,AXUIElementRef window,NSString *fallback,double now,
+                                      void (^ready)(uint32_t wid,NSString *title),
+                                      TanaAXTitleIdentity *retry,uint64_t revision)
 {
     NSString *result=fallback ?: @"";
     if(!wid || !window) return result;
     os_unfair_lock_lock(&hwm_ax_lock);
     if(!hwm_ax_titles) hwm_ax_titles=[NSMutableDictionary new];
     NSArray *entry=hwm_ax_titles[@(wid)];
+    TanaAXTitleIdentity *identity=entry ? entry[3] : nil;
+    // Validate a delayed retry under the same lock that starts the fetch.
+    // It cannot reclaim an evicted slot or race a newer notification.
+    if(retry && (identity!=retry || identity->revision!=revision || [entry[2] boolValue] || [entry[1] doubleValue]!=-INFINITY)) {
+        os_unfair_lock_unlock(&hwm_ax_lock);
+        return result;
+    }
+    if(identity && !CFEqual(identity->window,window)) {
+        [hwm_ax_titles removeObjectForKey:@(wid)];
+        [hwm_ax_title_waiters removeObjectForKey:@(wid)];
+        entry=nil; identity=nil;
+    }
     if(entry && [entry[0] length]) result=[[entry[0] retain] autorelease];
     bool fetching=entry && [entry[2] boolValue];
-    bool fetch=!entry || (!fetching && now-[entry[1] doubleValue]>2);
+    bool was_expired=entry && [entry[1] doubleValue]==-INFINITY;
+    bool fetch=!entry || (!fetching && now>=identity->retry_after && now-[entry[1] doubleValue]>2);
     if(!hwm_ax_title_waiters) hwm_ax_title_waiters=[NSMutableDictionary new];
     if(fetch) {
+        /* Eviction can remove the dictionary's last retain on this entry. */
+        entry=[[entry retain] autorelease];
         if(hwm_ax_titles.count>256) { [hwm_ax_titles removeAllObjects]; [hwm_ax_title_waiters removeAllObjects]; }
-        hwm_ax_titles[@(wid)]=@[entry ? entry[0] : @"",@(now),@YES];
+        if(!identity) {
+            identity=[[[TanaAXTitleIdentity alloc] init] autorelease];
+            identity->window=CFRetain(window);
+        }
+        ++identity->revision;
+        identity->fetch_was_expired=was_expired;
+        hwm_ax_titles[@(wid)]=@[entry ? entry[0] : @"",@(now),@YES,identity];
     }
     /* Every caller that asked while the fetch is in flight is told when it
      * lands, not only the one that started it. */
@@ -244,36 +274,66 @@ static NSString *hwm_ax_title(uint32_t wid,AXUIElementRef window,NSString *fallb
         CFRetain(window);
         dispatch_async(hwm_ax_queue(),^{
             CFTypeRef value=NULL;
-            AXUIElementCopyAttributeValue(window,kAXTitleAttribute,&value);
-            NSString *title=value && CFGetTypeID(value)==CFStringGetTypeID() ? [[(NSString *)value copy] autorelease] : @"";
+            AXError error=AXUIElementCopyAttributeValue(window,kAXTitleAttribute,&value);
+            bool valid=error==kAXErrorSuccess && value && CFGetTypeID(value)==CFStringGetTypeID();
+            NSString *title=valid ? [[(NSString *)value copy] autorelease] : nil;
             if(value) CFRelease(value);
             CFRelease(window);
             os_unfair_lock_lock(&hwm_ax_lock);
             NSArray *previous=hwm_ax_titles[@(wid)];
-            bool changed=!previous || ![previous[0] isEqual:title];
-            /* A title change reported while this was in flight may be newer
-             * than what was read: it stays expired, so it is fetched again. */
-            bool expired=previous && [previous[1] doubleValue]==-INFINITY;
-            hwm_ax_titles[@(wid)]=@[title,expired ? @(-INFINITY) : @(now),@NO];
+            if(!previous || previous[3]!=identity) { os_unfair_lock_unlock(&hwm_ax_lock); return; }
+            bool expired=[previous[1] doubleValue]==-INFINITY || !valid;
+            bool changed=valid && ![previous[0] isEqual:title];
+            /* A failed read keeps the last known title. A notification during
+             * this fetch remains expired, including when the read failed. */
+            NSString *saved=[(valid ? title : previous[0]) retain];
+            identity->retry_after=valid ? 0 : now+2;
+            identity->fetch_was_expired=NO;
+            hwm_ax_titles[@(wid)]=@[saved,expired ? @(-INFINITY) : @(now),@NO,identity];
             NSArray *waiters=[[hwm_ax_title_waiters[@(wid)] retain] autorelease];
             [hwm_ax_title_waiters removeObjectForKey:@(wid)];
+            uint64_t retry_revision=identity->revision;
             os_unfair_lock_unlock(&hwm_ax_lock);
-            if(changed || expired) for(void (^done)(uint32_t,NSString *) in waiters) done(wid,title);
+            if(valid && !expired && (changed || was_expired)) for(void (^done)(uint32_t,NSString *) in waiters) done(wid,saved);
+            else if(expired && !retry && waiters.count) {
+                // Retry once for these waiters. A permanently closed or
+                // unresponsive window must not retain a chain of callbacks.
+                dispatch_block_t refresh=^{
+                    hwm_ax_title_request(wid,identity->window,nil,now+2.001,^(uint32_t fresh_id,NSString *fresh) {
+                        for(void (^done)(uint32_t,NSString *) in waiters) done(fresh_id,fresh);
+                    },identity,retry_revision);
+                };
+#ifdef HWM_AX_TESTING
+                if(hwm_ax_test_title_retry) hwm_ax_test_title_retry(refresh); else
+#endif
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW,2*NSEC_PER_SEC),hwm_ax_queue(),refresh);
+            }
+            [saved release];
         });
     }
     return result;
 }
+static NSString *hwm_ax_title(uint32_t wid,AXUIElementRef window,NSString *fallback,double now,void (^ready)(uint32_t wid,NSString *title))
+{
+    return hwm_ax_title_request(wid,window,fallback,now,ready,nil,0);
+}
 /* The title last fetched for a window, without asking its app: nil when none
  * was ever requested. *stale is set once the window has reported a new title
  * that has not been fetched yet. */
-static NSString *hwm_ax_title_peek(uint32_t wid,bool *stale)
+static NSString *hwm_ax_title_peek_window(uint32_t wid,AXUIElementRef window,bool *stale)
 {
     os_unfair_lock_lock(&hwm_ax_lock);
     NSArray *entry=hwm_ax_titles[@(wid)];
+    if(entry && window && !CFEqual(((TanaAXTitleIdentity *)entry[3])->window,window)) entry=nil;
     NSString *title=entry ? [[entry[0] retain] autorelease] : nil;
-    if(stale) *stale=entry && ![entry[2] boolValue] && [entry[1] doubleValue]==-INFINITY;
+    if(stale) *stale=entry && ([entry[1] doubleValue]==-INFINITY ||
+        ([entry[2] boolValue] && ((TanaAXTitleIdentity *)entry[3])->fetch_was_expired));
     os_unfair_lock_unlock(&hwm_ax_lock);
     return title;
+}
+static NSString *hwm_ax_title_peek(uint32_t wid,bool *stale)
+{
+    return hwm_ax_title_peek_window(wid,NULL,stale);
 }
 /* The window says its title changed: the next request fetches it afresh. */
 static void hwm_ax_title_expire(uint32_t wid)
@@ -281,6 +341,9 @@ static void hwm_ax_title_expire(uint32_t wid)
     os_unfair_lock_lock(&hwm_ax_lock);
     NSArray *entry=hwm_ax_titles[@(wid)];
     // Also while a fetch is in flight: it may have read the old title.
-    if(entry) hwm_ax_titles[@(wid)]=@[entry[0],@(-INFINITY),entry[2]];
+    if(entry) {
+        ++((TanaAXTitleIdentity *)entry[3])->revision;
+        hwm_ax_titles[@(wid)]=@[entry[0],@(-INFINITY),entry[2],entry[3]];
+    }
     os_unfair_lock_unlock(&hwm_ax_lock);
 }

@@ -176,10 +176,10 @@ static void horizontal_fullscreen_exited(struct window *w)
     hwm_layout(view,true);
     bool focused=w->id==g_window_manager.focused_window_id ||
                  (w->application && w->application->pid==g_process_manager.front_pid);
-    if(focused) {
+    if(focused && !hwm_middle_protects_camera(hwm_now()) && !hwm_plane_pointer_owned() && !g_mouse_state.window) {
         int plane=hwm_display_planes_for_space(&hwm_planes,view->sid);
         if(!hwm_view_live(view) && plane>=0 && hwm_planes_switchable(true)) hwm_planes_activate(plane);
-        if(hwm_view_live(view) && !hwm_plane_pointer_owned() && !g_mouse_state.window) {
+        if(hwm_view_live(view)) {
             CGRect bounds=hwm_bounds(view);
             HWMPlaneRect r=hwm_plane_frame_rect(view,w); // A split group fills the screen together.
             hwm_preserve_focus_window=w->id; hwm_preserve_focus_until=hwm_now()+1;

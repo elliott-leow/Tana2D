@@ -43,6 +43,17 @@ static void hwm_batch_begin(void)
  * changes, so it stayed invisible at rest. The next good frame sends every
  * window's alpha again (hwm_alpha_resync_flush). */
 static bool hwm_alpha_resync;
+/* Visibility and close transactions own alpha until they reveal the window.
+ * A focus fade started here must never outlive an immediate reveal. */
+static void hwm_alpha_apply(struct window *w,bool restore)
+{
+    if(w->strip_offscreen || w->strip_close_pending || w->strip_close_ghost || w->strip_close_restore_at>0) return;
+    float current=w->strip_alpha>0 ? w->strip_alpha : 1;
+    float target=restore ? 1 : hwm_window_alpha(w);
+    if(fabsf(current-target)<.001f) return;
+    if(scripting_addition_set_opacity(w->id,target,.16f)) w->strip_alpha=target;
+    else hwm_alpha_resync=true;
+}
 static void hwm_visibility_batch_failed(void);
 static void hwm_batch_failed(void)
 {
@@ -196,13 +207,13 @@ static void hwm_layout(struct view *view, bool animate)
             hwm_window_sample(w->strip_from_width,w->strip_width,w->strip_vel_width,elapsed,1,&vw);
             hwm_window_sample(w->strip_from_height,w->strip_height,w->strip_vel_height,elapsed,1,&vh);
         }
-        double source_offset=w->strip_last_offset;
+        double source_offset=w->strip_initialized ? w->strip_last_offset : camera.x;
         /* The base frame was projected with this camera, not necessarily the
          * camera at a later layout request. Retaining it avoids a pan followed
          * by a resize/reflow jumping a tile along y. */
         double source_camera_y=w->strip_initialized ? w->strip_last_camera_y : camera.y;
         double source_shift=w->strip_last_shift;
-        double source_scale=w->strip_last_plane_scale>0 ? w->strip_last_plane_scale : 1;
+        double source_scale=w->strip_initialized && w->strip_last_plane_scale>0 ? w->strip_last_plane_scale : camera.scale;
         bool restoring_tab=false;
         if(animate && !CGRectIsNull(source) && source.size.width>0 && source.size.height>0) {
             w->strip_from_x=(source.origin.x-bounds.origin.x)/source_scale+source_offset;

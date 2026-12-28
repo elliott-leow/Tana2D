@@ -154,8 +154,24 @@ const preferences = (() => {
       }
       if (draft.has(key)) current = draft.get(key).value ?? undefined;
     }
-    if (action && (current === null || current === false || current === "disabled")) return "disabled";
-    if (["pinchApps","mouseApps"].includes(key) && !Array.isArray(current)) return fallback(key);
+    if (action) {
+      if (current===null || current===false || (typeof current==="string" && current.trim().toLowerCase()==="disabled")) return "disabled";
+      return validBinding(current) ? current : fallback(key);
+    }
+    if (["pinchApps","mouseApps"].includes(key)) return Array.isArray(current) ? current : fallback(key);
+    const type=fields.get(key).type;
+    if (Array.isArray(type) && (typeof current!=="number" || !Number.isFinite(current) || current<type[0] || current>type[1])) return fallback(key);
+    if ((type===undefined || type==="mouse" || type==="accessibility") && typeof current!=="boolean") return fallback(key);
+    if (key==="border.enabled" && current!==undefined && typeof current!=="boolean") return true;
+    if (key==="autofocus" && current!=null) {
+      const focus=typeof current==="string" ? current.trim().toLowerCase() : "";
+      return ["off","pointer-movement","after-scroll"].includes(focus) ? focus : "off";
+    }
+    if (key==="gestureActivation" && current!=null) {
+      const activation=typeof current==="string" && current.length ? current.toLowerCase() : "unmodified";
+      return activation==="unmodified" ? "unmodified" : "fn";
+    }
+    if (type && typeof type==="object" && !Array.isArray(type) && current!=null && !Object.hasOwn(type,String(current))) return fallback(key);
     return current ?? fallback(key);
   }
   function stage(key, next, automatic=false) {
@@ -445,6 +461,14 @@ const preferences = (() => {
   const keyCodes={a:0,s:1,d:2,f:3,h:4,g:5,z:6,x:7,c:8,v:9,b:11,q:12,w:13,e:14,r:15,y:16,t:17,
     1:18,2:19,3:20,4:21,6:22,5:23,"=":24,9:25,7:26,"-":27,8:28,0:29,"]":30,o:31,u:32,"[":33,i:34,p:35,return:36,
     l:37,j:38,"'":39,k:40,";":41,"\\":42,",":43,"/":44,n:45,m:46,".":47,tab:48,space:49,delete:51,escape:53,...implicitFunctionCodes};
+  function validBinding(chord) {
+    if (typeof chord!=="string" || chord.split("+").some(part=>!part.trim())) return false;
+    const parts=keys(chord), key=parts.pop();
+    if (!parts.every(part=>modifiers.includes(part))) return false;
+    if (Object.hasOwn(keyCodes,key)) return true;
+    const match=/^keycode:\s*(\d+)$/.exec(key || "");
+    return !!match && Number(match[1])<=127;
+  }
   function bindingIdentity(chord) {
     const parts=keys(chord), key=parts.pop();
     const code=key?.startsWith("keycode:") ? Number(key.slice(8)) : keyCodes[key];

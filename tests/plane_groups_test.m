@@ -23,7 +23,8 @@ static bool window_check_flag(struct window *w,int flag) { (void)w;(void)flag;re
 static void hwm_tile_assign(struct window *w,HWMPlaneRect r) { w->strip_world_x=r.x;w->strip_world_y=r.y;w->strip_width=r.width;w->strip_height=r.height; }
 static void hwm_layout(struct view *v,bool animate) { (void)v;(void)animate; }
 static void hwm_wake(void) {}
-static bool hwm_plane_split_shown(struct window *w) { return w!=NULL; }
+static uint32_t hidden_window;
+static bool hwm_plane_split_shown(struct window *w) { return w && w->id!=hidden_window; }
 static void hwm_hud(NSString *s) { (void)s; }
 static int tiles;
 static void hwm_plane_tile_screen(struct view *v) { (void)v; tiles++; }
@@ -96,4 +97,48 @@ int main(void) { @autoreleasepool {
     assert(hwm_group_entry(1,false)->group==1);
     assert(hwm_group_entry(2,false)->group==hwm_group_entry(3,false)->group);
     assert(hwm_group_entry(2,false)->group!=1);
+
+    /* A follower can close and its WindowServer ID be reused mid-gesture. */
+    hwm_group_count=0;
+    windows[0].strip_world_x=10; windows[0].strip_world_y=20;
+    windows[1].strip_world_x=30; windows[1].strip_world_y=40;
+    hwm_group_entry(1,true)->group=7; hwm_group_entry(2,true)->group=7;
+    hwm_group_drag_begin(&v,&windows[0]);
+    struct application replacement={456}; windows[1].application=&replacement;
+    hwm_group_drag_move(&v,&windows[0],CGPointMake(20,25));
+    assert(windows[1].strip_world_x==30 && windows[1].strip_world_y==40);
+    hwm_group_drag_count=0;
+    windows[1].application=&app;
+    hwm_group_resize_begin(&v,&windows[0],HWM_EDGE_RIGHT);
+    assert(hwm_group_resize_count==1);
+    windows[1].application=&replacement; windows[0].strip_width+=100;
+    double replacement_width=windows[1].strip_width;
+    hwm_group_resize_finish(&v,&windows[0]);
+    assert(windows[1].strip_width==replacement_width);
+    windows[1].application=&app;
+
+    /* A hidden or closing marked window cannot turn a one-window visible
+     * selection into a multi-window drag and suppress the leader's group. */
+    hwm_group_count=0;
+    hwm_group_entry(1,true)->group=9; hwm_group_entry(1,false)->marked=true;
+    hwm_group_entry(2,true)->group=9;
+    hwm_group_entry(3,true)->marked=true; hidden_window=3;
+    hwm_group_drag_begin(&v,&windows[0]);
+    assert(hwm_group_drag_count==1 && hwm_group_drag[0].id==2);
+    hwm_group_drag_count=0;
+    hwm_group_resize_begin(&v,&windows[0],HWM_EDGE_RIGHT);
+    assert(hwm_group_resize_count==1 && hwm_group_resize[0].id==2);
+    hidden_window=0;
+
+    hwm_group_count=0;
+    hwm_group_entry(1,true)->group=10; hwm_group_entry(2,true)->group=10;
+    windows[1].strip_world_x=30; windows[1].strip_world_y=40;
+    hwm_group_drag_begin(&v,&windows[0]); assert(hwm_group_drag_count==1);
+    hidden_window=2; hwm_group_drag_move(&v,&windows[0],CGPointMake(20,25));
+    assert(windows[1].strip_world_x==30 && windows[1].strip_world_y==40);
+    hwm_group_drag_count=0; hidden_window=0;
+    hwm_group_resize_begin(&v,&windows[0],HWM_EDGE_RIGHT); assert(hwm_group_resize_count==1);
+    hidden_window=2; double before=windows[1].strip_width; windows[0].strip_width+=100;
+    hwm_group_resize_finish(&v,&windows[0]); assert(windows[1].strip_width==before);
+    hidden_window=0;
 } return 0; }
