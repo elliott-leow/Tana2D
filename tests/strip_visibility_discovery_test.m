@@ -18,6 +18,7 @@ static bool direct_pan;
 static bool hwm_mouse_pan_active(double now) { (void)now; return direct_pan; }
 static float alpha[5]={0,1,.8,.7,.6};
 static dispatch_block_t scheduled_work;
+static bool fail_restore;
 
 #define table_for(declaration,table,body) for(int slot=0;slot<1;slot++) { declaration=&windows[slot]; body; }
 #define HWM_VISIBILITY_SCHEDULE(work) (scheduled_work=[work copy])
@@ -34,13 +35,16 @@ static struct window *window_manager_find_window(void *manager,uint32_t wid) { (
 static struct view *window_manager_find_managed_window(void *manager,struct window *window) { (void)manager; (void)window; return NULL; }
 static bool plane_alpha_supported;
 static bool scripting_addition_plane_alpha_supported(void) { return plane_alpha_supported; }
-static bool scripting_addition_set_opacity(uint32_t wid,float value,float duration) { (void)duration; alpha[wid]=value; return true; }
+static bool scripting_addition_set_opacity(uint32_t wid,float value,float duration) { (void)duration; if(fail_restore && value>0) return false; alpha[wid]=value; return true; }
 static bool scripting_addition_move_window(uint32_t wid,double x,double y) { (void)wid; (void)x; (void)y; return true; }
 static CFArrayRef test_window_list(CGWindowListOption option,CGWindowID wid)
 {
     (void)option; (void)wid; ++desktop_scans;
     return (CFArrayRef)[@[@{(id)kCGWindowOwnerName:@"borders",(id)kCGWindowNumber:@(listed_wid),(id)kCGWindowOwnerPID:@(app.pid)}] copy];
 }
+
+static bool scripting_addition_plane_native_supported(void) { return false; }
+static bool scripting_addition_set_plane_native(uint32_t wid,double x,double y) { (void)wid; (void)x; (void)y; return true; }
 
 #define CGWindowListCopyWindowInfo test_window_list
 static void scripting_addition_batch_begin(void) {}
@@ -72,7 +76,10 @@ int main(void)
         hwm_visibility_prepare(NULL,2.2);
         assert(alpha[2]==0 && alpha[3]==.7f && scheduled_work);
         scheduled_work(); [scheduled_work release]; scheduled_work=nil;
-        hwm_visibility_restore_all();
+        fail_restore=true; hwm_visibility_restore_all();
+        assert(alpha[2]==0 && hwm_external_border_surfaces[@2]);
+        fail_restore=false; hwm_visibility_restore_all();
+        assert(alpha[2]==.8f && !hwm_external_border_surfaces[@2]);
         [hwm_visibility_border_snapshot release]; hwm_visibility_border_snapshot=nil;
         puts("strip visibility discovery tests passed");
     }

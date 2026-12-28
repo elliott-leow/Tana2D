@@ -29,7 +29,8 @@ static bool managed[3];
 static struct window_node node={2,{1,3},NULL};
 static struct view plane={&node};
 static double clock_now=10,hwm_plane_scale=1,hwm_duration=.3;
-static bool direct_pan;
+static bool direct_pan,hwm_camera_animating,hwm_camera_wheel;
+static bool hwm_wheel_projecting(double now) { (void)now;return false; }
 static bool hwm_mouse_pan_active(double now) { (void)now; return direct_pan; }
 static double hwm_pixel(double x) { return round(x*2)/2; }
 static bool hwm_planes_spills(CGRect frame) { (void)frame; return false; }
@@ -65,6 +66,10 @@ static struct view *hwm_view(void) { return &plane; }
 static double hwm_now(void) { return clock_now; }
 static CGRect hwm_bounds(struct view *v) { (void)v; return CGRectMake(12,51,1686,1049); }
 static CGRect hwm_screen(struct view *v) { (void)v; return CGRectMake(0,38,1710,1074); }
+static double surface_top;
+static CGRect hwm_display_surface(struct view *v) {
+    CGRect r=hwm_screen(v); r.origin.y-=surface_top; r.size.height+=surface_top; return r;
+}
 static double hwm_offset(struct view *v,double t) { (void)v; (void)t; return 0; }
 static double hwm_plane_camera_y(double t) { (void)t; return 0; }
 static double hwm_plane_project_physical(double world,double camera,double origin,double scale) { return origin+(world-camera)*scale; }

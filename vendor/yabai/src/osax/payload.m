@@ -92,11 +92,11 @@ extern CGError SLSSetWindowSubLevel(int cid, uint32_t wid, int level);
 
 struct window_fade_context
 {
-    pthread_t thread;
     uint32_t wid;
-    volatile float alpha;
-    volatile float duration;
-    volatile bool skip;
+    float alpha;
+    float duration;
+    uint64_t generation;
+    bool cancelled;
 };
 
 pthread_mutex_t window_fade_lock;
@@ -714,7 +714,11 @@ static bool do_window_plane_transform(const unsigned char *message, size_t lengt
     }
     CFTypeRef transaction = SLSTransactionCreate(cid);
     if (!transaction) return false;
-    // These transaction functions return void on current macOS.
+    /* A fade write and the immediate alpha commit are serialized by the
+     * same lock. Do not hold it during bounds reads or any worker sleep. */
+    bool has_alpha=false, alpha_ok=true;
+    for (uint16_t index=0;index<count;++index) has_alpha |= hwm_plane_transform_alpha(transforms[index]);
+    if (has_alpha) pthread_mutex_lock(&window_fade_lock);
     for (uint16_t index = 0; index < count; ++index) {
         if (!present[index]) continue;
         uint32_t wid = hwm_plane_transform_wid(transforms[index]);
@@ -722,20 +726,11 @@ static bool do_window_plane_transform(const unsigned char *message, size_t lengt
             uint32_t tags[2] = { 1u << 0, 0 }; // kCGSDocumentWindowTagBit
             SLSTransactionSetWindowTags(transaction, wid, tags, 64, transforms[index].x == 0);
         } else if (hwm_plane_transform_alpha(transforms[index])) {
-            /* As do_window_opacity: a running fade owns this window's alpha
-             * and lands on the new value itself. */
             float alpha = (float) transforms[index].x;
-            pthread_mutex_lock(&window_fade_lock);
-            struct window_fade_context *context = table_find(&window_fade_table, &wid);
-            if (context) {
-                context->alpha = alpha;
-                context->duration = 0.0f;
-                __asm__ __volatile__ ("" ::: "memory");
-                context->skip = true;
-            } else {
-                SLSTransactionSetWindowAlpha(transaction, wid, alpha);
-            }
-            pthread_mutex_unlock(&window_fade_lock);
+            if (SLSTransactionSetWindowAlpha(transaction, wid, alpha)==kCGErrorSuccess) {
+                struct window_fade_context *context = table_find(&window_fade_table, &wid);
+                if (context) { context->cancelled=true; ++context->generation; }
+            } else alpha_ok=false;
         } else if (hwm_plane_transform_native(transforms[index])) {
             CGPoint origin = CGPointMake(transforms[index].x, transforms[index].y);
             SLSTransactionMoveWindowWithGroup(transaction, wid, origin);
@@ -753,8 +748,9 @@ static bool do_window_plane_transform(const unsigned char *message, size_t lengt
         }
     }
     SLSTransactionCommit(transaction, 0);
+    if (has_alpha) pthread_mutex_unlock(&window_fade_lock);
     CFRelease(transaction);
-    return true;
+    return alpha_ok;
 }
 
 static void do_window_move(char *message)
@@ -780,70 +776,61 @@ static void do_window_opacity(char *message)
     uint32_t wid;
     unpack(wid);
     if (!wid) return;
-
     float alpha;
     unpack(alpha);
 
     pthread_mutex_lock(&window_fade_lock);
     struct window_fade_context *context = table_find(&window_fade_table, &wid);
-
-    if (context) {
-        context->alpha = alpha;
-        context->duration = 0.0f;
-        __asm__ __volatile__ ("" ::: "memory");
-
-        context->skip = true;
-        pthread_mutex_unlock(&window_fade_lock);
-    } else {
-        SLSSetWindowAlpha(SLSMainConnectionID(), wid, alpha);
-        pthread_mutex_unlock(&window_fade_lock);
-    }
+    if (context) { context->cancelled=true; ++context->generation; }
+    SLSSetWindowAlpha(SLSMainConnectionID(), wid, alpha);
+    pthread_mutex_unlock(&window_fade_lock);
 }
 
-/* Progress follows the clock, not a count of sleeps: an oversleeping step
- * neither stretches the fade nor makes its next step jump. Steps keep a
- * fixed cadence from the start time instead of drifting by each step's work. */
+/* Only the worker sleeps. Every read and write of its state, and every
+ * WindowServer alpha write, is serialized against immediate transactions. */
 static void *window_fade_thread_proc(void *data)
 {
-    static mach_timebase_info_data_t timebase;
-    if (!timebase.denom) mach_timebase_info(&timebase);
-entry:;
-    struct window_fade_context *context = (struct window_fade_context *) data;
-    context->skip  = false;
-
-    float start_alpha;
-    float end_alpha = context->alpha;
-    SLSGetWindowAlpha(SLSMainConnectionID(), context->wid, &start_alpha);
-
+    struct window_fade_context *context = data;
+    mach_timebase_info_data_t timebase;
+    mach_timebase_info(&timebase);
     uint64_t step = (uint64_t) (NSEC_PER_SEC / 120) * timebase.denom / timebase.numer;
-    uint64_t total = (uint64_t) (fmax(0, context->duration) * NSEC_PER_SEC) * timebase.denom / timebase.numer;
-    uint64_t start = mach_absolute_time();
-
-    for (uint64_t index = 1;; ++index) {
-        if (context->skip) goto entry;
-
-        uint64_t elapsed = mach_absolute_time() - start;
-        float t = total ? (float) ((double) elapsed / (double) total) : 1.0f;
-        if (t < 0.0f) t = 0.0f;
-        if (t > 1.0f) t = 1.0f;
-
-        float alpha = lerp(start_alpha, t, end_alpha);
-        SLSSetWindowAlpha(SLSMainConnectionID(), context->wid, alpha);
-        if (t >= 1.0f) break;
-
-        mach_wait_until(start + index * step);
-    }
-
-    pthread_mutex_lock(&window_fade_lock);
-    if (!context->skip) {
-        table_remove(&window_fade_table, &context->wid);
+    uint64_t generation=0, start=0, total=0, index=0;
+    float start_alpha=1, end_alpha=1;
+    for (;;) {
+        pthread_mutex_lock(&window_fade_lock);
+        if (context->cancelled) {
+            table_remove(&window_fade_table, &context->wid);
+            pthread_mutex_unlock(&window_fade_lock);
+            free(context);
+            return NULL;
+        }
+        if (generation!=context->generation) {
+            generation=context->generation;
+            end_alpha=context->alpha;
+            if (SLSGetWindowAlpha(SLSMainConnectionID(), context->wid, &start_alpha)!=kCGErrorSuccess) {
+                table_remove(&window_fade_table, &context->wid);
+                pthread_mutex_unlock(&window_fade_lock);
+                free(context);
+                return NULL;
+            }
+            total=(uint64_t) (fmax(0, context->duration) * NSEC_PER_SEC) * timebase.denom / timebase.numer;
+            start=mach_absolute_time(); index=0;
+        }
+        uint64_t elapsed=mach_absolute_time()-start;
+        float t=total ? (float)((double)elapsed/(double)total) : 1.0f;
+        if (t<0) t=0; if (t>1) t=1;
+        float alpha=lerp(start_alpha,t,end_alpha);
+        CGError error=SLSSetWindowAlpha(SLSMainConnectionID(),context->wid,alpha);
+        if (t>=1 || error!=kCGErrorSuccess) {
+            table_remove(&window_fade_table,&context->wid);
+            pthread_mutex_unlock(&window_fade_lock);
+            free(context);
+            return NULL;
+        }
+        ++index;
         pthread_mutex_unlock(&window_fade_lock);
-        free(context);
-        return NULL;
+        mach_wait_until(start+index*step);
     }
-    pthread_mutex_unlock(&window_fade_lock);
-
-    goto entry;
 }
 
 static void do_window_opacity_fade(char *message)
@@ -851,34 +838,31 @@ static void do_window_opacity_fade(char *message)
     uint32_t wid;
     unpack(wid);
     if (!wid) return;
-
     float alpha, duration;
     unpack(alpha);
     unpack(duration);
 
     pthread_mutex_lock(&window_fade_lock);
     struct window_fade_context *context = table_find(&window_fade_table, &wid);
-
     if (context) {
-        context->alpha = alpha;
-        context->duration = duration;
-        __asm__ __volatile__ ("" ::: "memory");
-
-        context->skip = true;
-        pthread_mutex_unlock(&window_fade_lock);
+        context->alpha=alpha; context->duration=duration;
+        context->cancelled=false; ++context->generation;
     } else {
-        context = malloc(sizeof(struct window_fade_context));
-        context->wid = wid;
-        context->alpha = alpha;
-        context->duration = duration;
-        context->skip = false;
-        __asm__ __volatile__ ("" ::: "memory");
-
-        table_add(&window_fade_table, &wid, context);
-        pthread_mutex_unlock(&window_fade_lock);
-        pthread_create(&context->thread, NULL, &window_fade_thread_proc, context);
-        pthread_detach(context->thread);
+        context=calloc(1,sizeof(*context));
+        if (context) {
+            context->wid=wid; context->alpha=alpha; context->duration=duration; context->generation=1;
+            table_add(&window_fade_table,&wid,context);
+            pthread_t thread;
+            if (pthread_create(&thread,NULL,&window_fade_thread_proc,context)==0) {
+                pthread_detach(thread);
+            } else {
+                table_remove(&window_fade_table,&wid);
+                free(context);
+                SLSSetWindowAlpha(SLSMainConnectionID(),wid,alpha);
+            }
+        } else SLSSetWindowAlpha(SLSMainConnectionID(),wid,alpha);
     }
+    pthread_mutex_unlock(&window_fade_lock);
 }
 
 static void do_window_layer(char *message)

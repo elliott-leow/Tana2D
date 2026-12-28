@@ -352,6 +352,27 @@ int main(void)
     int shown=0; for(int i=0;i<HWM_LABELS;i++) shown+=hwm_labels[i].visible;
     assert(shown==HWM_LABELS);
 
+    /* A recycled label must not flash the previous window's title over the
+     * new window while its replacement face is being painted. */
+    HWMLabel *recycled=label_for(many[0].wid);
+    uint32_t old_face=recycled->faces[recycled->front].id;
+    many[0]=target(9000,CGRectMake(20,60,130,100),"Different window");
+    present(many,HWM_LABELS,1);
+    assert(label_for(9000)==recycled && fake(old_face)->alpha==0);
+    present(many,HWM_LABELS,1); present(many,HWM_LABELS,1);
+    assert(fake(front_of(9000)->id)->relative==9000);
+
+    /* Window IDs can be reused by a different process before the next
+     * snapshot; the old app's icon/title must not be shown for the new one. */
+    uint32_t previous_face=front_of(9000)->id;
+    many[0].pid+=1;
+    snprintf(many[0].text,sizeof(many[0].text),"New process");
+    defer_jobs=true;
+    present(many,HWM_LABELS,1);
+    assert(fake(previous_face)->alpha==0);
+    run_deferred(); defer_jobs=false;
+    present(many,HWM_LABELS,1); present(many,HWM_LABELS,1);
+
     /* Without the helper's transactional alpha, WindowServer's own is used. */
     alpha_supported=false; int direct=direct_alpha_calls;
     present(&a,1,1); present(&a,1,1); present(&a,1,1);

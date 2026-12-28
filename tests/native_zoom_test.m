@@ -40,8 +40,9 @@ static bool ax_fail,display_disagrees,ax_clamp_top;
 static _Atomic unsigned position_calls,size_calls;
 static dispatch_queue_t hwm_ax_queue(void) { static dispatch_queue_t q;static dispatch_once_t once;dispatch_once(&once,^{q=dispatch_queue_create("native-zoom-test",DISPATCH_QUEUE_SERIAL);});return q; }
 static void hwm_wake(void) {}
-static void hwm_batch_begin_plane(void) {}
-static void hwm_batch_end(void) {}
+static int batch_depth;
+static void hwm_batch_begin_plane(void) { ++batch_depth; }
+static void hwm_batch_end(void) { assert(batch_depth>0); --batch_depth; }
 static bool hwm_batch_settle(void) { return true; }
 static unsigned projections;
 static bool scripting_addition_set_plane_transform_xy(uint32_t id,double x,double y,double sx,double sy) {
@@ -49,6 +50,10 @@ static bool scripting_addition_set_plane_transform_xy(uint32_t id,double x,doubl
 }
 static CGRect hwm_bounds(struct view *v) { (void)v;return CGRectMake(12,51,1200,900); }
 static CGRect hwm_screen(struct view *v) { (void)v;return CGRectMake(0,0,1224,963); }
+static double surface_top;
+static CGRect hwm_display_surface(struct view *v) {
+    CGRect r=hwm_screen(v); r.origin.y-=surface_top; r.size.height+=surface_top; return r;
+}
 static double hwm_offset(struct view *v,double t) { (void)v;(void)t;return 0; }
 static double hwm_plane_camera_y(double t) { (void)t;return 0; }
 static struct window_node *window_node_find_first_leaf(struct window_node *n) { return n; }
@@ -56,7 +61,16 @@ static struct window_node *window_node_find_next_leaf(struct window_node *n) { r
 static struct window *window_manager_find_window(void *m,uint32_t id) { (void)m;return id>=1&&id<=2?&windows[id-1]:NULL; }
 static bool hwm_workflow_tab_hidden(struct window *w) { (void)w;return false; }
 static void hwm_visibility_prepare(struct view *v,double t) { (void)v;(void)t; }
-static void hwm_visibility_set(struct window *w,bool hidden,CGRect f) { (void)f;w->strip_offscreen=hidden; }
+static bool hwm_visibility_has_companion(uint32_t wid) { (void)wid;return false; }
+static bool refuse_visibility;
+static void hwm_visibility_set(struct window *w,bool hidden,CGRect f) {
+    (void)f;
+    if(w->strip_offscreen!=hidden) {
+        assert(batch_depth>0);
+        if(!hidden) assert(CGRectEqualToRect(w->strip_last_frame,shown[w->id-1]));
+    }
+    if(!refuse_visibility) w->strip_offscreen=hidden;
+}
 static bool hwm_plane_reset_transform(struct window *w) { w->strip_plane_scaled=false;shown[w->id-1]=native[w->id-1];if(display_disagrees)shown[w->id-1].origin.x+=80;return true; }
 static void hwm_plane_reset_transforms(struct window **list,int count) { for(int i=0;i<count;i++) (void)hwm_plane_reset_transform(list[i]); }
 static CGError SLSGetWindowBounds(int c,uint32_t id,CGRect *out) {
@@ -68,7 +82,7 @@ static CGError SLSGetWindowBounds(int c,uint32_t id,CGRect *out) {
 static void hwm_zoom_read_bounds(const uint32_t *ids,int count,CGRect *out,CGRect *displayed,bool *found)
 { snapshot_count=count; for(int i=0;i<count;i++) { found[i]=true; out[i]=native[ids[i]-1];displayed[i]=shown[ids[i]-1]; } }
 static unsigned server_moves;
-static void hwm_batch_begin(void) {}
+static void hwm_batch_begin(void) { ++batch_depth; }
 static bool scripting_addition_move_window(uint32_t id,double x,double y) { ++server_moves;native[id-1].origin=CGPointMake(x,y);return true; }
 static bool hwm_resize_busy(struct window *w) { (void)w;return false; }
 /* No fixture frame fills the display: native fullscreen detection is not exercised here. */
@@ -98,6 +112,8 @@ static AXError mockCopy(AXUIElementRef e,CFStringRef attr,CFTypeRef *out) { asse
 #define AXUIElementSetMessagingTimeout mockTimeout
 #define AXUIElementSetAttributeValue mockSet
 #define AXUIElementCopyAttributeValue mockCopy
+static bool across_seam;
+static bool hwm_planes_overlaps_other(CGRect frame) { return across_seam && frame.origin.x<50; }
 static bool hwm_planes_spills(CGRect frame) { (void)frame; return false; } // One display.
 static bool tile_transaction_active;
 static double tile_assigned_width,tile_assigned_height;
@@ -135,6 +151,31 @@ static void reset(void) {
     tile_transaction_active=false;tile_adoption_begins=tile_adoption_ends=0;
 }
 static void drain(void) { assert(dispatch_group_wait(hwm_zoom_group,dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC))==0); }
+static void test_reveal_repairs_lost_presentation(void) {
+    reset();
+    // Matching metadata with a displaced visible projection used to loop
+    // waiting for a native frame to line up with a permanently stale image.
+    windows[0].strip_last_frame=CGRectMake(12,131,400,600);
+    windows[0].strip_last_plane_scale=1;
+    windows[1].strip_world_y=-700;
+    assert(hwm_zoom_render_native(&view,10)); drain();
+    assert(shown[0].origin.x==12 && windows[1].strip_offscreen && batch_depth==0);
+    shown[0].origin.x+=45;
+    assert(hwm_zoom_render_native(&view,10.1));
+    assert(shown[0].origin.x==12);
+    windows[0].strip_transform_dirty=true;
+    windows[0].strip_offscreen=true;
+    refuse_visibility=true;
+    assert(hwm_zoom_render_native(&view,10.2) && windows[0].strip_offscreen);
+    refuse_visibility=false;
+    assert(hwm_zoom_render_native(&view,10.3));
+    assert(!windows[0].strip_offscreen && !windows[0].strip_transform_dirty && batch_depth==0);
+    assert(!hwm_zoom_render_native(&view,11)); assert(!windows[0].strip_plane_scaled);
+    surface_top=33; windows[1].strip_world_y=-656;
+    assert(hwm_zoom_render_native(&view,12));drain();
+    assert(!windows[1].strip_offscreen && batch_depth==0);
+    surface_top=0;
+}
 static void test_handoff_waits_and_preserves_sizes(void) {
     reset();assert(hwm_zoom_render_native(&view,10));assert(!hwm_plane_selecting);
     assert(hwm_zoom_waiting_only); // Only placements in flight: they wake the clock themselves.
@@ -167,18 +208,43 @@ static void test_failed_placement_recovers_without_blocking_other_apps(void) {
     assert(hwm_zoom_native_position(&windows[0],point,CGSizeZero,CGPointZero,&accepted)==0);drain();
     assert(hwm_zoom_native_position(&windows[0],point,CGSizeZero,CGPointZero,&accepted)==1);
 }
+static void test_delayed_pullback_after_release(void) {
+    reset(); server_moves=0; ax_clamp_top=true;
+    windows[0].strip_world_y=-243;
+    assert(hwm_zoom_render_native(&view,10)); drain();
+    (void)hwm_zoom_render_native(&view,10.075);
+    (void)hwm_zoom_render_native(&view,10.085);
+    // Recorded trace: 183 ms after middle-up the app reasserted its own
+    // anchor 637 points right of where the camera had stopped. Only a
+    // retained projection can hold the image until the next event.
+    CGRect held=shown[0];
+    assert(held.origin.y==-192);
+    native[0].origin=CGPointMake(held.origin.x+637,30);
+    if(!windows[0].strip_plane_scaled) shown[0]=native[0];
+    assert(CGRectEqualToRect(shown[0],held));
+    assert(!hwm_zoom_render_native(&view,10.4));
+    assert(CGRectEqualToRect(shown[0],held) && windows[0].strip_plane_scaled);
+    // Once completely safe again, hand ownership back to the app.
+    ax_clamp_top=false;windows[0].strip_world_y=80;
+    assert(hwm_zoom_render_native(&view,11));drain();
+    assert(!hwm_zoom_render_native(&view,12) && !windows[0].strip_plane_scaled);
+    // The same risk exists at a seam with a visible title bar.
+    across_seam=true;windows[0].strip_transform_dirty=true;
+    (void)hwm_zoom_render_native(&view,13);drain();
+    assert(windows[0].strip_plane_scaled);
+    assert(!hwm_zoom_render_native(&view,14) && windows[0].strip_plane_scaled);
+    across_seam=false;
+}
 static void test_top_edge_clamp_keeps_the_window_visible(void) {
     reset();server_moves=0;windows[1].strip_world_y=-500;ax_clamp_top=true;
     assert(hwm_zoom_render_native(&view,10));drain();
-    // AppKit keeps the title bar below the menu bar; WindowServer puts the
-    // native frame where the window is drawn, once.
-    assert(hwm_zoom_render_native(&view,11));
-    assert(!hwm_zoom_waiting_only); // Nothing will wake the clock for this: keep drawing.
-    assert(server_moves==1 && native[1].origin.y==-449 && windows[1].strip_plane_scaled && shown[1].origin.y==-449);
-    assert(!hwm_zoom_render_native(&view,12));
-    assert(!windows[1].strip_offscreen && !windows[1].strip_plane_scaled && shown[1].origin.y==-449);
+    // The native app keeps its accepted origin. Only its presentation
+    // extends above the menu bar, and no forced server move fights it.
+    assert(!hwm_zoom_render_native(&view,11));
+    assert(server_moves==0 && native[1].origin.y==51 && windows[1].strip_plane_scaled && shown[1].origin.y==-449);
+    assert(!windows[1].strip_offscreen);
     unsigned writes=position_calls;
-    assert(!hwm_zoom_render_native(&view,13));assert(position_calls==writes && server_moves==1);
+    assert(!hwm_zoom_render_native(&view,13));assert(position_calls==writes && !server_moves);
 }
 static void test_pixel_rounding_does_not_restart_projection(void) {
     reset();assert(hwm_zoom_render_native(&view,10));drain();assert(!hwm_zoom_render_native(&view,11));
@@ -391,17 +457,23 @@ static void test_split_owned_native_size_adoption(void)
 
 int main(void) { @autoreleasepool {
     test_split_owned_native_size_adoption();
+    test_reveal_repairs_lost_presentation();
     test_duplicate_visible_leaf();
     test_firefox_without_accessibility();
     test_visible_snapshot();
     test_handoff_waits_and_preserves_sizes();test_native_failure_does_not_block_input();
     test_native_job_waits_for_appkit_and_server_agreement();
     test_failed_placement_recovers_without_blocking_other_apps();
+    test_delayed_pullback_after_release();
     test_top_edge_clamp_keeps_the_window_visible();
     test_pixel_rounding_does_not_restart_projection();
     test_cancelled_queue_never_issues_position();
     test_zoom_never_resizes_an_app_changed_window();
     test_saved_layout_size_is_restored_explicitly();
+    reset(); app.ref=CFRetain(windows[0].ref);
+    assert(hwm_zoom_render_native(&view,10));drain();
+    assert(position_calls==2 && burst_begins==2 && burst_ends==2);
+    CFRelease(app.ref); app.ref=NULL;
     test_native_resize_releases_shared_app_burst_on_failure();
     test_cancel_while_waiting_for_app_gate();
     test_early_native_notification_remains_pending();

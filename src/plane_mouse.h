@@ -75,6 +75,27 @@ static double hwm_mouse_wheel_scale(double scale,double steps,double floor_scale
     return steps>0 && next>1-1e-9 ? 1 : next;
 }
 
+/* A free-spinning wheel can keep reporting after the camera lands.
+ * One spin over a stationary point should choose only one destination,
+ * even if a different window ends up underneath it. */
+typedef struct {
+    uint64_t space;
+    CGPoint point;
+    double last;
+} HWMWheelLanding;
+static HWMWheelLanding hwm_wheel_landing;
+static bool hwm_wheel_same_landing(HWMWheelLanding *landing,uint64_t space,CGPoint point,double now)
+{
+    if(!space || landing->space!=space || now<landing->last || now-landing->last>.25 ||
+       hypot(point.x-landing->point.x,point.y-landing->point.y)>4) return false;
+    landing->last=now;
+    return true;
+}
+// Keep the projected image through the final wheel sample and a short
+// quiet interval, including at 100% with Reduce Motion enabled.
+static double hwm_wheel_project_until;
+static bool hwm_wheel_projecting(double now) { return now<hwm_wheel_project_until; }
+
 /* Hold the native middle down until the pointer moves past the click slop.
  * Only the tap touches the retained event. A lifecycle interruption invalidates
  * the press and queued movement, while its remaining events stay consumed. */

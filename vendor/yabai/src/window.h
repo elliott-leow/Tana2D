@@ -146,7 +146,7 @@ struct window
     double strip_last_offset;
     double strip_last_camera_y;
     double strip_last_plane_scale;
-    bool strip_initialized, strip_full_width, strip_tab_parked, strip_offscreen;
+    bool strip_initialized, strip_full_width, strip_offscreen;
     double strip_native_resize_until;
     unsigned int strip_native_resize_events;
     bool strip_size_pending;

@@ -70,10 +70,13 @@ static bool hwm_render_floating(double now)
     bool active=false;
     table_for(struct window *w,g_window_manager.window, {
         if(!w->strip_float_animating) continue;
-        if(window_manager_find_managed_window(&g_window_manager,w) ||
-           window_check_flag(w,WINDOW_MINIMIZE) || window_check_flag(w,WINDOW_FULLSCREEN) ||
+        bool managed=window_manager_find_managed_window(&g_window_manager,w)!=NULL;
+        if(managed || window_check_flag(w,WINDOW_MINIMIZE) || window_check_flag(w,WINDOW_FULLSCREEN) ||
            w->application->is_hidden || g_mouse_state.window==w) {
-            w->strip_float_animating=false; continue;
+            w->strip_float_animating=false;
+            /* A floating window has no plane renderer to reveal it later. */
+            if(!managed && w->strip_offscreen) hwm_visibility_set(w,false,CGRectNull);
+            continue;
         }
         double elapsed=now-w->strip_float_start;
         CGRect f=hwm_mix_frame(w->strip_float_from,w->strip_float_target,hstrip_spring_progress(elapsed,hwm_duration));
@@ -85,12 +88,18 @@ static bool hwm_render_floating(double now)
             ++hwm_resize_operations;
             hwm_resize_submit(w,f,true);
         }
+        bool move_failed=false;
         if(w->strip_offscreen || !CGRectEqualToRect(f,last)) {
             if(!scripting_addition_move_window(w->id,f.origin.x,f.origin.y)) {
-                ++hwm_move_failures; hwm_backend_ok=false;
+                ++hwm_move_failures; hwm_backend_ok=false; move_failed=true;
             } else { w->strip_float_last=f; if(!hidden) hwm_visibility_set(w,false,f); }
         }
-        w->strip_float_animating=elapsed<hwm_duration || (hwm_resize_busy(w) && elapsed<hwm_duration+1);
+        w->strip_float_animating=elapsed<hwm_duration ||
+            ((hwm_resize_busy(w) || move_failed) && elapsed<hwm_duration+1);
+        /* A failed final placement must not strand a floating interactive
+         * window at alpha zero after the bounded retry period. */
+        if(move_failed && !w->strip_float_animating && w->strip_offscreen)
+            hwm_visibility_set(w,false,CGRectNull);
         active|=w->strip_float_animating;
     })
     return active;
@@ -130,7 +139,8 @@ static bool hwm_render_closing(double now)
                 w->strip_close_restore_at=0;
                 /* What it had when the close began, unless that was caught
                  * mid-fade at nothing: then what its state says it should be. */
-                float alpha=w->strip_close_alpha>.05f ? w->strip_close_alpha : hwm_window_alpha(w);
+                float alpha=w->strip_offscreen ? 0 :
+                    (w->strip_close_alpha>.05f ? w->strip_close_alpha : hwm_window_alpha(w));
                 if(!scripting_addition_set_opacity(w->id,alpha,.14)) hwm_alpha_resync=true;
             }
             else active=true;
@@ -164,10 +174,12 @@ static bool hwm_render_transitions(double now)
 static void hwm_cancel_closing(void)
 {
     table_for(struct window *w,g_window_manager.window, {
-        if(w->strip_close_pending) {
-            w->strip_close_pending=false;
-            scripting_addition_set_opacity(w->id,w->strip_close_alpha,0);
-        }
-        if(w->strip_close_restore_at>0) { w->strip_close_restore_at=0; scripting_addition_set_opacity(w->id,w->strip_close_alpha,0); }
+        if(!w->strip_close_pending && w->strip_close_restore_at<=0) continue;
+        w->strip_close_pending=false; w->strip_close_restore_at=0;
+        /* Offscreen windows remain hidden. A fade that began at zero is not
+         * a useful restore target for a visible window. */
+        float alpha=w->strip_offscreen ? 0 :
+            (w->strip_close_alpha>.05f ? w->strip_close_alpha : hwm_window_alpha(w));
+        if(!scripting_addition_set_opacity(w->id,alpha,0)) hwm_alpha_resync=true;
     })
 }

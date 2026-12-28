@@ -19,7 +19,7 @@ static bool hwm_projection_missing(CGRect desired,CGRect shown,CGRect screen,boo
 static bool hwm_native_placement_ready(struct view *view,double now)
 {
     bool carrying=(hwm_drag_window || hwm_item_drag.confirmed) && now-hwm_drag_edge_panned_at<.05;
-    return hwm_plane_scale==1 && !carrying && !hwm_camera_animating && !view->strip_scrolling &&
+    return hwm_plane_scale==1 && !carrying && !hwm_wheel_projecting(now) && !hwm_camera_animating && !view->strip_scrolling &&
            now>=view->strip_projected_until &&
            !hwm_plane_y_scrolling && !__atomic_load_n(&__pending_gesture,__ATOMIC_RELAXED) && !hwm_mouse_pan_active(now);
 }
@@ -55,8 +55,8 @@ static bool hwm_render(struct view *view, double now)
     view->strip_projected_until=0;
     if(hwm_shelf_moving(now)) active=true;
     hwm_visibility_prepare(view,now);
-    CGRect screen=hwm_screen(view);
-    CGRect visible=CGRectInset(bounds,-HSTRIP_OFFSCREEN_MARGIN,-HSTRIP_OFFSCREEN_MARGIN);
+    CGRect screen=hwm_screen(view),surface=hwm_display_surface(view);
+    CGRect visible=CGRectInset(surface,-HSTRIP_OFFSCREEN_MARGIN,-HSTRIP_OFFSCREEN_MARGIN);
     // Warm only the leading edge for up to three frames. A projected
     // offscreen window keeps its hidden flag until it actually enters.
     if(travelling) visible=CGRectUnion(visible,CGRectOffset(visible,leadX,leadY));
@@ -89,16 +89,13 @@ static bool hwm_render(struct view *view, double now)
                 hwm_visibility_set(window,true,CGRectNull);
                 // Hidden tabs need opacity only. Never move a native anchor
                 // offscreen just to park its displayed surface.
-                window->strip_tab_parked=true; window->strip_size_pending=false;
+                window->strip_size_pending=false;
                 if(now-window->strip_start<hwm_duration+.5) active=true;
                 continue;
             }
-            if(window->strip_tab_parked && hwm_duration>.01) {
-                // A tab arrives in place, so it is revealed with a fade rather than a flight.
-                scripting_addition_set_opacity(window->id,0,0);
-                scripting_addition_set_opacity(window->id,hwm_window_alpha(window),.16);
-            }
-            window->strip_tab_parked=false;
+            // The visibility transaction below reveals a restored tab
+            // together with its new placement. An independent fade from
+            // zero can blink a tab already revealed by the native path.
             // AX notifications can arrive after mouse-up or during a camera
             // animation. Defer reconciliation while our own resize is in flight,
             // but never discard the application's final accepted geometry.
@@ -172,7 +169,7 @@ static bool hwm_render(struct view *view, double now)
              * exactly where the window is drawn. Its size stays whole points. */
             base.origin=frame.origin;
             CGRect last = window->strip_last_frame;
-            bool hidden=!CGRectIntersectsRect(frame,screen);
+            bool hidden=!CGRectIntersectsRect(frame,surface);
             bool revealing=window->strip_offscreen && !hidden;
             // Drawn off screen it is already out of sight. Hiding it waits
             // for rest, so a window that the camera sweeps out of view and
@@ -215,9 +212,9 @@ static bool hwm_render(struct view *view, double now)
              * menu bar AppKit would push the frame back down, and a window
              * completely off screen is pulled back to the edge: those, and
              * any resize, keep the presentation transform. */
-            bool ride=!direct_pan && plane_scale==1 && !resize && !anchor_moved && !hidden && !window->strip_size_pending &&
+            bool ride=!direct_pan && !hwm_wheel_projecting(now) && !(hwm_camera_wheel && hwm_camera_animating) && plane_scale==1 && !resize && !anchor_moved && !hidden && !window->strip_size_pending &&
                       !window->strip_native_resize_pending && frame.origin.y>=screen.origin.y-.5 &&
-                      !hwm_planes_spills(frame) && scripting_addition_plane_native_supported();
+                      !hwm_planes_spills(frame) && !hwm_planes_overlaps_other(frame) && scripting_addition_plane_native_supported();
             bool send=ride ? move || window->strip_transform_dirty || !window->strip_native_riding :
                              move || window->strip_transform_dirty || !window->strip_plane_scaled || window->strip_last_plane_scale!=plane_scale;
             if(send) {

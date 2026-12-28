@@ -27,6 +27,16 @@
   task("cancel");
   task("revert");
   verify(el("[data-switch=mouseMode]").getAttribute("aria-checked")==="true","revert");
+  const previousAct=mock.act;
+  mock.act=function(action,payload) {
+    if(action==="savePreferences") { this.s.message="Could not save test settings."; this.s.saveResult={id:payload.id,ok:false}; this.push(); return; }
+    return previousAct.call(this,action,payload);
+  };
+  click("[data-switch=mouseMode]"); save();
+  verify(el("#pref-status").textContent.includes("Could not save") && !el("#pref-apply").disabled && el("[data-switch=mouseMode]").getAttribute("aria-checked")==="false","failed save keeps draft and permits retry");
+  mock.act=previousAct; mock.s.message=""; save();
+  verify(st.configuration.settings.mouseMode===false && el("#pref-apply").disabled,"retry saves failed draft");
+  click("[data-switch=mouseMode]"); save();
   task("desktopRestore"); task("cancel");
   verify(st.desktop.active,"cancel desktop restore");
   mock.s.desktop.invalid=true; mock.push();
@@ -53,6 +63,10 @@
   delete mock.s.configuration.settings.displays; mock.push();
   const input=(id,k)=>`[data-field="${name(id,k)}"]`;
   verify(Number(change(name(first,"wheelGain")).value)===1.85,"inherit global speed");
+  el("#display-select").focus(); set("#display-select","1","change");
+  verify(document.activeElement.id==="display-select" && el("#display-select").value==="1","display dropdown retains keyboard focus");
+  set("#display-select","2","change");
+  verify(document.activeElement.id==="display-select" && el("#display-select").value==="2","display dropdown stays usable across changes");
   screen(1);
   set(input(second,"wheelGain"),2.3);
   set(input(second,"pointerHighlight"),"moving","change");
@@ -77,6 +91,19 @@
   set("#pref-search","corner radius");
   el("#pref-search").dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true}));
   verify(document.activeElement.dataset.field==="border.radius","jump to setting");
+  set('[data-hex="border.active"]',"#123456");
+  verify(!el("#pref-apply").disabled,"custom gradient creates draft");
+  set('[data-hex="border.active"]',"#66b8ff");
+  verify(el("#pref-apply").disabled,"undo color clears automatic gradient draft");
+  set('[data-hex="border.active"]',"#123456");
+  set('[data-hex="border.activeEnd"]',"#abcdef");
+  set('[data-hex="border.active"]',"#66b8ff");
+  verify(!el("#pref-apply").disabled && el('[data-hex="border.activeEnd"]').value==="#abcdef","undo start retains manually edited gradient end");
+  task("revert");
+  const colorInput=el('[data-hex="border.active"]'); colorInput.focus();
+  colorInput.setSelectionRange(2,4);
+  mock.s.configuration.settings.unrelatedSetting=1; mock.push();
+  verify(document.activeElement.dataset.hex==="border.active" && document.activeElement.selectionStart===2 && document.activeElement.selectionEnd===4,"preserve color input focus and selection on refresh");
   set('[data-field="border.radius"]',24);
   set('[data-hex="border.active"]',"#zx");
   verify(el("#pref-apply").disabled,"invalid color");

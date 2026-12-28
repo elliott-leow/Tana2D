@@ -262,18 +262,23 @@ static void hwm_place_new(struct view *view,struct window *w,NSDictionary *rule)
     double height=measured?native.size.height:(w->frame.size.height>0?w->frame.size.height:fmax(100,w->strip_height));
     NSDictionary *saved=hwm_late_take(w->id,w->application->pid,hwm_now());
     if(saved) {
-        NSString *display=saved[@"display"];
-        int index=[display isKindOfClass:NSString.class] ? hwm_planes_for_display_uuid(display) : -1;
-        if(index<0 || hwm_planes.plane[index].space==view->sid) {
-            w->strip_world_x=[saved[@"x"] doubleValue];
-            w->strip_world_y=[saved[@"y"] doubleValue];
-            w->strip_width=window_can_resize(w) ? [saved[@"width"] doubleValue] : width;
-            w->strip_height=window_can_resize(w) ? [saved[@"height"] doubleValue] : height;
+        NSString *display=[saved[@"display"] isKindOfClass:NSString.class] ? saved[@"display"] : nil;
+        int index=display.length ? hwm_planes_for_display_uuid(display) : -1;
+        bool local=!display.length || (index>=0 && hwm_planes.plane[index].space==view->sid);
+        HWMPlaneRect original={[saved[@"x"] doubleValue],[saved[@"y"] doubleValue],
+            window_can_resize(w) ? [saved[@"width"] doubleValue] : width,
+            window_can_resize(w) ? [saved[@"height"] doubleValue] : height};
+        HWMPlanePoint point=local ? (HWMPlanePoint){original.x,original.y} :
+            hwm_saved_fallback(hwm_view_camera(view,hwm_now()),bounds,measured?native:w->frame,width,height);
+        w->strip_world_x=point.x; w->strip_world_y=point.y;
+        w->strip_width=local?original.width:width; w->strip_height=local?original.height:height;
+        if(local) {
             if(!hwm_zoom_restore_sizes) hwm_zoom_restore_sizes=[NSMutableSet new];
             [hwm_zoom_restore_sizes addObject:@(w->id)];
-            hwm_layout(view,false);
-            return;
         }
+        hwm_layout(view,false);
+        if(!local) hwm_saved_transfer(w,view,display,original,index>=0);
+        return;
     }
     /* A window the engine missed when it opened (hwm_adopt_missed_windows)
      * has been in sight, pinned to the screen, for a while already. It joins
@@ -316,7 +321,9 @@ static void hwm_place_new(struct view *view,struct window *w,NSDictionary *rule)
 static void hwm_apply_rule(struct window *w,bool full,bool late)
 {
     if(!w) return;
-    struct view *view=hwm_view(); if(!view) return;
+    struct view *view=window_manager_find_managed_window(&g_window_manager,w);
+    if(!view || view->layout!=VIEW_STRIP) view=hwm_view();
+    if(!view) return;
     /* AppKit can attach a window to its parent after it was first seen. A
      * dialog, panel or child window takes no app rule (a width or a floating
      * frame is meant for main windows); it keeps its place by its owner. */

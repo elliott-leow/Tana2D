@@ -9,6 +9,7 @@ static CGRect hwm_feedback_plane_frame(struct view *view,struct window *w);
 static os_unfair_lock hwm_resize_hit_lock=OS_UNFAIR_LOCK_INIT;
 static HWMPlaneResizeHit hwm_resize_hits[512];
 static size_t hwm_resize_hit_count;
+static uint64_t hwm_resize_hit_revision;
 static double hwm_published_scale=1;
 static bool hwm_click_published_animating;
 /* Below this zoom a click on a window opens it at 100% instead of reaching
@@ -70,28 +71,51 @@ static void hwm_plane_resize_publish(struct view *view)
     atomic_store(&hwm_click_published_focus,g_window_manager.focused_window_id);
     os_unfair_lock_lock(&hwm_resize_hit_lock);
     hwm_click_published_animating=hwm_camera_animating;
+    bool changed=count!=hwm_resize_hit_count;
+    for(size_t i=0;!changed && i<count;i++)
+        changed=hits[i].id!=hwm_resize_hits[i].id || !CGRectEqualToRect(hits[i].frame,hwm_resize_hits[i].frame);
+    if(changed) ++hwm_resize_hit_revision;
     memcpy(hwm_resize_hits,hits,count*sizeof(*hits)); hwm_resize_hit_count=count; hwm_published_scale=hwm_plane_scale;
     os_unfair_lock_unlock(&hwm_resize_hit_lock);
 }
 /* Published geometry and deliberate interaction history decide whether a
  * plain click selects a window or belongs to app content. The tap never
  * queries Accessibility or reads mutable window objects. */
-/* Called once per native scroll burst, never once per render frame. */
+/* Reuse a recent hit only while the pointer, focused app, and published
+ * visible geometry stay unchanged. A new location or phase is resolved at
+ * once, even if another app was scrolled less than 250 ms ago. */
 static void hwm_plane_click_native_scroll(CGEventRef event)
 {
-    static double last;
-    double now=hwm_now();
-    if(now-last<.25 && !(CGEventGetIntegerValueField(event,kCGScrollWheelEventScrollPhase)&1)) return;
+    static struct { CGPoint point; uint32_t id,focus; uint64_t revision; double time; } cached;
+    if(CGEventGetIntegerValueField(event,kCGScrollWheelEventMomentumPhase)) return;
     if(CGEventGetDoubleValueField(event,kCGScrollWheelEventPointDeltaAxis1)==0 &&
-       CGEventGetDoubleValueField(event,kCGScrollWheelEventPointDeltaAxis2)==0) return;
-    last=now;
+       CGEventGetDoubleValueField(event,kCGScrollWheelEventPointDeltaAxis2)==0 &&
+       CGEventGetIntegerValueField(event,kCGScrollWheelEventDeltaAxis1)==0 &&
+       CGEventGetIntegerValueField(event,kCGScrollWheelEventDeltaAxis2)==0) return;
+    double now=hwm_now();
     CGPoint point=CGEventGetLocation(event),local; uint32_t id=0; int owner=0;
+    uint32_t focus=atomic_load(&hwm_click_published_focus);
+    os_unfair_lock_lock(&hwm_resize_hit_lock);
+    uint64_t revision=hwm_resize_hit_revision;
+    os_unfair_lock_unlock(&hwm_resize_hit_lock);
+    bool began=(CGEventGetIntegerValueField(event,kCGScrollWheelEventScrollPhase)&1)!=0;
+    if(cached.id && !began && now>=cached.time && now-cached.time<.25 &&
+       cached.revision==revision && cached.focus==focus && CGPointEqualToPoint(cached.point,point)) {
+        hwm_click_interaction(cached.id,now);
+        return;
+    }
     SLSFindWindowAndOwner(g_connection,0,1,0,&point,&local,&id,&owner);
-    hwm_plane_overlay_look_through(&point,&local,&id,&owner);
+    if(owner==g_connection) {
+        if(!hwm_plane_overlay_owns(id)) { cached.id=0; return; }
+        hwm_plane_overlay_look_through(&point,&local,&id,&owner);
+    }
     bool managed=false;
     os_unfair_lock_lock(&hwm_resize_hit_lock);
-    for(size_t i=0;i<hwm_resize_hit_count;i++) if(hwm_resize_hits[i].id==id) { managed=true; break; }
+    for(size_t i=0;i<hwm_resize_hit_count;i++)
+        if(hwm_resize_hits[i].id==id && CGRectContainsPoint(hwm_resize_hits[i].frame,point)) { managed=true; break; }
+    revision=hwm_resize_hit_revision;
     os_unfair_lock_unlock(&hwm_resize_hit_lock);
+    cached=(__typeof__(cached)){point,managed ? id : 0,focus,revision,now};
     if(managed) hwm_click_interaction(id,now);
 }
 /* Published hit geometry only: no synchronous Accessibility on the tap. */
@@ -130,7 +154,7 @@ static bool hwm_plane_center_click(CGEventRef event)
     scale=hwm_published_scale; animating=hwm_click_published_animating;
     for(size_t i=0;i<hwm_resize_hit_count;i++) if(hwm_resize_hits[i].id==id) { hit=hwm_resize_hits[i]; break; }
     os_unfair_lock_unlock(&hwm_resize_hit_lock);
-    if(!hit.id) return false;
+    if(!hit.id || !CGRectContainsPoint(hit.frame,point)) return false;
     if(modified) { hwm_click_native_pending=id; return false; }
     bool fn=(flags&kCGEventFlagMaskSecondaryFn)!=0;
     // Native title bars, traffic lights, edges and corners retain their own

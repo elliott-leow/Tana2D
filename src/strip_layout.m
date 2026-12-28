@@ -43,9 +43,11 @@ static void hwm_batch_begin(void)
  * changes, so it stayed invisible at rest. The next good frame sends every
  * window's alpha again (hwm_alpha_resync_flush). */
 static bool hwm_alpha_resync;
+static void hwm_visibility_batch_failed(void);
 static void hwm_batch_failed(void)
 {
     hwm_backend_ok=false; ++hwm_move_failures; hwm_alpha_resync=true;
+    hwm_visibility_batch_failed();
     hwm_plane_border_batch_failed();
     hwm_plane_labels_batch_failed();
     // Queued commands updated caches before the helper acknowledged them.
@@ -176,7 +178,11 @@ static void hwm_layout(struct view *view, bool animate)
                 w->strip_world_x=(source.origin.x-bounds.origin.x)/camera.scale+camera.x;
                 w->strip_world_y=(source.origin.y-bounds.origin.y)/camera.scale+camera.y;
             }
-            w->strip_width=fmax(160,source.size.width); w->strip_height=fmax(100,source.size.height);
+            // Explicit placement (including a late restore) already chose
+            // the requested size. Native bounds describe the starting frame.
+            if(!w->strip_placed) {
+                w->strip_width=fmax(160,source.size.width); w->strip_height=fmax(100,source.size.height);
+            }
             w->strip_shelf=0; w->strip_column=w->id;
         }
         if(!(w->strip_width>0)) w->strip_width=fmax(160,source.size.width);
@@ -216,6 +222,6 @@ static void hwm_layout(struct view *view, bool animate)
         if (!animate) { w->strip_from_x=w->strip_world_x; w->strip_from_y=w->strip_world_y; w->strip_from_width=w->strip_width; w->strip_from_height=w->strip_height; }
     }
     /* Removing a plane window leaves every other point and the camera alone. */
-    if(hwm_close_source && !view_find_window_node(view,hwm_close_source)) { hwm_close_source=0; hwm_close_time=now; }
+    if(hwm_close_source && view->sid==hwm_close_space && !view_find_window_node(view,hwm_close_source)) { hwm_close_source=0; hwm_close_time=now; }
     view_clear_flag(view,VIEW_IS_DIRTY); hwm_wake();
 }

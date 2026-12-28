@@ -90,11 +90,12 @@ static int hwm_zoom_native_position(struct window *w,CGPoint target,CGSize reque
         if(job->epoch==atomic_load(&hwm_zoom_epoch)) {
             AXUIElementSetMessagingTimeout(job->element,.2f);
             AXError error=kAXErrorSuccess;
+            // Position-only AX writes can also animate the app's native
+            // window for a quarter second after the camera has stopped.
+            // Share the same per-application gate through the last write.
+            if(job->application)AXUIElementSetMessagingTimeout(job->application,.2f);
+            TanaAXAppBurst *burst=hwm_ax_app_begin(job->application);
             if(job->requestedSize.width>0) {
-                if(job->application)AXUIElementSetMessagingTimeout(job->application,.2f);
-                /* The resize worker and normal asynchronous AX resizes share
-                 * this app-wide attribute, including across different windows. */
-                TanaAXAppBurst *burst=hwm_ax_app_begin(job->application);
                 AXValueRef origin=AXValueCreate(kAXValueTypeCGPoint,&job->resizeOrigin);
                 error=origin && job->epoch==atomic_load(&hwm_zoom_epoch) ?
                     AXUIElementSetAttributeValue(job->element,kAXPositionAttribute,origin) : kAXErrorCannotComplete;
@@ -117,13 +118,13 @@ static int hwm_zoom_native_position(struct window *w,CGPoint target,CGSize reque
                     }
                     if(!landed)error=kAXErrorCannotComplete;
                 }
-                hwm_ax_app_end(burst);
             }
             if(error==kAXErrorSuccess && job->epoch==atomic_load(&hwm_zoom_epoch)) {
                 AXValueRef value=AXValueCreate(kAXValueTypeCGPoint,&job->target);
                 error=value ? AXUIElementSetAttributeValue(job->element,kAXPositionAttribute,value) : kAXErrorFailure;
                 if(value)CFRelease(value);
             }
+            hwm_ax_app_end(burst);
             CFTypeRef position=NULL; CGPoint point=CGPointZero;
             if(error==kAXErrorSuccess && AXUIElementCopyAttributeValue(job->element,kAXPositionAttribute,&position)==kAXErrorSuccess &&
                position && CFGetTypeID(position)==AXValueGetTypeID() && AXValueGetValue(position,kAXValueTypeCGPoint,&point)) {
@@ -219,29 +220,36 @@ static bool hwm_zoom_snapshot(HWMNativeTile *tiles,int count,uint64_t epoch)
 }
 #endif
 static double hwm_rendered_camera_y; // With hwm_rendered_offset: the camera of the frame last drawn.
+/* A native frame can match for a few frames before AppKit moves it back
+ * under the menu bar or onto one display. In that zone the projection
+ * owns the visible position even after AX acknowledges the request. */
+static bool hwm_zoom_keep_projection(CGRect desired,CGRect screen)
+{
+    return desired.origin.y<screen.origin.y-.5 || hwm_planes_overlaps_other(desired);
+}
 static bool hwm_zoom_render_native(struct view *view,double now)
 {
     hwm_plane_selecting=false;hwm_plane_fit_active=false;hwm_zoom_waiting_only=false;
     bool pending=false,unready=false,batched=false,waiting=false;
-    CGRect bounds=hwm_bounds(view),screen=hwm_screen(view);
+    CGRect bounds=hwm_bounds(view),screen=hwm_screen(view),surface=hwm_display_surface(view);
     double camera_x=hwm_offset(view,now),camera_y=hwm_plane_camera_y(now);
     hwm_rendered_offset=camera_x;hwm_rendered_camera_y=camera_y;hwm_visibility_prepare(view,now);
     HWMNativeTile local[64], *tiles=local;
-    int count=0, capacity=64; uint64_t seen=0;
+    int count=0, hides=0, capacity=64; uint64_t seen=0;
     uint64_t epoch=atomic_load(&hwm_zoom_epoch);
     for(struct window_node *n=window_node_find_first_leaf(view->root);n;n=window_node_find_next_leaf(n)) for(int i=0;i<n->window_count;i++) {
         struct window *w=window_manager_find_window(&g_window_manager,n->window_list[i]);
-        if(!w || !w->strip_initialized || w->id==hwm_drag_window || w->id==hwm_edge_window)continue;
+        if(!w || !w->application || !w->strip_initialized || w->id==hwm_drag_window || w->id==hwm_edge_window)continue;
         // Whole points, as native frames are. At 100% the camera comes to rest
         // on whole points (hwm_plane_set_camera), where hwm_render agrees.
         CGRect desired=CGRectMake(round(bounds.origin.x)+round(w->strip_world_x)-round(camera_x),
                                   round(bounds.origin.y)+round(w->strip_world_y)-round(camera_y),w->strip_width,w->strip_height);
-        bool hidden=hwm_workflow_tab_hidden(w) || !CGRectIntersectsRect(desired,screen);
-        if(hidden) { hwm_visibility_set(w,true,CGRectNull);continue; }
+        bool hidden=hwm_workflow_tab_hidden(w) || !CGRectIntersectsRect(desired,surface);
+        if(hidden && w->strip_offscreen && !hwm_visibility_has_companion(w->id)) continue;
         // Border paints, label retirement and AX completions can each
         // wake a settled camera. Reuse only a recent verified native frame
         // in the same placement epoch, never a projection or a pending move.
-        if(w->strip_native_verified_epoch==epoch && now-w->strip_native_verified_at<.25 &&
+        if(!hidden && !hwm_zoom_keep_projection(desired,screen) && w->strip_native_verified_epoch==epoch && now-w->strip_native_verified_at<.25 &&
            !w->strip_offscreen && !w->strip_transform_dirty && !w->strip_plane_scaled && !w->strip_plane_carried &&
            !w->strip_native_riding && !w->strip_size_pending && !w->strip_native_move_pending && !w->strip_native_resize_pending &&
            !w->strip_fullscreen_probe && w->strip_last_plane_scale==1 && w->strip_last_offset==camera_x &&
@@ -260,18 +268,31 @@ static bool hwm_zoom_render_native(struct view *view,double now)
             if(j<count) continue;
         }
         seen|=bit;
-        if(count==capacity) {
+        if(count+hides==capacity) {
             HWMNativeTile *more=malloc(sizeof(*more)*capacity*2);
             if(!more) { if(tiles!=local) free(tiles); return true; }
             memcpy(more,tiles,sizeof(*more)*count);
+            if(hides) memcpy(more+capacity*2-hides,tiles+capacity-hides,sizeof(*more)*hides);
             if(tiles!=local) free(tiles);
             tiles=more; capacity*=2;
         }
+        // Hide only after the visible snapshot succeeds. Otherwise an
+        // interrupted camera change can show the outgoing windows gone
+        // while their replacements are still waiting for native bounds.
+        if(hidden) { tiles[capacity-++hides].window=w; continue; }
         tiles[count++]=(HWMNativeTile){w,n,desired,CGRectNull,CGRectNull};
     }
     if(!hwm_zoom_snapshot(tiles,count,epoch)) {
         if(tiles!=local) free(tiles);
         hwm_zoom_waiting_only=true; return true; // completion wakes the clock
+    }
+    if(hides) {
+        hwm_batch_begin_plane(); batched=true;
+        for(int i=capacity-hides;i<capacity;i++) {
+            struct window *w=tiles[i].window;
+            hwm_visibility_set(w,true,CGRectNull);
+            if(!w->strip_offscreen) pending=true;
+        }
     }
     for(int i=0;i<count;i++) {
         struct window *w=tiles[i].window;
@@ -280,7 +301,7 @@ static bool hwm_zoom_render_native(struct view *view,double now)
         /* Mostly over another display: a native frame there would make macOS
          * give the window to that display's desktop. It is drawn by its
          * transform alone and its native frame stays (plane_displays.m). */
-        bool spills=hwm_planes_spills(desired);
+        bool locked=hwm_planes_spills(desired) || hwm_zoom_keep_projection(desired,screen);
         CGRect native=tiles[i].native;
         /* A notification can precede its WindowServer size. Keep sampling
          * through its deadline, and do not adopt an older snapshot while a
@@ -306,19 +327,33 @@ static bool hwm_zoom_render_native(struct view *view,double now)
             w->strip_width=desired.size.width=native.size.width;w->strip_height=desired.size.height=native.size.height;
             if(tiling_adoption) hwm_tile_split_end_renderer_adoption(view);
         }
-        bool project=w->strip_plane_carried || w->strip_plane_scaled || spills ?
-            w->strip_plane_carried || !w->strip_plane_scaled || !CGRectEqualToRect(w->strip_last_frame,desired) || w->strip_last_plane_scale!=1 :
-            fabs(native.origin.x-desired.origin.x)>1.1 || fabs(native.origin.y-desired.origin.y)>1.1 ||
-            fabs(native.size.width-desired.size.width)>1.1 || fabs(native.size.height-desired.size.height)>1.1;
+        // A cached destination says what was sent, not necessarily what
+        // WindowServer displays. Re-lock a lost or dirty projection before
+        // revealing it, including a tile whose cached origin never changed.
+        CGRect shown=tiles[i].shown;
+        bool lost=(w->strip_plane_scaled || w->strip_transform_dirty) && !CGRectIsNull(shown) &&
+            (fabs(shown.origin.x-desired.origin.x)>1.1 || fabs(shown.origin.y-desired.origin.y)>1.1 ||
+             fabs(shown.size.width-desired.size.width)>1.1 || fabs(shown.size.height-desired.size.height)>1.1);
+        bool project=w->strip_offscreen || lost || w->strip_plane_carried ||
+            (w->strip_transform_dirty && (w->strip_plane_scaled || CGRectIsNull(shown))) ||
+            (w->strip_plane_scaled || locked ?
+                !w->strip_plane_scaled || !CGRectEqualToRect(w->strip_last_frame,desired) || w->strip_last_plane_scale!=1 :
+                fabs(native.origin.x-desired.origin.x)>1.1 || fabs(native.origin.y-desired.origin.y)>1.1 ||
+                fabs(native.size.width-desired.size.width)>1.1 || fabs(native.size.height-desired.size.height)>1.1);
         if(project) {
             if(!batched) {hwm_batch_begin_plane();batched=true;}
             if(!scripting_addition_set_plane_transform_xy(w->id,desired.origin.x,desired.origin.y,
-                 desired.size.width/native.size.width,desired.size.height/native.size.height)) {hwm_backend_ok=false;pending=unready=true;continue;}
+                 desired.size.width/native.size.width,desired.size.height/native.size.height)) {
+                w->strip_transform_dirty=true; tiles[i].native=CGRectNull;
+                hwm_backend_ok=false; pending=unready=true; continue;
+            }
+            w->strip_transform_dirty=false;
             w->strip_plane_scaled=true; w->strip_plane_carried=false;
             tiles[i].shown=CGRectNull; // The transform postdates the snapshot.
         }
         w->strip_last_frame=desired;w->strip_last_offset=camera_x;w->strip_last_camera_y=camera_y;w->strip_last_plane_scale=1;
         hwm_visibility_set(w,false,desired);
+        if(w->strip_offscreen) pending=unready=true;
         n->area=(struct area){desired.origin.x,desired.origin.y,desired.size.width,desired.size.height};
     }
     if(batched)hwm_batch_end();
@@ -367,6 +402,17 @@ static bool hwm_zoom_render_native(struct view *view,double now)
             }
             continue;
         }
+        if(w->strip_plane_scaled && hwm_zoom_keep_projection(desired,screen)) {
+            // Acknowledge any applied resize without releasing the position
+            // lock. Never force a clamped title bar through a second move.
+            if(!CGRectIsNull(native) && fabs(native.size.width-desired.size.width)<=1.1 &&
+               fabs(native.size.height-desired.size.height)<=1.1) {
+                w->strip_size_pending=false;
+                w->strip_from_width=desired.size.width; w->strip_from_height=desired.size.height;
+                [hwm_zoom_restore_sizes removeObject:@(w->id)];
+            }
+            continue;
+        }
         // The worker may have finished since the snapshot was taken.
         bool aligned=fabs(native.origin.x-desired.origin.x)<=1.1 && fabs(native.origin.y-desired.origin.y)<=1.1 &&
             fabs(native.size.width-desired.size.width)<=1.1 && fabs(native.size.height-desired.size.height)<=1.1;
@@ -384,17 +430,6 @@ static bool hwm_zoom_render_native(struct view *view,double now)
             // A clamp is not a reason to hide it or retry the same AX move.
             if(fabs(native.origin.x-desired.origin.x)>1.1 || fabs(native.origin.y-desired.origin.y)>1.1 ||
                fabs(native.size.width-desired.size.width)>1.1 || fabs(native.size.height-desired.size.height)>1.1) {
-                /* WindowServer itself places a window past that clamp. Left
-                 * clamped, the native frame sat below the drawn one: menus
-                 * and panels opened detached from the window, and a
-                 * background blur sampled the wrong part of the desktop. */
-                bool clamped=fabs(native.origin.x-desired.origin.x)<=1.1 && native.origin.y>desired.origin.y+1.1 &&
-                    desired.origin.y<screen.origin.y-.5 && fabs(native.size.width-desired.size.width)<=1.1 && fabs(native.size.height-desired.size.height)<=1.1;
-                if(clamped && !CGPointEqualToPoint(w->strip_server_moved,desired.origin)) {
-                    hwm_batch_begin();
-                    if(scripting_addition_move_window(w->id,desired.origin.x,desired.origin.y)) w->strip_server_moved=desired.origin;
-                    hwm_batch_end(); pending=true;
-                }
                 unready=true;continue;
             }
             // Verify native and presented bounds from the SAME sample.

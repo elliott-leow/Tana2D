@@ -140,8 +140,12 @@ static inline void hwm_display_planes_sync(HWMDisplayPlanes *set,const HWMDispla
         // Pass 0 places planes whose Space is the one their display shows,
         // so a desktop merged in from a disconnected display never displaces
         // the plane already there. Pass 1 places the rest.
-        for(int d=0;d<count && found<0;d++)
-            if(hwm_display_now_has_space(&now[d],p.space) && (pass==1 || now[d].space==p.space)) found=d;
+        // Space lists can overlap (including when Spaces span displays).
+        // Prefer the plane's existing display before list order so a reorder
+        // or transient duplicate does not send its camera to another screen.
+        for(int home=1;home>=0 && found<0;home--) for(int d=0;d<count && found<0;d++)
+            if((now[d].display==p.display)==(home!=0) && hwm_display_now_has_space(&now[d],p.space) &&
+               (pass==1 || now[d].space==p.space)) found=d;
         // A disconnected display's migrated Space must not displace the
         // surviving display's own plane merely because macOS selected it.
         bool home_connected=false, resident=false;
@@ -176,6 +180,9 @@ static inline void hwm_display_planes_sync(HWMDisplayPlanes *set,const HWMDispla
         if(p.space!=set->plane[i].space && removed && removed_count && *removed_count<HWM_DISPLAY_PLANES)
             removed[(*removed_count)++]=set->plane[i].space;
         claimed[found]=true;
+        // A moved Space must not retain its old monitor's UUID if the new
+        // display's UUID is temporarily unavailable during reconfiguration.
+        if(p.display!=now[found].display) p.uuid[0]='\0';
         p.display=now[found].display; p.frame=now[found].frame;
         p.backing_scale=now[found].backing_scale; p.visible=now[found].space==p.space;
         kept[kept_count++]=p;
@@ -232,6 +239,13 @@ static inline bool hwm_display_reconnect_window_unchanged(HWMReconnectWindowStat
 static inline bool hwm_display_rehome_owned(uint64_t retired,uint64_t managed)
 {
     return retired && (!managed || managed==retired);
+}
+
+/* A stale node must not make the disconnected display claim a window that
+ * has already moved to a different view (or left management). */
+static inline bool hwm_display_capture_owned(uint64_t home,uint64_t managed)
+{
+    return home && managed==home;
 }
 
 /* Where a window carried onto another plane lands, in that plane's world.

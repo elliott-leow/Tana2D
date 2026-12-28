@@ -737,8 +737,14 @@ static bool hwm_sa_plane_flush(void)
  * same window and kind: only the latest placement matters. */
 static bool hwm_sa_plane_queue(HwmPlaneTransform transform)
 {
-    for (uint16_t index = 0; index < hwm_sa_plane_carried && index < hwm_sa_plane_transform_count; ++index) {
-        if (hwm_sa_plane_transforms[index].wid != transform.wid) continue;
+    // Native moves and projections write the same position. Match the
+    // last carried write, including when a window changed placement mode
+    // at the menu bar. Alpha and document remain independent records.
+    uint16_t carried = hwm_sa_plane_carried;
+    if (carried > hwm_sa_plane_transform_count) carried = hwm_sa_plane_transform_count;
+    while (carried) {
+        uint16_t index = --carried;
+        if ((hwm_sa_plane_transforms[index].wid ^ transform.wid) & ~HWM_PLANE_TRANSFORM_NATIVE) continue;
         hwm_sa_plane_transforms[index] = transform;
         return hwm_sa_batch_depth > 0 || hwm_sa_plane_flush();
     }
@@ -808,7 +814,7 @@ bool scripting_addition_clear_input_shape(void)
 
 bool scripting_addition_set_plane_transform_xy(uint32_t wid, double x, double y, double scale_x, double scale_y)
 {
-    if (!scripting_addition_plane_supported() || !wid || !isfinite(scale_x) || scale_x <= 0 ||
+    if (!scripting_addition_plane_supported() || !wid || (wid & HWM_PLANE_TRANSFORM_FLAGS) || !isfinite(scale_x) || scale_x <= 0 ||
         !isfinite(scale_y) || scale_y <= 0) return false;
     if (isnan(x) || isnan(y)) {
         CGRect native = CGRectNull;
@@ -817,6 +823,13 @@ bool scripting_addition_set_plane_transform_xy(uint32_t wid, double x, double y,
             !isfinite(native.origin.x) || !isfinite(native.origin.y)) return false;
         x = native.origin.x;
         y = native.origin.y;
+    } else if (scale_x == 1 && scale_y == 1) {
+        /* The deployed protocol reserves exactly (1,1) at the native origin
+         * for an explicit reset (the NAN,NAN branch above). A live projection
+         * can pass through that point during a grab. Encode its width one
+         * double step below unity so even older helpers keep the bounds locked.
+         * The difference is below a pixel for any supported desktop size. */
+        scale_x = nextafter(1.0, 0.0);
     }
     HwmPlaneTransform transform = { wid, x, y, scale_x, scale_y };
     if (!hwm_plane_transform_valid(transform)) return false;
@@ -831,7 +844,7 @@ bool scripting_addition_set_plane_transform(uint32_t wid, double x, double y, do
 /* Move the native frame within the frame's plane transaction. */
 bool scripting_addition_set_plane_native(uint32_t wid, double x, double y)
 {
-    if (!scripting_addition_plane_native_supported() || !wid || (wid & HWM_PLANE_TRANSFORM_NATIVE)) return false;
+    if (!scripting_addition_plane_native_supported() || !wid || (wid & HWM_PLANE_TRANSFORM_FLAGS)) return false;
     HwmPlaneTransform transform = { wid | HWM_PLANE_TRANSFORM_NATIVE, x, y, 1, 1 };
     if (!hwm_plane_transform_valid(transform)) return false;
     return hwm_sa_plane_queue(transform);

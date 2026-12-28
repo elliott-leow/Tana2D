@@ -79,6 +79,8 @@ int main(void)
     assert(hwm_display_rehome_owned(21,0));  // Ownership already dropped.
     assert(!hwm_display_rehome_owned(21,11)); // Another display adopted it.
     assert(!hwm_display_rehome_owned(0,0));
+    assert(hwm_display_capture_owned(21,21));
+    assert(!hwm_display_capture_owned(21,11) && !hwm_display_capture_owned(21,0));
     // ...or to its first desktop, if fullscreen is shown.
     HWMDisplayNow gone_full[]={display(1,11,true,left,a_spaces,2),display(2,901,false,moved,(const uint64_t[]){23},1)};
     hwm_display_planes_sync(&set,gone_full,2,removed,&removed_count);
@@ -150,6 +152,19 @@ int main(void)
     hwm_display_planes_sync(&span,spanning,2,removed,&removed_count);
     assert(span.count==1 && span.plane[0].display==1 && removed_count==0);
     assert(span.display_count==2);
+    // Shared Space lists and enumeration order must not move an existing
+    // plane to the other display while it is covered by fullscreen.
+    HWMDisplayPlanes shared={.count=1};
+    shared.plane[0]=(HWMDisplayPlane){.display=2,.space=21,.camera={12,34,.7},.kept=true};
+    HWMDisplayNow overlap[]={display(1,900,false,left,(const uint64_t[]){21},1),
+                             display(2,901,false,right,(const uint64_t[]){21},1)};
+    hwm_display_planes_sync(&shared,overlap,2,removed,&removed_count);
+    assert(shared.count==1 && shared.plane[0].display==2 && shared.plane[0].camera.x==12 && removed_count==0);
+    HWMDisplayPlanes migrated={.count=1};
+    migrated.plane[0]=(HWMDisplayPlane){.display=1,.space=21,.uuid="old-monitor"};
+    HWMDisplayNow moved_space[]={display(2,21,true,right,(const uint64_t[]){21},1)};
+    hwm_display_planes_sync(&migrated,moved_space,1,removed,&removed_count);
+    assert(migrated.count==1 && migrated.plane[0].display==2 && !migrated.plane[0].uuid[0]);
 
     // Starting while a display shows fullscreen: its plane uses its first desktop.
     HWMDisplayPlanes start={0};

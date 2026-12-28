@@ -158,11 +158,11 @@ const preferences = (() => {
     if (["pinchApps","mouseApps"].includes(key) && !Array.isArray(current)) return fallback(key);
     return current ?? fallback(key);
   }
-  function stage(key, next) {
+  function stage(key, next, automatic=false) {
     const existing = draft.get(key);
     draft.delete(key);
     if (next === null ? raw(key) !== undefined || (managed(key) && state.keyboardMode) : !same(value(key),next)) {
-      draft.set(key,{value:next, original:existing ? existing.original : raw(key) ?? null});
+      draft.set(key,{value:next, original:existing ? existing.original : raw(key) ?? null, automatic});
     }
     message = "";
   }
@@ -389,6 +389,9 @@ const preferences = (() => {
     }
     const active = document.activeElement;
     const focusedKey = active?.closest("[data-row]")?.dataset.row;
+    const focusAttribute=["field","hex","color","alpha","switch","record"].find(name=>active?.dataset?.[name]!==undefined);
+    const focusValue=focusAttribute && active.dataset[focusAttribute];
+    const selection=active?.type==="text" ? [active.selectionStart,active.selectionEnd] : null;
     const scroll = $("pref-scroll").scrollTop;
     $("pref-content").innerHTML = `<header><div>
         <h1 id="pref-heading" tabindex="-1">${query ? "Search results" : title}</h1>
@@ -399,7 +402,13 @@ const preferences = (() => {
     paintPreview();
     status();
     $("pref-scroll").scrollTop = top ? 0 : scroll;
-    if (!top && focusedKey) focusRow(focusedKey, false);
+    if (!top && focusedKey) {
+      const target=focusAttribute && [...root().querySelectorAll(`[data-${focusAttribute}]`)].find(el=>el.dataset[focusAttribute]===focusValue && !el.disabled);
+      if (target) {
+        target.focus({preventScroll:true});
+        if (selection && target.type==="text") target.setSelectionRange(...selection);
+      } else focusRow(focusedKey, false);
+    }
   }
   function focusRow(key, reveal=true) {
     const el = root().querySelector(`[data-row="${key}"]`);
@@ -673,22 +682,26 @@ const preferences = (() => {
       const key=color||alpha||hex, wasDefault=key==="border.active" && raw(key)==null && raw("border.activeEnd")==null;
       stage(key,code.value);
       if (wasDefault && !draft.has("border.activeEnd") && draft.has(key))
-        stage("border.activeEnd",fields.get("border.activeEnd").fallback);
+        stage("border.activeEnd",fields.get("border.activeEnd").fallback,true);
+      else if (wasDefault && !draft.has(key) && draft.get("border.activeEnd")?.automatic)
+        draft.delete("border.activeEnd");
     } else return;
     paintPreview(); status();
   }
   function change(e) {
-    if (e.target.id==="display-select") { selectScreen(Number(e.target.value)); return; }
+    if (e.target.id==="display-select") { selectScreen(Number(e.target.value),true); return; }
     if (e.target.tagName!=="SELECT") return;
     const key=e.target.dataset.field;
     const v=e.target.value;
     stage(key,key==="border.enabled" ? (v==="auto" ? null : v==="true") : v);
     paintPreview(); status();
   }
-  function selectScreen(index) {
+  function selectScreen(index, fromSelect=false) {
+    if (!state.screens[index]) return;
     selectedScreen=state.screens[index].uuid;
     render(false);
-    root().querySelector(`[data-screen="${index}"]`).focus({preventScroll:true});
+    const target=fromSelect ? $("display-select") : root().querySelector(`[data-screen="${index}"]`);
+    target?.focus({preventScroll:true});
   }
   function click(e) {
     const button=e.target.closest("button");

@@ -247,7 +247,7 @@ static void hwm_zoom_hover_tick(void)
     }
     // At 100% wait for the native frame to land; a zoomed-out window is
     // always presented through its transform and can take focus at once.
-    if(hwm_plane_scale==1 && w->strip_plane_scaled)return;
+    if(hwm_plane_scale==1 && w->strip_plane_scaled && !hwm_zoom_keep_projection(w->strip_last_frame,hwm_screen(hwm_view())))return;
     /* A pending focus (a window landing, or the camera coming to rest under
      * the pointer) waits like hover does while the pointer is still moving fast. */
     double now=hwm_now();
@@ -412,12 +412,13 @@ static bool horizontal_native_hover(CGPoint point,uint64_t timestamp)
     if(hwm_plane_scale<1) hwm_zoom_anchor_hover(view,target,point);
     // A clipped titlebar can never reach its projected native origin. It
     // must still accept focus immediately, without waiting forever for AX.
-    if(hwm_plane_scale==1 && target->strip_plane_scaled &&
-       target->strip_last_frame.origin.y<hwm_screen(view).origin.y &&
+    bool locked=hwm_plane_scale==1 && target->strip_plane_scaled &&
+                hwm_zoom_keep_projection(target->strip_last_frame,hwm_screen(view));
+    if(locked &&
        target->id!=g_window_manager.focused_window_id && intends &&
        !(target->id==hwm_preserve_focus_window && now-hwm_hover_time<.025)) { ++hwm_hover_focus_paths[2]; hwm_hover_focus_immediate(target,started); }
     // A window still being aligned natively is focused once it lands.
-    if(hwm_plane_scale==1 && target->strip_plane_scaled) {
+    if(hwm_plane_scale==1 && target->strip_plane_scaled && !locked) {
         if(hwm_zoom_hover_pending!=target->id)hwm_zoom_hover_started=started;
         hwm_zoom_hover_pending=target->id;hwm_zoom_hover_from_motion=false;hwm_wake();
     } else hwm_zoom_hover_pending=0;

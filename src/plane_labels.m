@@ -398,7 +398,8 @@ static bool hwm_label_show(HWMLabel *l,const HWMLabelTarget *t,CGRect screen,dou
      * paints land (panned off an edge, a quick pinch) left it spilling over
      * its neighbour for as long as the motion lasted. */
     bool overflow=replacing && front && front->size.width>room+.5;
-    if(front && front->painted && front->ordered && !hwm_label_busy(l,f) && (replacing || hwm_label_fits(front,&want))) {
+    if(front && front->painted && front->ordered && front->order_gen==l->order_gen &&
+       !hwm_label_busy(l,f) && ((replacing && front->drawn.pid==want.pid) || hwm_label_fits(front,&want))) {
         CGPoint at=hwm_label_origin(visible,top,front->size);
         if(!CGPointEqualToPoint(at,front->placed)) {
             bool placed=scripting_addition_set_plane_transform_xy(front->id,at.x,at.y,1,1);

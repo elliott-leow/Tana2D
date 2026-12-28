@@ -72,6 +72,8 @@ test:
 	./build/plane_gesture_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined tests/plane_click_intent_test.c -o build/plane_click_intent_test
 	./build/plane_click_intent_test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Wno-unused-function -fno-objc-arc -fsanitize=address,undefined -g tests/plane_click_scroll_test.m -framework Cocoa -o build/plane_click_scroll_test
+	./build/plane_click_scroll_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined tests/plane_pan_resample_test.c -o build/plane_pan_resample_test
 	./build/plane_pan_resample_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined tests/plane_pinch_test.c -o build/plane_pinch_test
@@ -82,6 +84,16 @@ test:
 	./build/plane_displays_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined tests/plane_displays_place_test.m -framework Cocoa -o build/plane_displays_place_test
 	./build/plane_displays_place_test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Wno-unused-function -fno-objc-arc -fsanitize=address,undefined -g tests/plane_saved_display_test.m -framework Cocoa -o build/plane_saved_display_test
+	./build/plane_saved_display_test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Wno-unused-function -fno-objc-arc -fsanitize=address,undefined -g tests/plane_transition_failure_test.m -framework Cocoa -o build/plane_transition_failure_test
+	./build/plane_transition_failure_test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Wno-unused-function -fno-objc-arc -fsanitize=address,undefined -g tests/plane_navigation_loan_test.m -framework Cocoa -o build/plane_navigation_loan_test
+	./build/plane_navigation_loan_test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Wno-unused-function -fno-objc-arc -fsanitize=address,undefined -g tests/plane_navigation_test.m -framework Cocoa -o build/plane_navigation_test
+	./build/plane_navigation_test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Wno-unused-function -fno-objc-arc -fsanitize=address,undefined -g tests/plane_displays_reconnect_test.m -framework Cocoa -o build/plane_displays_reconnect_test
+	./build/plane_displays_reconnect_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -Wno-unused-function -fsanitize=address,undefined tests/plane_multitouch_test.m -framework Cocoa -o build/plane_multitouch_test
 	./build/plane_multitouch_test
 	$(CC) -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined tests/plane_transform_test.m -framework Cocoa -o build/plane_transform_test

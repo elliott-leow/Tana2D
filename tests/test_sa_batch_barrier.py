@@ -62,6 +62,18 @@ static int thread_stream=-1;
 static void *stream_thread(void *unused)
 { (void)unused; scripting_addition_batch_begin(); transform(8); assert(scripting_addition_batch_end()); thread_stream=hwm_sa_plane_stream; return NULL; }
 int main(void) {
+    // A pointer crossing the native origin is a lock, only an explicit
+    // release returns ownership to the app. Exercise the deployed decoder.
+    reset(); scripting_addition_batch_begin();
+    assert(scripting_addition_set_plane_transform(1,1,2,1));
+    assert(scripting_addition_set_plane_transform(2,NAN,NAN,1));
+    assert(!scripting_addition_set_plane_transform(1|HWM_PLANE_TRANSFORM_ALPHA,1,0,1));
+    assert(hwm_sa_plane_transform_count==2);
+    CGRect native=CGRectMake(1,2,300,200),shown; bool release;
+    assert(hwm_plane_transform_bounds(hwm_sa_plane_transforms[0],native,&shown,&release));
+    assert(!release && fabs(shown.size.width-300)<1e-10 && shown.size.height==200);
+    assert(hwm_plane_transform_bounds(hwm_sa_plane_transforms[1],native,&shown,&release) && release);
+    assert(scripting_addition_batch_end());
     reset(); scripting_addition_batch_begin(); transform(1);
     scripting_addition_batch_begin(); transform(2);
     assert(scripting_addition_batch_end() && !packets && !barriers);
@@ -115,6 +127,27 @@ int main(void) {
     ready=true; scripting_addition_batch_begin(); transform(6);
     assert(scripting_addition_batch_end_deferred() && receives==2 && packets==3 && !hwm_sa_plane_transform_count && !hwm_sa_plane_carried && hwm_sa_plane_pending_count==1);
     assert(scripting_addition_settle() && receives==3 && !hwm_sa_plane_pending_count);
+    /* Projection and native ride are two writes of the same placement.
+     * A reveal and document tag for the same id must survive independently. */
+    reset();
+    hwm_sa_capabilities|=OSAX_ATTRIB_PLANE_NATIVE|OSAX_ATTRIB_PLANE_ALPHA|OSAX_ATTRIB_PLANE_DOCUMENT;
+    for(int i=0;i<2;i++) { scripting_addition_batch_begin(); transform(i); assert(scripting_addition_batch_end_deferred()); }
+    scripting_addition_batch_begin();
+    assert(scripting_addition_set_plane_transform(81,100,40,.5));
+    assert(hwm_sa_plane_queue((HwmPlaneTransform){81|HWM_PLANE_TRANSFORM_ALPHA,0,0,1,1}));
+    assert(scripting_addition_batch_end_deferred());
+    scripting_addition_batch_begin();
+    assert(scripting_addition_set_plane_native(81,200,30));
+    assert(scripting_addition_set_document(81,true));
+    assert(scripting_addition_batch_end_deferred());
+    scripting_addition_batch_begin();
+    assert(scripting_addition_set_plane_transform(81,300,-20,.8));
+    assert(hwm_sa_plane_queue((HwmPlaneTransform){81|HWM_PLANE_TRANSFORM_ALPHA,1,0,1,1}));
+    assert(scripting_addition_batch_end_deferred());
+    assert(hwm_sa_plane_carried==3 && hwm_sa_plane_transforms[2].wid==(81|HWM_PLANE_TRANSFORM_DOCUMENT) && hwm_sa_plane_transforms[0].wid==81 && hwm_sa_plane_transforms[0].x==300);
+    assert(hwm_plane_transform_alpha(hwm_sa_plane_transforms[1]) && hwm_sa_plane_transforms[1].x==1);
+    ready=true; assert(scripting_addition_settle() && packets==3);
+    hwm_sa_capabilities=OSAX_ATTRIB_PLANE_TRANSFORM|OSAX_ATTRIB_INPUT_SHAPE;
     /* The camera stops with a reveal held. Empty ticks must deliver it
      * and retire its reply without waiting for a new pointer event. */
     reset();

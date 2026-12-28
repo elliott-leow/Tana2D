@@ -13,7 +13,7 @@
  * With a single display, or with Spaces spanning displays, there is one
  * plane and none of this does anything. */
 
-#ifndef HWM_PLANES_PLACE_TEST
+#if !defined(HWM_PLANES_PLACE_TEST) && !defined(HWM_PLANES_RECONNECT_TEST)
 static bool hwm_planes_pointer_hidden; // The pointer is over a display showing native fullscreen.
 static double hwm_planes_waiting_since=-1; // The pointer has been over another plane, waiting for this one to rest.
 static HWMPlaneRect hwm_planes_hidden_on; // The fullscreen display the pointer was last found over...
@@ -353,6 +353,7 @@ static void hwm_planes_gesture_begins(void)
 }
 
 #endif
+#ifndef HWM_PLANES_RECONNECT_TEST
 /* Puts `w` on the plane of `dest` at world point `world`. `w` may belong to
  * another plane or to none. Its world position is in dest's world from now
  * on; it is drawn there once dest is live (at once if it is). */
@@ -396,8 +397,9 @@ static bool hwm_planes_place(struct window *w,struct view *dest,HWMPlanePoint wo
     hwm_wake();
     return view==dest;
 }
+#endif
 
-#ifndef HWM_PLANES_PLACE_TEST
+#if !defined(HWM_PLANES_PLACE_TEST) && !defined(HWM_PLANES_RECONNECT_TEST)
 /* A drag let go over another plane's display: the window joins that plane
  * where it was let go, with the pointer at the same place in it, and that
  * plane becomes live (the pointer is over it). */
@@ -457,6 +459,7 @@ static void hwm_planes_rehome(struct window *w)
     if(to<0) to=hwm_display_planes_for_space(&hwm_planes,hwm_space);
     if(to<0) return;
     struct view *dest=space_manager_find_view(&g_space_manager,hwm_planes.plane[to].space);
+    if(!dest || dest->layout!=VIEW_STRIP) return;
     CGRect frame=CGRectNull;
     if(SLSGetWindowBounds(g_connection,w->id,&frame)!=kCGErrorSuccess || CGRectIsNull(frame)) frame=w->frame;
     HWMPlaneCamera camera=hwm_view_camera(dest,hwm_now());
@@ -481,14 +484,21 @@ static bool hwm_planes_foreign(struct window *w,uint64_t sid)
 static int hwm_planes_for_display_uuid(NSString *uuid)
 {
     for(int i=0;uuid && i<hwm_planes.count;i++) {
+        if(hwm_planes.plane[i].uuid[0]) {
+            NSString *cached=[NSString stringWithUTF8String:hwm_planes.plane[i].uuid];
+            if(cached && [cached caseInsensitiveCompare:uuid]==NSOrderedSame) return i;
+            continue;
+        }
         CFStringRef own=display_uuid(hwm_planes.plane[i].display);
-        bool same=own && [(__bridge NSString *)own isEqualToString:uuid];
+        bool same=own && [(__bridge NSString *)own caseInsensitiveCompare:uuid]==NSOrderedSame;
         if(own) CFRelease(own);
         if(same) return i;
     }
     return -1;
 }
+#endif
 
+#ifndef HWM_PLANES_PLACE_TEST
 /* Disconnect memory for this login. UUIDs identify displays across a port
  * change. Both the window object and process must still own each saved ID. */
 #define HWM_RECONNECT_WINDOWS 256
@@ -498,40 +508,55 @@ struct hwm_reconnect_window {
     uint64_t column; int shelf; bool full_width, armed;
 };
 struct hwm_reconnect_display {
-    char uuid[128]; HWMDisplayPlane plane; int count;
+    char uuid[128]; HWMDisplayPlane plane; int count; bool camera_restored;
     struct hwm_reconnect_window windows[HWM_RECONNECT_WINDOWS];
 };
 static struct hwm_reconnect_display hwm_reconnect[HWM_DISPLAY_PLANES];
+static double hwm_reconnect_retry_due;
 
+#ifndef HWM_PLANES_RECONNECT_TEST
 /* Called for intentional user edits while a display is absent. */
 static void hwm_reconnect_forget(uint32_t wid)
 {
     for(int i=0;i<HWM_DISPLAY_PLANES;i++) for(int j=0;j<hwm_reconnect[i].count;j++)
         if(hwm_reconnect[i].windows[j].id==wid) hwm_reconnect[i].windows[j].id=0;
 }
+#endif
 
 static void hwm_reconnect_capture(HWMDisplayPlane *plane)
 {
     const char *key=plane->uuid;
     if(!key[0]) return;
     int slot=-1;
-    for(int i=0;i<HWM_DISPLAY_PLANES;i++) if(!strcmp(hwm_reconnect[i].uuid,key)) return;
+    for(int i=0;i<HWM_DISPLAY_PLANES;i++) if(!strcmp(hwm_reconnect[i].uuid,key)) { slot=i; break; }
     if(slot<0) for(int i=0;i<HWM_DISPLAY_PLANES;i++) if(!hwm_reconnect[i].uuid[0]) { slot=i; break; }
     if(slot<0) return;
     struct hwm_reconnect_display *saved=&hwm_reconnect[slot];
-    memset(saved,0,sizeof(*saved)); strlcpy(saved->uuid,key,sizeof(saved->uuid)); saved->plane=*plane;
+    if(saved->uuid[0] && !saved->camera_restored) return; // Duplicate notification for the same disconnect.
+    if(!saved->uuid[0]) { memset(saved,0,sizeof(*saved)); strlcpy(saved->uuid,key,sizeof(saved->uuid)); }
+    // A second disconnect while transfers are pending: retain those records,
+    // and capture the returned display's latest camera and resident tiles.
+    saved->plane=*plane; saved->camera_restored=false;
     struct view *view=table_find(&g_space_manager.view,&plane->space);
     if(!view || view->layout!=VIEW_STRIP) return;
     for(struct window_node *n=window_node_find_first_leaf(view->root);n;n=window_node_find_next_leaf(n))
-        for(int j=0;j<n->window_count && saved->count<HWM_RECONNECT_WINDOWS;j++) {
+        for(int j=0;j<n->window_count;j++) {
             struct window *w=window_manager_find_window(&g_window_manager,n->window_list[j]);
             if(!w || !w->application || w->strip_fullscreen_away || window_check_flag(w,WINDOW_FULLSCREEN)) continue;
-            saved->windows[saved->count++]=(struct hwm_reconnect_window){.id=w->id,.identity=w,.pid=w->application->pid,
+            struct view *owner=window_manager_find_managed_window(&g_window_manager,w);
+            if(!hwm_display_capture_owned(view->sid,owner ? owner->sid : 0)) continue;
+            int index=-1;
+            for(int k=0;k<saved->count;k++) if(saved->windows[k].id==w->id) { index=k; break; }
+            if(index<0) for(int k=0;k<saved->count;k++) if(!saved->windows[k].id) { index=k; break; }
+            if(index<0 && saved->count<HWM_RECONNECT_WINDOWS) index=saved->count++;
+            if(index<0) continue;
+            saved->windows[index]=(struct hwm_reconnect_window){.id=w->id,.identity=w,.pid=w->application->pid,
                 .x=w->strip_world_x,.y=w->strip_world_y,.width=w->strip_width,.height=w->strip_height,
                 .column=w->strip_column,.shelf=w->strip_shelf,.full_width=w->strip_full_width};
         }
 }
 
+#ifndef HWM_PLANES_RECONNECT_TEST
 static void horizontal_display_removing(uint32_t did)
 {
     if(!hwm_ready || hwm_paused) return;
@@ -554,6 +579,7 @@ static void hwm_reconnect_arm(void)
         r->fallback_width=w->strip_width; r->fallback_height=w->strip_height; r->armed=true;
     }
 }
+#endif
 
 static void hwm_reconnect_restore(const HWMDisplayNow *now,int count)
 {
@@ -562,37 +588,63 @@ static void hwm_reconnect_restore(const HWMDisplayNow *now,int count)
         int at=hwm_planes_for_display_uuid([NSString stringWithUTF8String:s->uuid]);
         if(at<0) continue;
         HWMDisplayPlane *p=&hwm_planes.plane[at];
+        // The cached plane can outlive its display briefly during unplug.
+        // Do not mistake that stale topology for an unsafe reconnect.
+        bool connected=false;
+        for(int d=0;d<count;d++) if(now[d].display==p->display) { connected=true; break; }
+        if(!connected) continue;
         /* Fullscreen or a surviving old desktop on another display is not
          * safe to take over, even if this UUID has returned. */
-        if(!p->visible) continue;
-        if(!hwm_display_reconnect_space_safe(s->plane.space,p->display,p->space,now,count)) {
+        if(!p->visible) { hwm_reconnect_retry_due=hwm_now()+1; continue; }
+        // Older layout files identify the display but do not save its Space.
+        uint64_t old_space=s->plane.space ? s->plane.space : p->space;
+        if(!hwm_display_reconnect_space_safe(old_space,p->display,p->space,now,count)) {
             memset(s,0,sizeof(*s)); continue;
         }
         struct view *dest=space_manager_find_view(&g_space_manager,p->space);
-        if(!dest || dest->layout!=VIEW_STRIP) continue;
-        p->camera=s->plane.camera; p->kept=s->plane.kept; p->fit=s->plane.fit; p->workspace=s->plane.workspace;
+        if(!dest || dest->layout!=VIEW_STRIP) { hwm_reconnect_retry_due=hwm_now()+1; continue; }
+        bool load_camera=!s->camera_restored;
+        if(load_camera) {
+            p->camera=s->plane.camera; p->kept=s->plane.kept; p->fit=s->plane.fit; p->workspace=s->plane.workspace;
+            s->camera_restored=true;
+        }
+        bool pending=false;
         for(int j=0;j<s->count;j++) {
-            struct hwm_reconnect_window *r=&s->windows[j]; if(!r->id || !r->armed) continue;
+            struct hwm_reconnect_window *r=&s->windows[j]; if(!r->id) continue;
+            if(!r->armed) { r->id=0; continue; }
             struct window *w=window_manager_find_window(&g_window_manager,r->id);
             if(!w || w!=r->identity || !w->application || w->application->pid!=r->pid ||
-               w->strip_fullscreen_away || window_check_flag(w,WINDOW_FULLSCREEN) || !window_manager_should_manage_window(w)) continue;
+               w->strip_fullscreen_away || window_check_flag(w,WINDOW_FULLSCREEN) || !window_manager_should_manage_window(w)) { r->id=0; continue; }
             struct view *v=window_manager_find_managed_window(&g_window_manager,w);
             if(!v || window_space(w->id)!=r->fallback_space ||
                !hwm_display_reconnect_window_unchanged(
                    (HWMReconnectWindowState){(uintptr_t)r->identity,r->pid,r->fallback_space,r->fallback_x,r->fallback_y,r->fallback_width,r->fallback_height},
-                   (HWMReconnectWindowState){(uintptr_t)w,w->application->pid,v->sid,w->strip_world_x,w->strip_world_y,w->strip_width,w->strip_height})) continue;
+                   (HWMReconnectWindowState){(uintptr_t)w,w->application->pid,v->sid,w->strip_world_x,w->strip_world_y,w->strip_width,w->strip_height})) { r->id=0; continue; }
             // A failed Space transfer must leave the fallback placement intact.
             double fallback_width=w->strip_width, fallback_height=w->strip_height;
             w->strip_width=r->width; w->strip_height=r->height;
             if(hwm_planes_place(w,dest,(HWMPlanePoint){r->x,r->y})) {
                 w->strip_column=r->column; w->strip_shelf=r->shelf; w->strip_full_width=r->full_width;
-            } else { w->strip_width=fallback_width; w->strip_height=fallback_height; }
+                r->id=0;
+            } else { w->strip_width=fallback_width; w->strip_height=fallback_height; pending=true; }
         }
-        if(hwm_space==p->space) hwm_planes_load(at);
-        memset(s,0,sizeof(*s));
+        if(load_camera && hwm_space==p->space) hwm_planes_load(at);
+        if(pending) hwm_reconnect_retry_due=hwm_now()+1;
+        else memset(s,0,sizeof(*s));
     }
 }
 
+/* Called from idle housekeeping, not the frame loop. */
+static void hwm_reconnect_retry(void)
+{
+    if(!hwm_reconnect_retry_due || hwm_now()<hwm_reconnect_retry_due) return;
+    hwm_reconnect_retry_due=0;
+    HWMDisplayNow now[HWM_DISPLAY_PLANES]; int count=hwm_planes_read(now);
+    if(!count) { hwm_reconnect_retry_due=hwm_now()+1; return; }
+    hwm_reconnect_restore(now,count);
+}
+
+#ifndef HWM_PLANES_RECONNECT_TEST
 /* Keeps the planes in step with the displays: on start, and after any
  * display or Space change. */
 static void hwm_planes_refresh(void)
@@ -710,4 +762,5 @@ static void hwm_planes_readopt(struct window *w,uint64_t sid)
     w->strip_transform_dirty=true;
     if(view && view->layout==VIEW_STRIP) hwm_layout(view,true);
 }
+#endif
 #endif

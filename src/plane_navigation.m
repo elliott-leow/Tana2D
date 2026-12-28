@@ -1,20 +1,17 @@
+#ifndef HWM_NAVIGATION_LOAN_TEST
 /* Runs on the model queue. The palette passes names and ids, never mutable
  * windows, across to this queue. A view is a camera location, not a layout. */
 static HWMViewHistory *hwm_history_for(struct view *view)
 {
-    static struct { uint64_t sid; HWMViewHistory log; } history[HWM_DISPLAY_PLANES];
-    int index=hwm_display_planes_for_space(&hwm_planes,view->sid);
-    if(index<0 || index>=HWM_DISPLAY_PLANES) index=0;
-    if(history[index].sid!=view->sid) {
-        history[index].sid=view->sid;
-        history[index].log=(HWMViewHistory){0};
-    }
-    return &history[index].log;
+    static HWMHistorySlot history[HWM_DISPLAY_PLANES];
+    static uint64_t used;
+    return hwm_history_space(history,HWM_DISPLAY_PLANES,&used,view->sid);
 }
 static HWMPlaneCamera hwm_place_now(struct view *view)
 {
-    double now=hwm_now();
-    return (HWMPlaneCamera){hwm_offset(view,now),hwm_plane_camera_y(now),hwm_plane_scale};
+    double now=hwm_clock();
+    double x=hwm_offset(view,now),y=hwm_plane_camera_y(now);
+    return (HWMPlaneCamera){x,y,hwm_plane_scale};
 }
 static void hwm_record_place(struct view *view)
 {
@@ -46,9 +43,9 @@ static void hwm_view_palette(struct view *view,bool saving)
     if(saving) [rows addObject:@[@"save-place:",@"Type a name and press Return",@"Save view"]];
     else {
         for(NSString *key in [views.allKeys sortedArrayUsingSelector:@selector(localizedCaseInsensitiveCompare:)]) {
-            NSArray *value=views[key];
-            if(![value isKindOfClass:NSArray.class] || value.count!=3 || ![value[2] isKindOfClass:NSNumber.class]) continue;
-            [rows addObject:@[[@"visit-place:" stringByAppendingString:key],key,[NSString stringWithFormat:@"%.0f%%",100*[value[2] doubleValue]]]];
+            HWMPlaneCamera camera;
+            if(!hwm_bookmark_camera(views[key],&camera)) continue;
+            [rows addObject:@[[@"visit-place:" stringByAppendingString:key],key,[NSString stringWithFormat:@"%.0f%%",100*camera.scale]]];
         }
         if(!rows.count) { hwm_hud(@"Save a view first"); return; }
     }
@@ -70,14 +67,14 @@ static void hwm_bookmark_action(struct view *view,NSString *command)
                      stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     if(!name.length || name.length>80) { hwm_hud(@"Use a view name of 1 to 80 characters"); return; }
     if([command hasPrefix:@"visit-place:"]) {
-        NSArray *values=views[name];
-        if(![values isKindOfClass:NSArray.class] || values.count!=3) { hwm_hud(@"View not found on this display"); return; }
-        for(id value in values) if(![value isKindOfClass:NSNumber.class] || !isfinite([value doubleValue])) return;
-        hwm_visit_place(view,(HWMPlaneCamera){[values[0] doubleValue],[values[1] doubleValue],[values[2] doubleValue]});
+        HWMPlaneCamera camera;
+        if(!hwm_bookmark_camera(views[name],&camera)) { hwm_hud(@"View not found or invalid on this display"); return; }
+        hwm_visit_place(view,camera);
         return;
     }
     if([command hasPrefix:@"save-place:"]) {
         HWMPlaneCamera p=hwm_place_now(view);
+        if(!hwm_history_camera_valid(p)) { hwm_hud(@"Cannot save this view"); return; }
         views[name]=@[@(p.x),@(p.y),@(p.scale)];
         hwm_hud([@"Saved view “" stringByAppendingFormat:@"%@”",name]);
     } else {
@@ -86,6 +83,7 @@ static void hwm_bookmark_action(struct view *view,NSString *command)
     [defaults setObject:views forKey:key];
 }
 
+#endif /* !HWM_NAVIGATION_LOAN_TEST */
 /* A loan only owns the two affected rectangles. It must never roll back an
  * unrelated window that the user moved while consulting a reference. */
 typedef struct { HWMWorkflowIdentity identity; HWMPlaneRect rect; } HWMLoanSlot;
@@ -98,8 +96,21 @@ static void hwm_loan_set(struct window *w,HWMPlaneRect r)
 {
     w->strip_world_x=r.x; w->strip_world_y=r.y; w->strip_width=r.width; w->strip_height=r.height;
 }
+/* A close or move can leave a loan with nothing left on its original
+ * plane. Do not let that stale record block future summons indefinitely. */
+static void hwm_loan_discard_if_empty(void)
+{
+    if(!hwm_loan.sid) return;
+    for(int i=0;i<2;i++) {
+        struct window *w=hwm_workflow_live(hwm_loan.slots[i].identity);
+        struct view *home=w ? window_manager_find_managed_window(&g_window_manager,w) : NULL;
+        if(home && home->sid==hwm_loan.sid && view_find_window_node(home,w->id)) return;
+    }
+    hwm_loan.sid=0;
+}
 static void hwm_return_loan(struct view *view)
 {
+    hwm_loan_discard_if_empty();
     if(!hwm_loan.sid) { hwm_hud(@"No summoned window"); return; }
     if(hwm_loan.sid!=view->sid) { hwm_hud(@"Return the window on its original display"); return; }
     struct window *original=hwm_workflow_live(hwm_loan.slots[0].identity);
@@ -118,6 +129,7 @@ static void hwm_return_loan(struct view *view)
 }
 static void hwm_summon(struct view *view,uint32_t wid)
 {
+    hwm_loan_discard_if_empty();
     if(hwm_loan.sid) { hwm_hud(@"Return the summoned window first"); return; }
     struct window *w=window_manager_find_window(&g_window_manager,wid);
     struct window *anchor=hwm_action_window();
@@ -140,6 +152,7 @@ static void hwm_summon(struct view *view,uint32_t wid)
     hwm_focus_queue_enqueue(&hwm_nav_window,&hwm_nav_pending,&hwm_nav_automatic,w->id,false); hwm_nav_time=hwm_now();
     hwm_hud(@"Summoned · use Return summoned window to put it back");
 }
+#ifndef HWM_NAVIGATION_LOAN_TEST
 static bool hwm_navigation_command(const char *name)
 {
     return !strcmp(name,"view-back") || !strcmp(name,"view-forward") || !strcmp(name,"save-view") ||
@@ -154,7 +167,9 @@ static void hwm_navigation_action(struct view *view,const char *name)
     if(!strcmp(name,"view-back") || !strcmp(name,"view-forward")) {
         bool forward=!strcmp(name,"view-forward");
         HWMPlaneCamera goal;
-        if(hwm_history_step(hwm_history_for(view),forward,&goal)) hwm_visit_place(view,goal);
+        if(hwm_history_step_from_target(hwm_history_for(view),forward,
+                                        hwm_camera_animating && hwm_view_live(view),hwm_camera_target,&goal))
+            hwm_visit_place(view,goal);
         else hwm_hud(forward ? @"No later view" : @"No earlier view");
     } else if(!strcmp(name,"save-view") || !strcmp(name,"recall-view")) hwm_view_palette(view,!strcmp(name,"save-view"));
     else if(!strncmp(name,"summon:",7)) {
@@ -245,3 +260,5 @@ static void hwm_agent_list(FILE *rsp)
     if(!json) { daemon_fail(rsp,"could not serialize windows\n"); return; }
     fwrite(json.bytes,1,json.length,rsp); fputc('\n',rsp);
 }
+
+#endif /* !HWM_NAVIGATION_LOAN_TEST */
