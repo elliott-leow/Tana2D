@@ -78,9 +78,14 @@ static void test_plane_bindings(void) {
     assert([[s actionForKeyCode:36 modifiers:mod] isEqual:@"select-window"]);
     assert([[s actionForKeyCode:1 modifiers:mod] isEqual:@"select-window-alt"]);
     assert([[s actionForKeyCode:17 modifiers:mod] isEqual:@"terminal"]);
-    assert([[s actionForKeyCode:13 modifiers:NSEventModifierFlagCommand|NSEventModifierFlagShift] isEqual:@"browser"]);
+    assert([[s actionForKeyCode:31 modifiers:mod] isEqual:@"browser"]);
+    for(TanaShortcutBinding *binding in s.shortcuts.allValues) {
+        // Reserve Command and Command-Shift for apps unless explicitly rebound.
+        if(binding.modifiers&NSEventModifierFlagCommand)
+            assert(binding.modifiers&(NSEventModifierFlagControl|NSEventModifierFlagOption));
+    }
     assert([[s actionForKeyCode:11 modifiers:mod] isEqual:@"view-back"]);
-    assert([[s actionForKeyCode:36 modifiers:NSEventModifierFlagCommand|NSEventModifierFlagShift] isEqual:@"maximize"]);
+    assert([[s actionForKeyCode:7 modifiers:mod] isEqual:@"maximize"]);
     assert([[s actionForKeyCode:46 modifiers:mod] isEqual:@"mark-window"]);
     assert([[s actionForKeyCode:45 modifiers:mod] isEqual:@"view-forward"]);
     assert([[s actionForKeyCode:14 modifiers:mod|NSEventModifierFlagShift] isEqual:@"tile-marked"]);

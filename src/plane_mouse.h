@@ -1,8 +1,8 @@
 #ifndef TANA_PLANE_MOUSE_H
 #define TANA_PLANE_MOUSE_H
 
-/* Mouse Mode changes explicit workspace browsing only. Neither a zoomed
- * camera nor the preference alone gives Tana2D an application's input. */
+/* Mouse Mode also enables two explicit gestures outside browsing. Plain
+ * wheel events, left drags and side buttons still belong to the app. */
 static _Atomic bool hwm_mouse_mode,hwm_spring_active;
 static bool hwm_mouse_browsing(void)
 {
@@ -15,19 +15,26 @@ static int hwm_mouse_history_direction(unsigned button)
     return button==3 ? -1 : button==4 ? 1 : 0;
 }
 
-/* A wheel has no gesture phases. Keep trackpad gestures (including momentum)
- * and horizontal wheels on the existing pan path. Normal wheels use lines,
- * high-resolution wheels may report only pixels. Bound accelerated bursts. */
+static CGEventFlags hwm_mouse_modifiers(CGEventRef event)
+{
+    return CGEventGetFlags(event)&(kCGEventFlagMaskControl|kCGEventFlagMaskAlternate|
+        kCGEventFlagMaskCommand|kCGEventFlagMaskShift|kCGEventFlagMaskSecondaryFn);
+}
+
+/* A wheel has no gesture phases. Leave trackpad gestures (including momentum)
+ * and horizontal wheels on their existing paths. High-resolution wheels may
+ * report only pixels. Bound accelerated bursts. */
 static double hwm_mouse_wheel_steps(CGEventRef event)
 {
-    if(!hwm_mouse_browsing() ||
-       CGEventGetIntegerValueField(event,kCGScrollWheelEventScrollPhase) ||
-       CGEventGetIntegerValueField(event,kCGScrollWheelEventMomentumPhase) ||
-       (CGEventGetFlags(event)&(kCGEventFlagMaskControl|kCGEventFlagMaskAlternate|
-                                kCGEventFlagMaskCommand|kCGEventFlagMaskShift|kCGEventFlagMaskSecondaryFn))) return 0;
+    CGEventFlags mods=hwm_mouse_modifiers(event);
+    if(!(mods==kCGEventFlagMaskCommand && atomic_load(&hwm_mouse_mode)) &&
+       !(mods==0 && hwm_mouse_browsing())) return 0;
+    if(CGEventGetIntegerValueField(event,kCGScrollWheelEventScrollPhase) ||
+       CGEventGetIntegerValueField(event,kCGScrollWheelEventMomentumPhase)) return 0;
     double y=CGEventGetDoubleValueField(event,kCGScrollWheelEventPointDeltaAxis1);
     double x=CGEventGetDoubleValueField(event,kCGScrollWheelEventPointDeltaAxis2);
-    if(!isfinite(x) || !isfinite(y) || fabs(x)>fabs(y)) return 0;
+    if(!isfinite(x) || !isfinite(y) || fabs(x)>fabs(y) ||
+       (!y && CGEventGetIntegerValueField(event,kCGScrollWheelEventDeltaAxis2))) return 0;
     double lines=CGEventGetIntegerValueField(event,kCGScrollWheelEventDeltaAxis1);
     double steps=CGEventGetIntegerValueField(event,kCGScrollWheelEventIsContinuous) || !lines ? y/12.0 : lines;
     return fmax(-3,fmin(3,steps));
@@ -37,5 +44,73 @@ static double hwm_mouse_wheel_scale(double scale,double steps,double floor_scale
 {
     // Five notches double the size. Never pull a fitted view up to the floor.
     return fmin(1,fmax(fmin(scale,floor_scale),scale*exp2(steps/5)));
+}
+
+/* Hold the native middle down until the pointer moves past the click slop.
+ * Only the tap touches the retained event. A lifecycle interruption invalidates
+ * the press and queued movement, while its remaining events stay consumed. */
+typedef struct {
+    CGEventRef down;
+    CGPoint last;
+    unsigned epoch;
+    bool dragged;
+} HWMMiddlePress;
+static HWMMiddlePress hwm_middle;
+static CGEventRef hwm_middle_replay;
+static _Atomic unsigned hwm_middle_epoch;
+enum { HWM_MIDDLE_IDLE, HWM_MIDDLE_HELD, HWM_MIDDLE_PANNING };
+static _Atomic int hwm_middle_state;
+static bool hwm_plane_background_dragged;
+static double hwm_scroll_pan_until;
+
+/* Direct pans set the camera without starting a spring. At 100% they must
+ * still use motion frames until release. Otherwise each sample starts an AX
+ * placement and AppKit repeatedly clamps windows to the menu bar. A wheel
+ * has no button release, so wait for a short quiet interval. */
+static bool hwm_mouse_pan_active(double now)
+{
+    return atomic_load(&hwm_middle_state)==HWM_MIDDLE_PANNING || now<hwm_scroll_pan_until ||
+           (hwm_plane_background_dragged && atomic_load(&hwm_workspace_browsing));
+}
+
+static void hwm_middle_cancel(void)
+{
+    atomic_fetch_add(&hwm_middle_epoch,1);
+    atomic_store(&hwm_middle_state,HWM_MIDDLE_IDLE);
+}
+static void hwm_middle_clear(void)
+{
+    if(hwm_middle.down) CFRelease(hwm_middle.down);
+    hwm_middle=(HWMMiddlePress){0};
+    atomic_store(&hwm_middle_state,HWM_MIDDLE_IDLE);
+}
+static bool hwm_middle_begin(CGEventRef event)
+{
+    if(!atomic_load(&hwm_mouse_mode) || hwm_mouse_modifiers(event)) return false;
+    hwm_middle=(HWMMiddlePress){.down=CGEventCreateCopy(event),.last=CGEventGetLocation(event),
+                                .epoch=atomic_load(&hwm_middle_epoch)};
+    if(hwm_middle.down) atomic_store(&hwm_middle_state,HWM_MIDDLE_HELD);
+    return hwm_middle.down!=NULL;
+}
+static bool hwm_middle_motion(CGPoint point,CGPoint *delta)
+{
+    if(hwm_middle.epoch!=atomic_load(&hwm_middle_epoch)) return false;
+    double dx=point.x-hwm_middle.last.x,dy=point.y-hwm_middle.last.y;
+    if(!isfinite(dx) || !isfinite(dy) || (!hwm_middle.dragged && hypot(dx,dy)<5)) return false;
+    if(!hwm_middle.dragged) {
+        int held=HWM_MIDDLE_HELD;
+        if(!atomic_compare_exchange_strong(&hwm_middle_state,&held,HWM_MIDDLE_PANNING)) return false;
+        hwm_middle.dragged=true;
+    }
+    hwm_middle.last=point;
+    *delta=CGPointMake(dx,dy);
+    return true;
+}
+static bool hwm_middle_release(void)
+{
+    bool click=!hwm_middle.dragged && hwm_middle.epoch==atomic_load(&hwm_middle_epoch);
+    if(click) { hwm_middle_replay=hwm_middle.down; hwm_middle.down=NULL; }
+    hwm_middle_clear();
+    return !click;
 }
 #endif

@@ -18,6 +18,7 @@ static double hwm_config_file_mtime(void)
 static void hwm_set_mouse_mode(bool enabled)
 {
     if(atomic_load(&hwm_mouse_mode)==enabled) return;
+    if(!enabled) hwm_middle_cancel();
     if(!enabled && hwm_mouse_browsing()) hwm_browse_return(hwm_view());
     atomic_store(&hwm_mouse_mode,enabled);
     hwm_menu_status();
@@ -407,7 +408,7 @@ static void hwm_toggle_mouse_mode(void)
     }
     hwm_config_saved(before);
     hwm_set_mouse_mode(enabled);
-    hwm_hud(enabled ? @"Mouse Mode on   ·   Click the mouse in the menu bar to browse" : @"Mouse Mode off");
+    hwm_hud(enabled ? @"Mouse Mode on   ·   ⌘ Wheel to zoom   ·   Middle-drag to pan" : @"Mouse Mode off");
 }
 /* Give the focused application the two-finger pinch over its content, or
  * take it back for the plane; saved in settings.pinchApps. */

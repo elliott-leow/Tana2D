@@ -202,6 +202,7 @@ static _Atomic uint64_t hwm_pinch_interrupt_timestamp;
 static uint64_t hwm_pinch_present_generation;
 static void hwm_workspace_cancel(void)
 {
+    hwm_middle_cancel();
     atomic_store(&hwm_spring_active,false);
     hwm_click_history_reset();
     if(atomic_exchange(&hwm_workspace_browsing,false)) hwm_menu_status();
@@ -480,7 +481,7 @@ static uint64_t hwm_adopt_asks,hwm_adopt_late_placed,hwm_alpha_repairs,hwm_revea
 enum hwm_action { HWM_EVENT, HWM_MARK_CLICK, HWM_TOUCH_FRAME, HWM_PINCH_FRAME, HWM_PLANE_PICK, HWM_PLANE_RESIZE, HWM_PLANE_INTERRUPT, HWM_LEFT, HWM_RIGHT, HWM_MOVE_LEFT, HWM_MOVE_RIGHT,
                   HWM_FLOAT, HWM_FULL, HWM_CENTER, HWM_HOME, HWM_PAUSE, HWM_REFLOW, HWM_QUIT, HWM_CLOSE, HWM_TERMINAL, HWM_BROWSER,
                   HWM_MOVE_FIRST, HWM_MOVE_LAST, HWM_OVERVIEW_FILTER, HWM_OVERVIEW_DRAG, HWM_OVERVIEW_HIGHLIGHT, HWM_OVERVIEW, HWM_OVERVIEW_GESTURE, HWM_OVERVIEW_CANCEL, HWM_OVERVIEW_POINTER, HWM_OVERVIEW_KEY, HWM_CANCEL_DRAG, HWM_NAMED_ACTION, HWM_APPLY_RULE, HWM_TAB_SELECT, HWM_MARK_KEY, HWM_ATTENTION, HWM_APPLY_RULE_LATE, HWM_POPUP_READY, HWM_FIREFOX_UNAVAILABLE,
-                  HWM_SPRING_BEGIN, HWM_SPRING_END, HWM_SPRING_CANCEL, HWM_BROWSE_BACK, HWM_BROWSE_FORWARD, HWM_FIND_MATCHES };
+                  HWM_SPRING_BEGIN, HWM_SPRING_END, HWM_SPRING_CANCEL, HWM_BROWSE_BACK, HWM_BROWSE_FORWARD, HWM_FIND_MATCHES, HWM_MIDDLE_PAN };
 
 static double hwm_now(void) { return (double) read_os_timer() / (double) read_os_freq(); }
 #include "plane_multitouch.m"
@@ -547,7 +548,7 @@ static CGRect hwm_screen(struct view *view)
     double now=hwm_now();
     // Never in the middle of a swipe or a glide: the answer cannot change
     // there, and asking costs a frame's worth of round trips.
-    bool moving=hwm_camera_animating || view->strip_scrolling || hwm_plane_y_scrolling || g_mouse_state.window || hwm_drag_window ||
+    bool moving=hwm_mouse_pan_active(now) || hwm_camera_animating || view->strip_scrolling || hwm_plane_y_scrolling || g_mouse_state.window || hwm_drag_window ||
                 __atomic_load_n(&__pending_gesture,__ATOMIC_RELAXED);
     if(view->sid!=sid || (now-hwm_screen_stamp>2 && !(moving && hwm_screen_stamp>0))) {
         uint32_t display=space_display_id(view->sid);
@@ -1106,6 +1107,11 @@ static bool hwm_plane_pointer_owned(void) { return hwm_drag_window || hwm_item_d
  * the manager too, ahead of the current native drag. */
 static void horizontal_replay_native_down(CGEventTapProxy proxy)
 {
+    if(hwm_middle_replay) {
+        // Middle clicks have no manager-side window drag to replay.
+        CGEventTapPostEvent(proxy,hwm_middle_replay);
+        CFRelease(hwm_middle_replay); hwm_middle_replay=NULL;
+    }
     CGEventRef down=hwm_plane_replay_down;
     if(!down) return;
     hwm_plane_replay_down=NULL;
@@ -1183,10 +1189,10 @@ static bool horizontal_event_settles(int type,void *context,int param1)
      * missed its vsync, and the gesture fell behind. The renderer settles
      * itself at the two places a frame does read geometry (an application's
      * own move or resize). Anything pointer-owned keeps the wait. */
-    if(type==HORIZONTAL_TICK && (__atomic_load_n(&__pending_gesture,__ATOMIC_RELAXED) || hwm_pinch_raw_valid || hwm_camera_animating || atomic_load(&hwm_workspace_browsing)) &&
+    if(type==HORIZONTAL_TICK && (hwm_mouse_pan_active(hwm_now()) || __atomic_load_n(&__pending_gesture,__ATOMIC_RELAXED) || hwm_pinch_raw_valid || hwm_camera_animating || atomic_load(&hwm_workspace_browsing)) &&
        !hwm_drag_window && !hwm_edge_window && !hwm_resize_owned && !g_mouse_state.window) return false;
     if(type!=HORIZONTAL_INPUT) return true;
-    if(param1==HWM_TOUCH_FRAME || param1==HWM_PINCH_FRAME || param1==HWM_POPUP_READY) return false;
+    if(param1==HWM_MIDDLE_PAN || param1==HWM_TOUCH_FRAME || param1==HWM_PINCH_FRAME || param1==HWM_POPUP_READY) return false;
     return !(param1==HWM_EVENT && context &&
              (CGEventGetType((CGEventRef)context)==kCGEventScrollWheel ||
               (CGEventGetType((CGEventRef)context)==29 && CGEventGetIntegerValueField((CGEventRef)context,110)==8)));
@@ -1923,6 +1929,7 @@ static void horizontal_input_trace(CGEventType type,CGEventRef event)
     pthread_mutex_unlock(&hwm_input_trace_lock);
 }
 static void hwm_drag_decline_docking(void);
+#include "plane_mouse_pan.m"
 static bool horizontal_event(CGEventType type, CGEventRef event)
 {
     if (!hwm_ready) return false;
@@ -1946,6 +1953,21 @@ static bool horizontal_event(CGEventType type, CGEventRef event)
         atomic_store(&hwm_pinch_interrupt_timestamp,CGEventGetTimestamp(event));
         atomic_fetch_add(&hwm_pinch_interrupt_generation,1);
         atomic_store(&hwm_contact_pinch_system,0);
+    }
+    // Finish an owned press even if the cursor leaves the display or the
+    // manager is paused. A fresh down also retires a lost release.
+    if(type==kCGEventMouseMoved && hwm_middle.down &&
+       !CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState,kCGMouseButtonCenter))
+        hwm_middle_clear();
+    if((type==kCGEventOtherMouseDown || type==kCGEventOtherMouseDragged || type==kCGEventOtherMouseUp) &&
+       CGEventGetIntegerValueField(event,kCGMouseEventButtonNumber)==kCGMouseButtonCenter) {
+        if(type==kCGEventOtherMouseDown) hwm_middle_clear();
+        else if(hwm_middle.down) {
+            if(type==kCGEventOtherMouseUp) return hwm_middle_release();
+            CGPoint delta;
+            if(hwm_middle_motion(CGEventGetLocation(event),&delta)) hwm_middle_enqueue(delta);
+            return true;
+        }
     }
     if(atomic_load(&hwm_resize_captured) && hwm_plane_resize_event(type,event)) {
         hwm_plane_interaction_tap_note_plane_event(type); return true;
@@ -2010,11 +2032,14 @@ static bool horizontal_event(CGEventType type, CGEventRef event)
     if((hwm_plane_selecting || atomic_load(&hwm_workspace_browsing)) && !hwm_plane_select_click &&
        (type==kCGEventLeftMouseDown || type==kCGEventLeftMouseUp || type==kCGEventRightMouseDown || type==kCGEventRightMouseUp || type==kCGEventScrollWheel) &&
        !hwm_zoom_workspace_contains(CGEventGetLocation(event))) return false;
-    // Claim only the two history buttons, only over the explicitly browsed
-    // display. A middle click or a press that started in an app stays native.
+    // Never take over a press which began in an application.
     if(type==kCGEventOtherMouseUp || type==kCGEventOtherMouseDragged) return false;
     if(type==kCGEventOtherMouseDown) {
         unsigned button=(unsigned)CGEventGetIntegerValueField(event,kCGMouseEventButtonNumber);
+        if(button==kCGMouseButtonCenter)
+            return hwm_mouse_direct_allowed(event) &&
+                !CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState,kCGMouseButtonRight) &&
+                hwm_middle_begin(event);
         int direction=hwm_mouse_history_direction(button);
         if(!direction || hwm_overview_active || hwm_plane_select_click ||
            !hwm_zoom_workspace_contains(CGEventGetLocation(event)) ||
@@ -2077,11 +2102,11 @@ static bool horizontal_event(CGEventType type, CGEventRef event)
         event_loop_post(&g_event_loop,HORIZONTAL_INPUT,NULL,HWM_SPRING_CANCEL);
         return true;
     }
-    /* Return or Escape chooses while browsing or selecting; a Return that is
-     * some shortcut (Command-Shift-Return fits to screen) keeps its meaning. */
+    // Only bare Return confirms a selection. Let modified Return reach
+    // its configured shortcut or the app, including page breaks in Docs.
     if((hwm_plane_selecting || atomic_load(&hwm_workspace_browsing)) && type==kCGEventKeyDown &&
        (CGEventGetIntegerValueField(event,kCGKeyboardEventKeycode)==53 ||
-        (CGEventGetIntegerValueField(event,kCGKeyboardEventKeycode)==36 && !hwm_shortcut_action(event,36)))) {
+        (CGEventGetIntegerValueField(event,kCGKeyboardEventKeycode)==36 && !(CGEventGetFlags(event)&TanaShortcutModifiers) && !hwm_shortcut_action(event,36)))) {
         int code=(int)CGEventGetIntegerValueField(event,kCGKeyboardEventKeycode);
         hwm_keys[code]=true;
         if(code==53 && hwm_mouse_browsing()) event_loop_post(&g_event_loop,HORIZONTAL_INPUT,NULL,HWM_OVERVIEW_CANCEL);
@@ -2185,6 +2210,11 @@ static bool horizontal_event(CGEventType type, CGEventRef event)
         int phase=(int)CGEventGetIntegerValueField(event,kCGScrollWheelEventScrollPhase);
         int momentum=(int)CGEventGetIntegerValueField(event,kCGScrollWheelEventMomentumPhase);
         CGEventFlags flags=CGEventGetFlags(event);
+        if((flags&kCGEventFlagMaskCommand) && hwm_mouse_wheel_steps(event) &&
+           !hwm_pinch_button_down() && hwm_mouse_direct_allowed(event)) {
+            event_loop_post(&g_event_loop,HORIZONTAL_INPUT,(void *)CFRetain(event),HWM_EVENT);
+            return true;
+        }
         bool eligible=!hwm_pinch_button_down() && !atomic_load(&hwm_native_touch_active) &&
             (atomic_load(&hwm_workspace_browsing) || (flags&kCGEventFlagMaskSecondaryFn)) &&
             !(flags&(kCGEventFlagMaskAlternate|kCGEventFlagMaskCommand|kCGEventFlagMaskControl));
@@ -2335,6 +2365,7 @@ static double hwm_snap_target(struct view *view,double desired,double viewport)
 }
 static void horizontal_input(void *context, int action)
 {
+    if(action==HWM_MIDDLE_PAN) { hwm_middle_apply(context); return; }
     if(action==HWM_FIND_MATCHES) {
         [hwm_guide_matches release]; hwm_guide_matches=context;
         hwm_guide_dirty=true; hwm_wake(); return;
@@ -2607,15 +2638,17 @@ static void horizontal_input(void *context, int action)
     if (CGEventGetType(event) == kCGEventScrollWheel) {
         double dx = CGEventGetDoubleValueField(event,kCGScrollWheelEventPointDeltaAxis2);
         double dy = CGEventGetDoubleValueField(event,kCGScrollWheelEventPointDeltaAxis1);
+        double steps=hwm_mouse_wheel_steps(event);
+        if(steps || (CGEventGetFlags(event)&kCGEventFlagMaskCommand)) {
+            CGPoint pointer=CGEventGetLocation(event);
+            if(steps && !hwm_overview_active && !hwm_planes_drag_elsewhere(pointer))
+                hwm_mouse_wheel_zoom(view,steps,pointer);
+            CFRelease(event); return;
+        }
         if(hwm_plane_selecting || atomic_load(&hwm_workspace_browsing) ||
            (CGEventGetFlags(event)&kCGEventFlagMaskSecondaryFn)) {
             if(!isfinite(dx) || !isfinite(dy)) { CFRelease(event); return; }
-            double steps=hwm_mouse_wheel_steps(event);
-            if(steps) {
-                hwm_mouse_wheel_zoom(view,steps,CGEventGetLocation(event));
-                CFRelease(event); return;
-            }
-            if(dx || dy) hwm_click_navigation(now);
+            if(dx || dy) { hwm_click_navigation(now); hwm_scroll_pan_until=now+.09; }
             hwm_zoom_workspace=true;
             double gain=hwm_plane_scroll_pan_speed(hwm_plane_scale);
             /* Scrolls integrate onto the last one; the first during a glide
@@ -3143,7 +3176,7 @@ static void hwm_mouse_button(bool enabled,bool browsing,bool paused,bool lost)
     button.toolTip=lost ? @"Open Tana2D to reconnect the window helper." :
                    paused ? @"Tana2D is paused. Choose Resume Tana2D in the command palette." :
                    browsing ? @"Drag to pan, wheel to zoom, click a window to enter. Click here to return."
-                            : @"Click to browse the workspace. Right-click for Settings.";
+                            : @"⌘ + wheel to zoom. Middle-drag to pan. Click to browse or right-click for Settings.";
 }
 static void hwm_menu_status(void)
 {
@@ -4009,7 +4042,7 @@ static void hwm_admit_floats_again(void)
 }
 static bool horizontal_interacting(void)
 {
-    return hwm_ready && !hwm_paused && (hwm_plane_pointer_owned() || hwm_camera_animating ||
+    return hwm_ready && !hwm_paused && (hwm_plane_pointer_owned() || hwm_mouse_pan_active(hwm_now()) || hwm_camera_animating ||
         hwm_plane_gesture.active || hwm_pinch_raw_valid || hwm_plane_y_scrolling ||
         __atomic_load_n(&__pending_gesture,__ATOMIC_RELAXED) || event_loop_has_urgent_input());
 }

@@ -51,14 +51,14 @@ const preferences = (() => {
         ["autofocus", "Window focus", "Click, hover, or focus after scrolling.", "off",
           {off:"Click to focus", "pointer-movement":"Follow pointer", "after-scroll":"After scrolling"}]],
       "Everyday controls": [
-        ["mouseMode", "Mouse Mode", "Click the mouse icon to browse. Drag to pan, wheel to zoom.", false, "mouse"],
+        ["mouseMode", "Mouse Mode", "⌘ + wheel to zoom. Drag with the wheel pressed to pan.", false, "mouse"],
         ["keyboardMode", "Keyboard & VoiceOver", "Reduce motion and use click focus. Open commands with ⌃⌘P.", false, "accessibility"],
         ["login", "Open at login", "Start Tana2D when you sign in. Changes immediately.", false, "login"]]
     },
     navigation: {
       "Mouse & trackpad": [
         ["gestureActivation", "Workspace gestures", "Outside the workspace view, activate gestures directly or hold Fn.", "unmodified", {unmodified:"Always", fn:"Hold Fn / Globe"}],
-        ["wheelGain", "Wheel zoom speed", "Only while browsing. Normal scrolling stays in the app.", 1, [.4,3,.05]],
+        ["wheelGain", "Wheel zoom speed", "Applies to ⌘ + wheel and to the wheel while browsing.", 1, [.4,3,.05]],
         ["swipeGain", "Trackpad pan speed", "", 1.15, [.4,3,.05]],
         ["pinchGain", "Pinch zoom speed", "", 1.35, [.4,3,.05]],
         ["panMomentum", "Momentum", "Let the workspace coast after you lift your fingers.", true],
@@ -438,10 +438,10 @@ const preferences = (() => {
     recording=key;
     dialog(fields.get(key).title,`<p>Press a new combination. Include Control, Option or Command, or use a function key.</p>
       <div id="record-keys">${keyCaps(value(key))}</div>
-      <p>Shortcuts work across apps. Choose a combination you don’t use elsewhere.</p>
+      <p id="shortcut-hint" aria-live="polite"></p>
       <details><summary>Enter keys by name</summary><input id="chord" type="text" aria-label="Shortcut keys" spellcheck="false" placeholder="ctrl+alt+cmd+p"></details>`,
       [["default","Use default"],["disable","Disable"],["cancel","Cancel"],["assign","Set shortcut","primary-action"]]);
-    $("chord").value=value(key);
+    suggest(value(key));
     $("chord").oninput=() => suggest($("chord").value);
     $("chord").onfocus=() => send("recording",false);
     $("chord").onblur=() => { if (recording) send("recording",true); };
@@ -451,6 +451,11 @@ const preferences = (() => {
   function suggest(chord) {
     $("chord").value=chord;
     $("record-keys").innerHTML=keyCaps(chord);
+    const parts=keys(chord);
+    const common=parts.includes("cmd") && !parts.some(k=>["ctrl","alt","fn"].includes(k));
+    $("shortcut-hint").textContent=common
+      ? "This shortcut will override app commands. Add Control and Option to keep the app shortcut."
+      : "Shortcuts work across apps. Choose a combination you don’t use elsewhere.";
     $("dialog-error").textContent="";
   }
   function assign(task) {

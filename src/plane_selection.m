@@ -202,7 +202,7 @@ static void hwm_zoom_anchor_hover(struct view *view,struct window *w,CGPoint poi
 
 static void hwm_zoom_hover_tick(void)
 {
-    if(hwm_mouse_browsing() || hwm_guarded()) { hwm_zoom_anchor_wid=hwm_zoom_hover_pending=0; return; }
+    if(hwm_mouse_browsing() || hwm_mouse_pan_active(hwm_now()) || hwm_guarded()) { hwm_zoom_anchor_wid=hwm_zoom_hover_pending=0; return; }
     if(hwm_zoom_anchor_wid && !hwm_zoom_native_busy(hwm_zoom_anchor_wid)) {
         struct window *w=window_manager_find_window(&g_window_manager,hwm_zoom_anchor_wid);
         struct view *view=hwm_view();
@@ -296,7 +296,7 @@ static bool horizontal_native_hover(CGPoint point,uint64_t timestamp)
     if(atomic_load(&hwm_plane_hidden) || hwm_mouse_browsing()) { hwm_hover_reset(); return true; }
     if(g_window_manager.ffm_mode==FFM_DISABLED || mission_control_is_active() ||
        g_process_manager.front_pid==getpid() ||
-       hwm_plane_pointer_owned() || hwm_plane_select_click || g_mouse_state.window ||
+       hwm_plane_pointer_owned() || hwm_plane_select_click || hwm_mouse_pan_active(hwm_now()) || g_mouse_state.window ||
        __atomic_load_n(&__pending_gesture,__ATOMIC_RELAXED) ||
        !hwm_zoom_workspace_contains(point)) { atomic_fetch_add(&window_manager_hover_epoch,1);hwm_zoom_hover_pending=0;hwm_hover_intent=(HWMPlaneHoverIntent){0};return true; }
     struct view *view=hwm_view();if(!view)return false;

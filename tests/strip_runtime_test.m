@@ -1060,7 +1060,9 @@ static void test_mouse_browse(void)
     assert(pick_event(kCGEventLeftMouseDragged,CGPointMake(201,201)));
     assert(view.strip_offset==x && test_camera_y==y);
     assert(pick_event(kCGEventLeftMouseDragged,to));
+    assert(hwm_mouse_pan_active(clock_now));
     assert(pick_event(kCGEventLeftMouseUp,to));
+    assert(!hwm_mouse_pan_active(clock_now));
     assert(view.strip_offset==x-120 && test_camera_y==y+72);
     assert(windows[0].strip_world_x==wx && windows[0].strip_world_y==wy && !hwm_drag_window);
     assert(!hwm_plane_replay_down && !hwm_plane_pan_press && !undo_captures && hwm_mouse_browsing());
@@ -1083,13 +1085,57 @@ static void test_mouse_browse(void)
     selection_hit=NULL;
 }
 
+static void test_middle_pan(void)
+{
+    reset();
+    CGPoint start=CGPointMake(100,100),delta;
+    CGEventRef down=CGEventCreateMouseEvent(NULL,kCGEventOtherMouseDown,start,kCGMouseButtonCenter);
+    CGEventSetFlags(down,0);
+    assert(!hwm_middle_begin(down));
+    atomic_store(&hwm_mouse_mode,true);
+    CGEventSetFlags(down,kCGEventFlagMaskShift);
+    assert(!hwm_middle_begin(down));
+    CGEventSetFlags(down,0);
+    assert(hwm_native_placement_ready(&view,clock_now));
+    assert(hwm_middle_begin(down) && atomic_load(&hwm_middle_state));
+    assert(!hwm_middle_motion(CGPointMake(103,102),&delta));
+    assert(!hwm_middle_release() && !atomic_load(&hwm_middle_state));
+    assert(hwm_middle_replay && CGPointEqualToPoint(CGEventGetLocation(hwm_middle_replay),start));
+    assert(CGEventGetIntegerValueField(hwm_middle_replay,kCGMouseEventButtonNumber)==kCGMouseButtonCenter);
+    CFRelease(hwm_middle_replay); hwm_middle_replay=NULL;
+
+    assert(hwm_middle_begin(down));
+    assert(!hwm_middle_motion(CGPointMake(100,103),&delta));
+    assert(hwm_middle_motion(CGPointMake(103,104),&delta) && delta.x==3 && delta.y==4);
+    assert(!__pending_gesture && !view.strip_scrolling && !hwm_plane_y_scrolling);
+    assert(!hwm_native_placement_ready(&view,clock_now+.5) && hwm_view_in_motion(&view,clock_now+.5));
+    assert(hwm_middle_motion(CGPointMake(103,105),&delta) && delta.x==0 && delta.y==1);
+    assert(hwm_middle_motion(start,&delta) && delta.x==-3 && delta.y==-5);
+    assert(hwm_middle_release() && !hwm_middle_replay && !hwm_middle.down);
+    assert(hwm_native_placement_ready(&view,clock_now));
+    hwm_scroll_pan_until=clock_now+.09;
+    assert(!hwm_native_placement_ready(&view,clock_now+.05));
+    assert(hwm_native_placement_ready(&view,clock_now+.10));
+    hwm_scroll_pan_until=0;
+
+    assert(hwm_middle_begin(down));
+    hwm_middle_cancel();
+    assert(!hwm_middle_motion(CGPointMake(115,100),&delta));
+    assert(hwm_middle_release() && !hwm_middle_replay && !atomic_load(&hwm_middle_state));
+    CFRelease(down);
+}
+
 static void test_mouse_wheel(void)
 {
     reset();
     CGEventRef wheel=CGEventCreateScrollWheelEvent(NULL,kCGScrollEventUnitLine,1,1);
     CGEventSetFlags(wheel,0);
     assert(hwm_mouse_wheel_steps(wheel)==0);
+    CGEventSetFlags(wheel,kCGEventFlagMaskCommand);
+    assert(hwm_mouse_wheel_steps(wheel)==0);
     atomic_store(&hwm_mouse_mode,true);
+    assert(hwm_mouse_wheel_steps(wheel)==1 && !hwm_mouse_browsing());
+    CGEventSetFlags(wheel,0);
     assert(hwm_mouse_wheel_steps(wheel)==0);
     atomic_store(&hwm_workspace_browsing,true);
     assert(hwm_mouse_history_direction(3)==-1 && hwm_mouse_history_direction(4)==1);
@@ -1102,12 +1148,13 @@ static void test_mouse_wheel(void)
     assert(!hwm_mouse_browsing() && !hwm_mouse_history_direction(4));
     atomic_store(&hwm_mouse_mode,true);
     assert(hwm_mouse_wheel_steps(wheel)==1);
-    CGEventFlags flags[]={kCGEventFlagMaskShift,kCGEventFlagMaskCommand,kCGEventFlagMaskControl,
+    CGEventFlags flags[]={kCGEventFlagMaskShift,kCGEventFlagMaskCommand|kCGEventFlagMaskShift,kCGEventFlagMaskControl,
                           kCGEventFlagMaskAlternate,kCGEventFlagMaskSecondaryFn};
     for(int i=0;i<5;i++) {
         CGEventSetFlags(wheel,flags[i]); assert(hwm_mouse_wheel_steps(wheel)==0);
     }
-    CGEventSetFlags(wheel,0);
+    CGEventSetFlags(wheel,kCGEventFlagMaskCommand);
+    assert(hwm_mouse_wheel_steps(wheel)==1);
     CGEventSetIntegerValueField(wheel,kCGScrollWheelEventScrollPhase,1);
     assert(hwm_mouse_wheel_steps(wheel)==0);
     CGEventSetIntegerValueField(wheel,kCGScrollWheelEventScrollPhase,0);
@@ -1117,6 +1164,12 @@ static void test_mouse_wheel(void)
     wheel=CGEventCreateScrollWheelEvent(NULL,kCGScrollEventUnitPixel,2,-6,0);
     CGEventSetFlags(wheel,0);
     assert(hwm_mouse_wheel_steps(wheel)==-.5);
+    atomic_store(&hwm_workspace_browsing,false);
+    CGEventSetFlags(wheel,kCGEventFlagMaskCommand);
+    assert(hwm_mouse_wheel_steps(wheel)==-.5);
+    CGEventSetIntegerValueField(wheel,kCGScrollWheelEventPointDeltaAxis2,12);
+    assert(hwm_mouse_wheel_steps(wheel)==0);
+    CGEventSetIntegerValueField(wheel,kCGScrollWheelEventPointDeltaAxis2,0);
     atomic_store(&hwm_mouse_mode,false);
     assert(hwm_mouse_wheel_steps(wheel)==0);
     CFRelease(wheel);
@@ -1483,7 +1536,7 @@ int main(void)
     test_click_intent_history_integration();
     test_content_drag_cancel_and_workspace_handoff();
     test_workspace_trackpad_pointer();
-    test_mouse_browse(); test_mouse_wheel();
+    test_mouse_browse(); test_middle_pan(); test_mouse_wheel();
     test_release_never_repositions();
     test_recorded_cursor_stall();
     test_native_titlebar_keeps_surface_ownership();

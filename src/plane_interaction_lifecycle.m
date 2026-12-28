@@ -115,6 +115,7 @@ static void hwm_plane_abort_interaction(struct window *window,HWMPlaneInterruptR
     if(pick) hwm_plane_pick_window=0;
     if(!window || pick || drag || edge) {
         hwm_plane_pick_automatic=false;
+        hwm_plane_background_dragged=false;
         hwm_plane_select_click=false;
         atomic_store(&hwm_plane_pick_drag_queued,false);
         hwm_drag_cancelled=false;

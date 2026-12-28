@@ -3,7 +3,6 @@
 static bool hwm_plane_pick_take_queued_drag_allowance(void);
 static uint64_t hwm_plane_pick_current_dispatch_generation(void);
 static CGPoint hwm_plane_background_camera;
-static bool hwm_plane_background_dragged;
 static void hwm_plane_pointer_finish(bool choose)
 {
     struct view *view=hwm_view();
@@ -12,7 +11,7 @@ static void hwm_plane_pointer_finish(bool choose)
     if(dragged) hwm_drag_release(view,w);
     hwm_plane_pick_window=0;
     if(choose && !dragged && (hwm_plane_selecting || hwm_plane_pick_automatic)) hwm_plane_choose_window(view,w);
-    hwm_plane_pick_automatic=false; hwm_plane_pan_press=false;
+    hwm_plane_pick_automatic=false; hwm_plane_pan_press=false; hwm_plane_background_dragged=false;
 }
 static void hwm_plane_pointer_release_at(CGPoint point,bool choose)
 {
@@ -35,7 +34,6 @@ static void hwm_plane_pointer(CGEventType type,CGPoint point)
         // Freeze the view at the frame being grabbed, including a fit animation.
         hwm_plane_camera_stop(view,hwm_now());
         hwm_plane_set_camera(view,hwm_offset(view,hwm_now()),hwm_plane_camera_y(hwm_now()),false);
-        hwm_plane_background_dragged=false;
         hwm_plane_background_camera=CGPointMake(hwm_offset(view,hwm_now()),hwm_plane_camera_y(hwm_now()));
         return;
     }

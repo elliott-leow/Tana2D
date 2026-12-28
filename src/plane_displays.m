@@ -193,7 +193,7 @@ static void hwm_planes_activate(int index)
 static bool hwm_planes_switchable(bool force)
 {
     if(!hwm_ready || hwm_paused || hwm_suspended || hwm_overview_active || mission_control_is_active()) return false;
-    if(hwm_plane_pointer_owned() || g_mouse_state.window || hwm_drag_window || hwm_edge_window || hwm_resize_owned) return false;
+    if(atomic_load(&hwm_middle_state) || hwm_plane_pointer_owned() || g_mouse_state.window || hwm_drag_window || hwm_edge_window || hwm_resize_owned) return false;
     if(__atomic_load_n(&__pending_gesture,__ATOMIC_RELAXED) || hwm_plane_gesture.active || hwm_pinch_raw_valid) return false;
     if(hwm_plane_selecting || atomic_load(&hwm_workspace_browsing)) return false;
     if(CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState,kCGMouseButtonLeft)) return false;

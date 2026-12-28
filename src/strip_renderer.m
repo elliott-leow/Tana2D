@@ -11,12 +11,16 @@ static bool hwm_projection_missing(CGRect desired,CGRect shown,CGRect screen,boo
                                                                 fmin(2,desired.size.height*.25)),screen)) return false;
     return hidden || CGRectIsEmpty(shown) || !CGRectIntersectsRect(shown,desired);
 }
+static bool hwm_native_placement_ready(struct view *view,double now)
+{
+    bool carrying=(hwm_drag_window || hwm_item_drag.confirmed) && now-hwm_drag_edge_panned_at<.05;
+    return hwm_plane_scale==1 && !carrying && !hwm_camera_animating && !view->strip_scrolling &&
+           !hwm_plane_y_scrolling && !__atomic_load_n(&__pending_gesture,__ATOMIC_RELAXED) && !hwm_mouse_pan_active(now);
+}
 static bool hwm_render(struct view *view, double now)
 {
 #ifdef HWM_NATIVE_ZOOM
-    bool carrying=(hwm_drag_window || hwm_item_drag.confirmed) && now-hwm_drag_edge_panned_at<.05;
-    if(hwm_plane_scale==1 && !carrying && !hwm_camera_animating && !view->strip_scrolling &&
-       !hwm_plane_y_scrolling && !__atomic_load_n(&__pending_gesture,__ATOMIC_RELAXED)) {
+    if(hwm_native_placement_ready(view,now)) {
         hwm_zoom_workspace=false;
         hwm_zoom_rest_focus(view);
         bool pending=hwm_zoom_render_native(view,now);
@@ -285,7 +289,7 @@ static bool hwm_view_in_motion(struct view *view,double now)
 {
     return hwm_camera_animating || ((hwm_drag_window || hwm_item_drag.confirmed) && now-hwm_drag_edge_panned_at<.05) ||
            view->strip_scrolling || hwm_plane_y_scrolling || __atomic_load_n(&__pending_gesture,__ATOMIC_ACQUIRE) ||
-           now-hwm_last_input<.15 || hwm_shelf_moving(now);
+           hwm_mouse_pan_active(now) || now-hwm_last_input<.15 || hwm_shelf_moving(now);
 }
 
 static bool horizontal_window_changed(struct window *window, struct view *view, bool resized)

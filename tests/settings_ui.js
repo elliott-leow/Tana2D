@@ -79,7 +79,10 @@
   tab("shortcuts");
   verify(document.querySelectorAll("[data-record]").length===Object.keys(shortcutDefaults).length,"shortcut count");
   click('[data-record="shortcut:commands"]');
+  press("Enter","Enter",{metaKey:true});
+  verify(el("#shortcut-hint").textContent.includes("override app commands"),"app shortcut warning");
   press("w","KeyW",{ctrlKey:true,altKey:true,metaKey:true});
+  verify(!el("#shortcut-hint").textContent.includes("override"),"clear app shortcut warning");
   task("assign");
   verify(el("dialog").open && el("#dialog-error").textContent.includes("Find window"),"shortcut conflict");
   press("a","KeyA"); task("assign");

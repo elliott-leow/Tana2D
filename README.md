@@ -9,7 +9,7 @@ Experimental. See the [verification record](docs/VERIFICATION.md) for tested
 behavior and remaining limits. In particular, there are many performance issues remaining. This window manager consists of AI generated code.
 
 Using a mouse? Turn on [**Mouse Mode**](#mouse-mode) in the command palette
-to get a one-click workspace button. Drag to pan and turn the wheel to zoom.
+to zoom with **⌘ + wheel** and pan by **holding the wheel and dragging**.
 
 ## Settings
 
@@ -216,6 +216,13 @@ Open the command palette (**Mod + P**) and choose **Mouse Mode**. This adds
 a mouse icon to the menu bar and saves `settings.mouseMode` in the config
 (off by default). Choose **Mouse Mode** again to remove the icon.
 
+With Mouse Mode on, **hold Command and turn the wheel** over an app to zoom
+the workspace around the pointer. **Press the wheel and drag** to pan at
+any zoom. A middle click with less than five points of movement goes to the
+app on release. Plain scrolling, side buttons and left drags stay with apps
+outside browsing. Turn Mouse Mode off if you need an app’s own ⌘-wheel zoom
+or middle-button drag. Trackpad scroll gestures keep their normal behavior.
+
 **Click the mouse icon** to see the windows on this display. **Show workspace**
 or **Mod + S** opens the same view. While browsing, the mouse icon fills in. Moving the pointer previews the workspace
 without switching apps.
@@ -229,8 +236,7 @@ without switching apps.
 | Drag a title bar or Option-drag a window | Move the window. Its edges still resize it |
 | Right-click, press Escape or click the mouse icon again | Return to the previous view. Deliberate window moves are kept |
 
-Outside browsing, Mouse Mode leaves scrolling, clicks, app drags and
-side buttons alone. The long hint appears on your first three visits. After
+The long hint appears on your first three visits. After
 that, a shorter reminder appears. Set `wheelGain` to change wheel zoom speed.
 Two-finger trackpad scrolling still pans when browsing. The palette and pause shortcuts also work while paused so you can resume.
 
@@ -249,6 +255,12 @@ without a macOS drag image stays in the app. The default hold is 0.18 seconds
 
 ### Workspace and window controls
 
+The default keyboard shortcuts leave Command and Command with Shift to apps.
+For example, Command + Return inserts a page break in Google Docs. Tana2D
+uses Control + Option + Command + T to open a terminal. Custom shortcuts
+apply globally. Choose **Use default** in Settings → Shortcuts to clear an
+override.
+
 | Input | Action |
 | --- | --- |
 | Command palette → Show workspace | Enter one-handed workspace browsing; choose again to return |
@@ -256,7 +268,7 @@ without a macOS drag image stays in the app. The default hold is 0.18 seconds
 | Click a window in workspace mode | Enter the window at 100% and resume native app gestures |
 | Right-click in workspace mode | Return to the focused window, or to the previous view in Mouse Mode |
 | F11 (Fn + F11 on a laptop) | Enter or leave native fullscreen for the focused window |
-| Command + Shift + Return | Maximize at 100% and move obstructing windows aside. Press again to restore the arrangement |
+| Control + Option + Command + X | Maximize at 100% and move obstructing windows aside. Press again to restore the arrangement |
 | Three-finger swipe | Browse the workspace in any direction, including diagonals |
 | Three-finger pinch | Zoom the plane out, or back up to 100%, anywhere |
 | Two-finger pinch | The same, except over the content of an application that takes a pinch itself (`pinchApps`: Maps, Preview and the like), where it is that application's |
@@ -264,7 +276,7 @@ without a macOS drag image stays in the app. The default hold is 0.18 seconds
 | Four-finger swipe down | Center the active window at 100% without resizing it |
 | Four-finger swipe up | Open the same click-to-center mode |
 | Control + Option + Command + T | Open a new Ghostty window |
-| Command + Shift + W | Open your default browser (`commands.browser` in the config runs something else instead) |
+| Control + Option + Command + O | Open your default browser (`commands.browser` in the config runs something else instead) |
 | Control + Option + Command + arrow | Focus the nearest window in that direction |
 | Control + Shift + Option + Command + arrow | Move the focused window one grid step |
 | Click a window after panning or pinching out | Focus it and zoom to 100%; body drags stay with the app |
@@ -363,7 +375,7 @@ it is live. The display model has automated coverage. Physical disconnect and
 reconnect outcomes still depend on how macOS migrates Spaces.
 
 Camera commands animate position and zoom together. Zoom preserves native
-window dimensions. Command + Shift + Return (fit to screen) explicitly resizes
+window dimensions. Control + Option + Command + X (fit to screen) explicitly resizes
 the active window to fill the screen. A window on screen at 100% fills exactly
 the screen in view, so the camera stays put; one partly off it fills the
 nearest screen that holds it; zoomed out, it grows along its row toward the
