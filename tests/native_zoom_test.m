@@ -208,6 +208,20 @@ static void test_failed_placement_recovers_without_blocking_other_apps(void) {
     assert(hwm_zoom_native_position(&windows[0],point,CGSizeZero,CGPointZero,&accepted)==0);drain();
     assert(hwm_zoom_native_position(&windows[0],point,CGSizeZero,CGPointZero,&accepted)==1);
 }
+static void test_partial_seam_keeps_native_on_home_display(void) {
+    reset();
+    // Only a lower-right corner belongs on this display. The window's
+    // center is above both screens, so a midpoint test alone misses it.
+    across_seam=true; ax_clamp_top=true;
+    windows[0].strip_world_x=-350; windows[0].strip_world_y=-480;
+    CGPoint old=native[0].origin;
+    (void)hwm_zoom_render_native(&view,10); drain();
+    assert(CGPointEqualToPoint(native[0].origin,old));
+    assert(!hwm_zoom_render_native(&view,11));
+    assert(windows[0].strip_plane_scaled && !windows[0].strip_offscreen);
+    assert(CGPointEqualToPoint(shown[0].origin,CGPointMake(-338,-429)));
+    across_seam=false; ax_clamp_top=false;
+}
 static void test_delayed_pullback_after_release(void) {
     reset(); server_moves=0; ax_clamp_top=true;
     windows[0].strip_world_y=-243;
@@ -480,6 +494,7 @@ int main(void) { @autoreleasepool {
     assert(CGPointEqualToPoint(native[0].origin,hwm_bounds(&view).origin));
     assert(native[0].size.width==610 && native[0].size.height==576 && shown[0].origin.x==-308);
     center_on_other=false;
+    test_partial_seam_keeps_native_on_home_display();
     test_delayed_pullback_after_release();
     test_top_edge_clamp_keeps_the_window_visible();
     test_pixel_rounding_does_not_restart_projection();

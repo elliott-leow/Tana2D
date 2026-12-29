@@ -28,9 +28,23 @@ int main(void) { @autoreleasepool {
     [planes removeAllObjects];
     hwm_saved_cameras_append(planes);
     assert(planes.count==1 && [planes[0][@"x"] isEqual:@10000]);
-    NSDictionary *fallbackEntry=@{@"id":@1,@"pid":@42,@"display":@"built-in",@"x":@200};
+    NSDictionary *fallbackEntry=@{@"id":@1,@"pid":@42,@"display":@"monitor",@"x":@200};
     NSDictionary *saved=hwm_saved_window_home(w,&fallback,fallbackEntry);
     assert([saved[@"display"] isEqual:@"away"] && [saved[@"x"] isEqual:@10200] && [saved[@"width"] isEqual:@900]);
+    HWMPlaneRect rect={0};
+    hwm_planes.count=1; hwm_planes.plane[0].space=1;
+    NSData *json=[NSJSONSerialization dataWithJSONObject:saved options:0 error:nil];
+    NSDictionary *again=[NSJSONSerialization JSONObjectWithData:json options:0 error:nil];
+    assert(hwm_saved_local_rect(again,&fallback,&rect));
+    assert(rect.x==200 && rect.y==-600 && rect.width==800 && rect.height==500);
+    assert(!hwm_saved_local_rect(again,&dest,&rect));
+    assert(!hwm_saved_local_rect(fallbackEntry,&fallback,&rect));
+    assert(!hwm_saved_local_rect(@{@"fallback":@1},&fallback,&rect));
+    NSMutableDictionary *fields=[[again[@"fallback"] mutableCopy] autorelease];
+    fields[@"width"]=@0;
+    assert(!hwm_saved_local_rect(@{@"fallback":fields},&fallback,&rect));
+    fields[@"width"]=@"800";
+    assert(!hwm_saved_local_rect(@{@"fallback":fields},&fallback,&rect));
     // A manual move or a recycled process cancels the old placement at save.
     w->strip_world_x+=1;
     assert(hwm_saved_window_home(w,&fallback,fallbackEntry)==fallbackEntry);

@@ -269,7 +269,7 @@ static void hwm_visibility_attached(struct window *w)
     if(list) CFRelease(list);
 }
 
-static void hwm_visibility_set(struct window *w,bool hidden,CGRect frame)
+static void hwm_visibility_set_for_plane(struct window *w,bool hidden,CGRect frame,bool fit)
 {
     if(!w || !w->application) return;
     if(w->strip_offscreen!=hidden && !hwm_visibility_owned(w->id,w->application->pid)) return;
@@ -294,7 +294,7 @@ static void hwm_visibility_set(struct window *w,bool hidden,CGRect frame)
     for(NSNumber *key in hwm_visibility_companions) {
         NSMutableDictionary *entry=hwm_visibility_companions[key];
         if([entry[@"parent"] unsignedIntValue]!=w->id || [entry[@"parentPid"] intValue]!=w->application->pid) continue;
-        bool hide=hidden || hwm_overview_active || hwm_plane_fit_active;
+        bool hide=hidden || hwm_overview_active || fit;
         if([entry[@"hidden"] boolValue]==hide && ![entry[@"dirty"] boolValue]) continue;
         if(!hwm_visibility_owned(w->id,w->application->pid)) return;
         uint32_t wid=[entry[@"id"] unsignedIntValue];
@@ -323,6 +323,11 @@ static void hwm_visibility_set(struct window *w,bool hidden,CGRect frame)
         }
         else { ++hwm_move_failures; hwm_backend_ok=false; }
     }
+}
+
+static void hwm_visibility_set(struct window *w,bool hidden,CGRect frame)
+{
+    hwm_visibility_set_for_plane(w,hidden,frame,hwm_plane_fit_active);
 }
 
 /* A window coming on screen while the camera travels is revealed after the
@@ -386,7 +391,8 @@ static void hwm_visibility_restore_all(void)
         [hwm_external_border_surfaces removeObjectForKey:wid];
     }
     table_for(struct window *w,g_window_manager.window, {
-        hwm_visibility_set(w,false,CGRectNull);
+        // Pausing and shutdown release the desktop even at overview zoom.
+        hwm_visibility_set_for_plane(w,false,CGRectNull,false);
     })
 }
 #ifdef HWM_VISIBILITY_OWNS_SCHEDULE

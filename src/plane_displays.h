@@ -28,6 +28,7 @@ typedef struct {
     double backing_scale;   // Pixels per point, independent of the live frame clock.
     char uuid[128];         // Cached while connected. A disconnected display may have no UUID.
     bool visible;           // Its desktop was showing at the last Space/display change.
+    bool retiring;          // Removal announced, the surviving display scan runs before sync.
 } HWMDisplayPlane;
 
 typedef struct {
@@ -185,6 +186,7 @@ static inline void hwm_display_planes_sync(HWMDisplayPlanes *set,const HWMDispla
         if(p.display!=now[found].display) p.uuid[0]='\0';
         p.display=now[found].display; p.frame=now[found].frame;
         p.backing_scale=now[found].backing_scale; p.visible=now[found].space==p.space;
+        p.retiring=false;
         kept[kept_count++]=p;
         set->plane[i].space=0; // placed; pass 1 skips it
     }

@@ -97,7 +97,11 @@ static bool hwm_planes_hidden_now(void) { return (hwm_space && !space_is_visible
 static void hwm_hover_reset(void) {}
 static uint64_t hwm_planes_destination(struct window *w,uint64_t sid) { (void)w; (void)sid; return hwm_space; }
 static CGRect hwm_bounds(struct view *v) { (void)v; return CGRectMake(0,38,1710,1074); }
-static HWMPlaneRect hwm_plane_frame_rect(struct view *v,struct window *w) { (void)v; return (HWMPlaneRect){w->strip_world_x,w->strip_world_y,w->strip_width,w->strip_height}; }
+static HWMPlanePoint hwm_plane_frame_target(struct view *v,struct window *w,CGSize size) {
+    (void)v;
+    HWMPlaneRect r={w->strip_world_x,w->strip_world_y,w->strip_width,w->strip_height};
+    return hwm_plane_explicit_camera(r,r,size.width,size.height);
+}
 static void hwm_plane_transition_to(struct view *v,double x,double y,double scale,bool animate) { assert(v==&plane && animate); ++transitions; last_transition=(HWMPlaneCamera){x,y,scale}; }
 static void hwm_layout(struct view *v,bool animate) { (void)v; (void)animate; ++layouts; }
 static void hwm_wake(void) {}

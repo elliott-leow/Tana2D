@@ -64,6 +64,12 @@ static HWMPlaneRect hwm_plane_frame_rect(struct view *view,struct window *w)
     if(view && w && hwm_plane_split_of(view,w,&split)) return split.block;
     return w ? (HWMPlaneRect){w->strip_world_x,w->strip_world_y,w->strip_width,w->strip_height} : (HWMPlaneRect){0,0,0,0};
 }
+static HWMPlanePoint hwm_plane_frame_target(struct view *view,struct window *w,CGSize viewport)
+{
+    HWMPlaneRect group=hwm_plane_frame_rect(view,w);
+    HWMPlaneRect member={w->strip_world_x,w->strip_world_y,w->strip_width,w->strip_height};
+    return hwm_plane_explicit_camera(group,member,viewport.width,viewport.height);
+}
 /* The 100% camera of the group block nearest (x, y) within `reach` points. */
 static bool hwm_plane_split_nearest(struct view *view,double x,double y,double reach,HWMPlanePoint *out)
 {

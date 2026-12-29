@@ -181,19 +181,17 @@ static void hwm_find_window_open(void)
     });
 }
 
-/* Show a window at 100% wherever it is on the plane, framing its split
- * group, and give it focus. A window that is minimized, hidden, on another
- * display's plane or floating is brought forward by macOS; the plane follows
- * that focus as it does Command-Tab. */
+/* A search result may already be focused on another screen. Waiting for a
+ * focus notification in that case can leave the window out of sight. */
 static void hwm_go_to_window(uint32_t wid)
 {
     struct window *w=window_manager_find_window(&g_window_manager,wid);
     if(!w || !w->application) { hwm_hud(@"That window has closed"); return; }
     ++hwm_find_jumps;
-    struct view *view=hwm_view();
-    if(view && !hwm_plane_pointer_owned() && !g_mouse_state.window &&
-       window_manager_find_managed_window(&g_window_manager,w)==view && view_find_window_node(view,w->id) &&
-       !w->strip_close_ghost && !hwm_workflow_tab_hidden(w) && !window_check_flag(w,WINDOW_MINIMIZE) && !w->application->is_hidden) {
+    struct view *view=window_manager_find_managed_window(&g_window_manager,w);
+    if(view && view->layout==VIEW_STRIP && !hwm_plane_pointer_owned() && !g_mouse_state.window &&
+       view_find_window_node(view,w->id) && hwm_plane_window_available(w) && !w->strip_fullscreen_away &&
+       (hwm_view_live(view) || (hwm_planes_switchable(true) && space_is_visible(view->sid) && hwm_planes_make_live(view)))) {
         hwm_zoom_cancel_native();
         hwm_plane_selecting=false; atomic_store(&hwm_workspace_browsing,false); hwm_menu_status(); hwm_hold_focus();
         double now=hwm_now();
@@ -201,8 +199,8 @@ static void hwm_go_to_window(uint32_t wid)
         hwm_last_input=now; hwm_preserve_focus_window=w->id; hwm_preserve_focus_until=now+1;
         hwm_feedback_focus(NULL,w);
         CGRect bounds=hwm_bounds(view);
-        HWMPlaneRect r=hwm_plane_frame_rect(view,w); // A split group fills the screen together.
-        hwm_plane_transition_to(view,r.x+(r.width-bounds.size.width)*.5,r.y-fmax(0,(bounds.size.height-r.height)*.5),1,true);
+        HWMPlanePoint p=hwm_plane_frame_target(view,w,bounds.size);
+        hwm_plane_transition_to(view,p.x,p.y,1,true);
         return;
     }
     if(w->application->is_hidden) {

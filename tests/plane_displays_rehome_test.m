@@ -5,10 +5,14 @@
 #define VIEW_STRIP 1
 struct application { pid_t pid; };
 struct window { uint32_t id; struct application *application; CGRect frame; double strip_world_x,strip_world_y,strip_width,strip_height; };
-struct view { int layout; uint64_t sid; };
+struct window_node { int window_count; uint32_t window_list[2]; };
+struct view { int layout; uint64_t sid; struct window_node *root; };
 static struct application app={40};
 static struct window window={.id=3,.application=&app,.frame={{50,60},{500,400}},.strip_world_x=12,.strip_world_y=13,.strip_width=500,.strip_height=400};
-static struct view old={VIEW_STRIP,9},dest={VIEW_STRIP,1},*owner=&old;
+static struct view old={VIEW_STRIP,9,NULL},dest={VIEW_STRIP,1,NULL},*owner=&old;
+static struct window other;
+static struct window_node *window_node_find_first_leaf(struct window_node *n) { return n; }
+static struct window_node *window_node_find_next_leaf(struct window_node *n) { (void)n; return NULL; }
 static HWMDisplayPlanes hwm_planes={.count=1,.plane={{.display=1,.space=1}}};
 static uint64_t hwm_space=1;
 static int g_window_manager,g_space_manager,g_connection,attempts;
@@ -17,13 +21,14 @@ static uint64_t actual_space=9;
 static double now_clock=10;
 static double hwm_now(void) { return now_clock; }
 static struct view *window_manager_find_managed_window(void *m,struct window *w) { (void)m;(void)w;return owner; }
-static struct window *window_manager_find_window(void *m,uint32_t id) { (void)m;return id==window.id?&window:NULL; }
+static struct window *window_manager_find_window(void *m,uint32_t id) { (void)m;return id==window.id?&window:id==other.id?&other:NULL; }
 static bool window_manager_should_manage_window(struct window *w) { (void)w;return true; }
 static uint32_t window_display_id(uint32_t id) { (void)id;return 1; }
 static uint64_t window_space(uint32_t id) { (void)id; return actual_space; }
 static struct view *space_manager_find_view(void *m,uint64_t sid) { (void)m;return sid==1 ? &dest : NULL; }
 static int SLSGetWindowBounds(int c,uint32_t id,CGRect *r) { (void)c;(void)id;*r=window.frame;return 0; }
-static HWMPlaneCamera hwm_view_camera(struct view *v,double now) { (void)v;(void)now;return (HWMPlaneCamera){0,0,1}; }
+static HWMPlaneCamera camera={0,0,1};
+static HWMPlaneCamera hwm_view_camera(struct view *v,double now) { (void)v;(void)now;return camera; }
 static CGRect hwm_bounds(struct view *v) { (void)v;return CGRectMake(0,0,1000,800); }
 static bool hwm_planes_place(struct window *w,struct view *v,HWMPlanePoint p) {
     attempts++; if(actual_space!=v->sid && !move_ok) return false;
@@ -54,5 +59,32 @@ int main(void) {
     owner=&old; actual_space=9; assert(!hwm_planes_rehome(&window)); hwm_planes.plane[0].space=9;
     now_clock=16; hwm_rehome_retry(now_clock);
     assert(attempts==8 && owner==&old && !hwm_rehome_count);
+    // The first post-unplug bounds query can still return the old display's
+    // origin. Do not park the tile two screens to the right of its new home.
+    hwm_planes.plane[0].space=1; actual_space=1;
+    window.frame=CGRectMake(1791,45,1758,1047);
+    camera=(HWMPlaneCamera){-132,-998,1};
+    assert(hwm_planes_rehome(&window));
+    assert(window.strip_world_x==camera.x && window.strip_world_y==camera.y);
+    // Preserve an on-screen placement but keep the title bar reachable.
+    owner=&old; window.frame=CGRectMake(950,-10,500,400);
+    camera=(HWMPlaneCamera){240,100,.5};
+    assert(hwm_planes_rehome(&window));
+    assert(window.strip_world_x==1740 && window.strip_world_y==100);
+    owner=&old; window.frame=CGRectMake(-2200,-300,500,400);
+    assert(hwm_planes_rehome(&window));
+    assert(window.strip_world_x==990 && window.strip_world_y==700);
+    struct window_node node={1,{4}}; dest.root=&node;
+    other=window; other.id=4;
+    owner=&old; assert(hwm_planes_rehome(&window));
+    assert(window.strip_world_x>=camera.x && window.strip_world_x+500<=camera.x+2000);
+    assert(fabs(window.strip_world_x-other.strip_world_x)>=500 || fabs(window.strip_world_y-other.strip_world_y)>=400);
+    // If no two windows fit, leave their title bars distinct.
+    camera=(HWMPlaneCamera){0,0,1};
+    window.frame=CGRectMake(2400,0,1000,800);
+    other.strip_world_x=other.strip_world_y=0; other.strip_width=1000; other.strip_height=800;
+    owner=&old; assert(hwm_planes_rehome(&window));
+    assert(window.strip_world_y>=32 && window.strip_world_y<768 && window.strip_world_x<=840);
+    assert(other.strip_world_x==0 && other.strip_world_y==0);
     puts("retired-plane rehome retries failures without overriding user or topology changes");
 }

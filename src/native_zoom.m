@@ -381,7 +381,10 @@ static bool hwm_zoom_render_native(struct view *view,double now)
         if(CGRectIsNull(native) || hwm_resize_busy(w)) {pending=unready=true;continue;}
         bool resize=(fabs(native.size.width-desired.size.width)>1 || fabs(native.size.height-desired.size.height)>1) &&
             ([hwm_zoom_restore_sizes containsObject:@(w->id)] || fabs(w->strip_from_width-w->strip_width)>1 || fabs(w->strip_from_height-w->strip_height)>1);
-        bool spills=hwm_planes_spills(desired);
+        // An offscreen midpoint is inconclusive. A corner can be on the
+        // other display and AppKit can pull the title bar onto that screen,
+        // taking the entire window to its Space. Do not move its AX frame.
+        bool spills=hwm_planes_overlaps_other(desired) || hwm_planes_spills(desired);
         // A visible edge of a saved tile may be on this display while its
         // center lies on a smaller monitor. Resize at the safe home anchor,
         // never at the other monitor's origin or after the first pan.

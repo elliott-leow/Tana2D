@@ -228,6 +228,19 @@ static void test_pan_and_failed_association_lookup_preserve_hidden(void)
     assert(association_reads==reads+1 && alpha[2]==0 && hwm_visibility_companions[@2]);
 }
 
+static void test_other_plane_companions(void)
+{
+    reset_scene(true); hwm_plane_fit_active=true;
+    hwm_visibility_set_for_plane(&windows[0],false,frames[1],false);
+    assert(alpha[1]==1 && alpha[2]==.75f && hwm_plane_fit_active && companion_moves==1);
+    reset_scene(true);
+    hwm_visibility_set_for_plane(&windows[0],false,frames[1],true);
+    assert(alpha[1]==1 && alpha[2]==0 && !hwm_plane_fit_active && companion_moves==0);
+    // Pausing or quitting while zoomed out must release every hidden companion.
+    hwm_plane_fit_active=true;
+    hwm_visibility_restore_all();
+    assert(alpha[1]==1 && alpha[2]==.75f && ![hwm_visibility_companions[@2][@"hidden"] boolValue]);
+}
 static void test_transactional_companion_reveal(void)
 {
     reset_scene(true); plane_native_supported=plane_alpha_supported=true;
@@ -311,6 +324,7 @@ int main(void)
 {
     @autoreleasepool {
         test_transactional_companion_reveal();
+        test_other_plane_companions();
         test_failed_plane_batch_retries_companion_state();
         test_atomic_reveal_partial_failure_retries();
         test_reveal_position_bounds_and_legacy_rounding();

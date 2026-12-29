@@ -1,3 +1,5 @@
+#include "plane_fallback.h"
+
 /* A disconnected plane still owns its saved camera. Keep the window's
  * original place only while its temporary placement remains untouched.
  * The state file already requires a matching boot, window ID and PID. */
@@ -51,6 +53,11 @@ static NSDictionary *hwm_saved_window_home(struct window *w,struct view *v,NSDic
                 (HWMReconnectWindowState){(uintptr_t)r->identity,r->pid,r->fallback_space,r->fallback_x,r->fallback_y,r->fallback_width,r->fallback_height},
                 (HWMReconnectWindowState){(uintptr_t)w,w->application->pid,v->sid,w->strip_world_x,w->strip_world_y,w->strip_width,w->strip_height})) continue;
             NSMutableDictionary *original=[[entry mutableCopy] autorelease];
+            // Keep both placements. A restart while unplugged must not
+            // pile every window up at its temporary native origin.
+            if([entry[@"display"] isKindOfClass:NSString.class])
+                original[@"fallback"]=@{@"display":entry[@"display"],@"x":@(r->fallback_x),@"y":@(r->fallback_y),
+                    @"width":@(r->fallback_width),@"height":@(r->fallback_height)};
             original[@"display"]=[NSString stringWithUTF8String:s->uuid];
             original[@"x"]=@(r->x); original[@"y"]=@(r->y);
             original[@"width"]=@(r->width); original[@"height"]=@(r->height);
@@ -58,6 +65,23 @@ static NSDictionary *hwm_saved_window_home(struct window *w,struct view *v,NSDic
         }
     }
     return entry;
+}
+
+/* Only use the temporary placement on the same physical display. The
+ * caller has already matched the boot, window id and application pid. */
+static bool hwm_saved_local_rect(NSDictionary *entry,struct view *view,HWMPlaneRect *rect)
+{
+    NSDictionary *local=entry[@"fallback"];
+    if(!view || ![local isKindOfClass:NSDictionary.class] || ![local[@"display"] isKindOfClass:NSString.class]) return false;
+    int index=hwm_planes_for_display_uuid(local[@"display"]);
+    if(index<0 || hwm_planes.plane[index].space!=view->sid) return false;
+    for(NSString *key in @[@"x",@"y",@"width",@"height"])
+        if(![local[key] isKindOfClass:NSNumber.class]) return false;
+    HWMPlaneRect r={[local[@"x"] doubleValue],[local[@"y"] doubleValue],
+        [local[@"width"] doubleValue],[local[@"height"] doubleValue]};
+    if(!hwm_plane_rect_valid(r) || r.width<160 || r.width>20000 || r.height<100 || r.height>20000) return false;
+    *rect=r;
+    return true;
 }
 
 /* Joining a managed tree can itself run the placement callback. Do not
@@ -80,17 +104,4 @@ static void hwm_saved_transfer(struct window *w,struct view *v,NSString *name,
         .fallback_space=v->sid,.fallback_x=w->strip_world_x,.fallback_y=w->strip_world_y,
         .fallback_width=w->strip_width,.fallback_height=w->strip_height };
     if(connected) hwm_reconnect_retry_due=hwm_now();
-}
-
-/* Coordinates for a missing display are meaningless on the temporary
- * plane. Preserve a visible native origin, otherwise center at the current
- * camera. A window wider than the screen keeps its title bar accessible. */
-static HWMPlanePoint hwm_saved_fallback(HWMPlaneCamera camera,CGRect bounds,CGRect frame,double width,double height)
-{
-    double scale=camera.scale>0 ? camera.scale : 1;
-    double dx=fmax(0,bounds.size.width/scale-width),dy=fmax(0,bounds.size.height/scale-height);
-    bool visible=!CGRectIsNull(frame) && CGRectIntersectsRect(frame,bounds);
-    double x=visible ? (frame.origin.x-bounds.origin.x)/scale : dx*.5;
-    double y=visible ? (frame.origin.y-bounds.origin.y)/scale : dy*.5;
-    return (HWMPlanePoint){camera.x+fmax(0,fmin(dx,x)),camera.y+fmax(0,fmin(dy,y))};
 }

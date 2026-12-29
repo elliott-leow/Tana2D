@@ -850,15 +850,15 @@ static void hwm_plane_actual_size(struct view *view)
      * world rectangle sent the camera off, even to the world origin. */
     if(w && !view_find_window_node(view,w->id)) w=w->strip_owner ? hwm_tile(w->strip_owner) : NULL;
     if(w && !view_find_window_node(view,w->id)) w=NULL;
-    HWMPlaneRect r=hwm_plane_frame_rect(view,w); // A split group fills the screen together.
     // With no window, zoom in about the middle of the screen.
     double s=hwm_plane_scale>0 ? hwm_plane_scale : 1;
-    double x=w ? r.x+(r.width-bounds.size.width)*.5 : hwm_offset(view,now)+bounds.size.width*(1/s-1)*.5;
-    double y=w ? r.y-fmax(0,(bounds.size.height-r.height)*.5) : hwm_plane_camera_y(now)+bounds.size.height*(1/s-1)*.5;
+    HWMPlanePoint target=w ? hwm_plane_frame_target(view,w,bounds.size) :
+        (HWMPlanePoint){hwm_offset(view,now)+bounds.size.width*(1/s-1)*.5,
+                        hwm_plane_camera_y(now)+bounds.size.height*(1/s-1)*.5};
     atomic_store(&hwm_workspace_browsing,false);
     hwm_menu_status();
     hwm_zoom_cancel_native();
-    hwm_plane_transition_to(view,x,y,1,true);
+    hwm_plane_transition_to(view,target.x,target.y,1,true);
 }
 /* pointer is where the pinch happened: the event's own location. A location
  * off the screen (some forwarded gestures carry none) falls back to asking
@@ -1614,10 +1614,9 @@ static void hwm_nav_to(struct view *view,struct window *target)
     hwm_hold_focus();
     // Chosen: the window under a still pointer does not take focus as the camera rests.
     hwm_preserve_focus_window=target->id; hwm_preserve_focus_until=now+.8;
-    HWMPlaneRect frame=hwm_plane_frame_rect(view,target);
-    // Taller than the screen: its top in view, so the title bar is not under the menu bar.
-    double visible=hwm_bounds(view).size.height/hwm_plane_scale;
-    hwm_plane_set_camera(view,hwm_center_target(view,target),frame.height>visible ? frame.y : frame.y+frame.height*.5-visible*.5,true);
+    CGSize size=hwm_bounds(view).size;
+    HWMPlanePoint p=hwm_plane_frame_target(view,target,CGSizeMake(size.width/hwm_plane_scale,size.height/hwm_plane_scale));
+    hwm_plane_set_camera(view,p.x,p.y,true);
     hwm_feedback_focus(NULL,target);
 }
 
@@ -1805,7 +1804,9 @@ static void hwm_action(int action)
     if (hwm_paused || !view) return;
     if (action == HWM_HOME) { hwm_plane_set_camera(view,0,0,true); hwm_focus_follow_to(view,0); return; }
     if (action == HWM_REFLOW) {
-        table_for (struct window *w, g_window_manager.window, { w->strip_last_frame = CGRectNull; })
+        table_for (struct window *w, g_window_manager.window, {
+            if(window_manager_find_managed_window(&g_window_manager,w)==view) w->strip_last_frame=CGRectNull;
+        })
         hwm_layout(view,true); return;
     }
     if (!window) return;
@@ -1869,9 +1870,8 @@ static void hwm_action(int action)
         hwm_scroll(view, window->strip_world_x, true);
     } else if (action == HWM_CENTER) {
         CGRect bounds = hwm_bounds(view);
-        HWMPlaneRect frame = hwm_plane_frame_rect(view,window);
-        hwm_plane_set_camera(view,frame.x+(frame.width-bounds.size.width/hwm_plane_scale)*.5,
-                             frame.y+(frame.height-bounds.size.height/hwm_plane_scale)*.5,true);
+        HWMPlanePoint p=hwm_plane_frame_target(view,window,CGSizeMake(bounds.size.width/hwm_plane_scale,bounds.size.height/hwm_plane_scale));
+        hwm_plane_set_camera(view,p.x,p.y,true);
     } else if (action == HWM_LEFT || action == HWM_RIGHT) {
         struct window *base=hwm_nav_base(view);
         struct window *next=base && view_find_window_node(view,base->id) ? hwm_neighbor_column(view,base,action==HWM_LEFT?-1:1) : NULL;
@@ -3309,7 +3309,7 @@ static bool hwm_load_state(void)
     if (![state[@"windows"] isKindOfClass:[NSArray class]] || ![state[@"order"] isKindOfClass:[NSArray class]]) return false;
     hwm_late_reset(hwm_now());
     NSMutableSet *matched=[NSMutableSet set];
-    NSMutableArray *homes=[NSMutableArray array]; // [window id, display UUID] for windows saved on a plane.
+    NSMutableArray *homes=[NSMutableArray array]; // Validated entries saved on a plane.
     for (id entry in state[@"windows"]) {
         if (![entry isKindOfClass:[NSDictionary class]] || ![entry[@"id"] isKindOfClass:[NSNumber class]] || ![entry[@"pid"] isKindOfClass:[NSNumber class]]) continue;
         struct window *w=window_manager_find_window(&g_window_manager,[entry[@"id"] unsignedIntValue]);
@@ -3319,7 +3319,7 @@ static bool hwm_load_state(void)
                SLSConnectionGetPID(cid,&owner)==kCGErrorSuccess) hwm_late_remember(entry,owner);
         }
         if (!w || !w->application || w->application->pid != [entry[@"pid"] intValue] || !window_manager_is_plane_window(w)) continue;
-        if ([entry[@"display"] isKindOfClass:[NSString class]]) [homes addObject:@[entry[@"id"],entry[@"display"]]];
+        if ([entry[@"display"] isKindOfClass:[NSString class]]) [homes addObject:entry];
         double width=[entry[@"width"] isKindOfClass:[NSNumber class]] ? [entry[@"width"] doubleValue] : 0;
         if ([state[@"version"] intValue]>=3 && isfinite(width) && width>=160 && width<=20000) w->strip_width=width;
         double height=[entry[@"height"] isKindOfClass:[NSNumber class]] ? [entry[@"height"] doubleValue] : 0;
@@ -3399,11 +3399,11 @@ static bool hwm_load_state(void)
      * plane with its own world position and be drawn far out of sight there
      * (2026-11-28). A window whose display is gone joins the plane it is on
      * now, from where it is on screen. Floating windows are left as they are. */
-    for(NSArray *home in homes) {
-        struct window *w=window_manager_find_window(&g_window_manager,[home[0] unsignedIntValue]);
+    for(NSDictionary *home in homes) {
+        struct window *w=window_manager_find_window(&g_window_manager,[home[@"id"] unsignedIntValue]);
         struct view *from=w ? window_manager_find_managed_window(&g_window_manager,w) : NULL;
         if(!from || from->layout!=VIEW_STRIP) continue;
-        int index=hwm_planes_for_display_uuid(home[1]);
+        int index=hwm_planes_for_display_uuid(home[@"display"]);
         if(index>=0 && hwm_planes.plane[index].space==from->sid) continue;
         HWMPlaneRect saved={w->strip_world_x,w->strip_world_y,w->strip_width,w->strip_height};
         if(index>=0 && hwm_planes.plane[index].visible) {
@@ -3414,10 +3414,15 @@ static bool hwm_load_state(void)
         // the other plane's coordinates. The saved home survives a restart.
         struct view *local=window_manager_find_managed_window(&g_window_manager,w);
         if(!local || local->layout!=VIEW_STRIP) continue;
-        HWMPlanePoint fallback=hwm_saved_fallback(hwm_view_camera(local,hwm_now()),hwm_bounds(local),w->frame,w->strip_width,w->strip_height);
+        HWMPlaneRect temporary;
+        HWMPlanePoint fallback;
+        if(hwm_saved_local_rect(home,local,&temporary)) {
+            fallback=(HWMPlanePoint){temporary.x,temporary.y};
+            if(window_can_resize(w)) { w->strip_width=temporary.width; w->strip_height=temporary.height; }
+        } else fallback=hwm_rehome_fallback(local,w,hwm_view_camera(local,hwm_now()),hwm_bounds(local),w->frame,w->strip_width,w->strip_height);
         w->strip_world_x=w->strip_from_x=fallback.x; w->strip_world_y=w->strip_from_y=fallback.y;
         w->strip_initialized=w->strip_placed=w->strip_transform_dirty=true;
-        hwm_saved_transfer(w,local,home[1],saved,index>=0);
+        hwm_saved_transfer(w,local,home[@"display"],saved,index>=0);
     }
     /* Windows the file does not know (opened since it was saved) are
      * already somewhere: they take their place from where they are on
@@ -3676,6 +3681,7 @@ static void horizontal_ordered_as(struct window *w,bool ordered)
              * pinned to the live display at its old plane's coordinates,
              * usually out of sight, and never went back. */
             uint64_t sid=window_space(w->id);
+            if(!hwm_planes_return_home(w,&sid)) { w->strip_ordered_out=true; return; }
             if(!hwm_planes_is_plane_space(sid)) {
                 int plane=hwm_display_planes_for_display(&hwm_planes,w->strip_plane_display);
                 sid=plane>=0 ? hwm_planes.plane[plane].space : hwm_space;
@@ -3970,24 +3976,7 @@ static bool hwm_alpha_should_show(struct view *view,struct window *w,float alpha
     CGRect shown=w->strip_last_frame; shown.size.width*=scale; shown.size.height*=scale;
     return hwm_window_alpha(w)>.05f && CGRectIntersectsRect(shown,hwm_display_surface(view));
 }
-/* At rest the sweep already has the displayed rectangle. Detect both
- * a missed reveal and a lost zoom transform without another server read.
- * A hidden window's last drawn frame belongs to an older camera. */
-static double hwm_reveal_last;
-static bool hwm_reveal_due(struct view *view,struct window *w,double now,CGRect shown)
-{
-    if(!view || !w || !w->application || (!w->strip_offscreen && !hwm_plane_fit_active && !w->strip_plane_scaled) || !w->strip_initialized || !hwm_view_live(view) || hwm_view_in_motion(view,now) ||
-       w->strip_native_move_pending || w->strip_native_resize_pending || w->strip_close_pending || w->strip_close_ghost || w->strip_ordered_out ||
-       hwm_workflow_tab_hidden(w) || window_check_flag(w,WINDOW_MINIMIZE) || window_check_flag(w,WINDOW_FULLSCREEN) ||
-       w->strip_fullscreen_away || w->application->is_hidden || w->id==hwm_drag_window || w->id==hwm_edge_window ||
-       now-w->strip_start<hwm_duration+.1) return false;
-    double scale=hwm_plane_scale>0 ? hwm_plane_scale : 1;
-    CGRect bounds=hwm_bounds(view);
-    CGRect should=CGRectMake(bounds.origin.x+(w->strip_world_x-hwm_offset(view,now))*scale,
-                             bounds.origin.y+(w->strip_world_y-hwm_plane_camera_y(now))*scale,
-                             w->strip_width*scale,w->strip_height*scale);
-    return hwm_projection_missing(should,shown,hwm_display_surface(view),w->strip_offscreen);
-}
+#include "plane_recovery.m"
 /* A window floated by default as it appeared is a main window after all
  * (WINDOW_ADMISSION_JOIN): what it had as a floating window is let go, and
  * it is placed like any new window. Seen floating for a while already, it
@@ -4158,7 +4147,7 @@ static void horizontal_reconcile(void)
         if(view && view->layout==VIEW_STRIP && w->strip_initialized &&
            !w->strip_ordered_out && !hwm_workflow_tab_hidden(w) && w->id!=hwm_drag_window && g_mouse_state.window!=w &&
            !hwm_view_in_motion(view,now) && !w->strip_size_pending &&
-           now-w->strip_start>hwm_duration+.1 && !CGRectIsNull(w->strip_last_frame)) {
+           now-w->strip_start>hwm_duration+.1) {
             if(swept<HWM_SWEEP_MAX) sweep[swept++]=w->id;
         }
     })
@@ -4169,6 +4158,7 @@ static void horizontal_reconcile(void)
     for(int i=0;i<swept;i++) CFRelease(numbers[i]);
     CFTypeRef query=ids ? SLSWindowQueryWindows(g_connection,ids,swept) : NULL;
     CFTypeRef iterator=query ? SLSWindowQueryResultCopyWindows(query) : NULL;
+    HWMRecoveryPass recovery={0};
     while(iterator && SLSWindowIteratorAdvance(iterator)) {
         struct window *w=window_manager_find_window(&g_window_manager,SLSWindowIteratorGetWindowID(iterator));
         if(!w) continue;
@@ -4186,16 +4176,6 @@ static void horizontal_reconcile(void)
                     }
                 }
             } else w->strip_alpha_suspect_at=0;
-            /* Two consecutive misses filter out late presentation. Repair
-             * all affected tiles on one wake, then throttle further retries. */
-            if(hwm_reveal_due(home,w,now,SLSWindowIteratorGetScreenRect(iterator))) {
-                if(!(w->strip_reveal_suspect_at>0)) w->strip_reveal_suspect_at=now;
-                else if(now-w->strip_reveal_suspect_at>=.1 && (now==hwm_reveal_last || now-hwm_reveal_last>=2)) {
-                    w->strip_reveal_suspect_at=0; hwm_reveal_last=now;
-                    w->strip_transform_dirty=true; ++hwm_reveal_repairs; hwm_wake();
-                    debug("tana2d: %d was missing on screen; restoring presentation\n",w->id);
-                }
-            } else w->strip_reveal_suspect_at=0;
         }
         // AppKit can constrain an off-screen window after our final move.
         // A delayed notification may have been suppressed during animation;
@@ -4214,6 +4194,8 @@ static void horizontal_reconcile(void)
         // Until a saved offscreen size has been placed, the native frame
         // can still be the application's pre-manager size.
         if(resized && w->strip_offscreen && hwm_zoom_size_restoring(w->id)) continue;
+        if(home && home->layout==VIEW_STRIP)
+            hwm_check_projection(&recovery,home,w,now,SLSWindowIteratorGetScreenRect(iterator),actual);
         if(resized || fabs(actual.origin.x-w->frame.origin.x)>.5 || fabs(actual.origin.y-w->frame.origin.y)>.5) {
             // Apps do not always emit AX resize notifications. Reconcile
             // the final native size as well as its independent anchor.
@@ -4225,6 +4207,7 @@ static void horizontal_reconcile(void)
     if(iterator) CFRelease(iterator);
     if(query) CFRelease(query);
     if(ids) CFRelease(ids);
+    hwm_finish_recovery(&recovery);
 }
 
 /* Tana2D named the window when it asked for an activation, so the report that

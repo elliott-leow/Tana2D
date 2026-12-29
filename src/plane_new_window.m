@@ -27,11 +27,16 @@ static void hwm_place_new(struct view *view,struct window *w,NSDictionary *rule)
         HWMPlaneRect original={[saved[@"x"] doubleValue],[saved[@"y"] doubleValue],
             window_can_resize(w) ? [saved[@"width"] doubleValue] : width,
             window_can_resize(w) ? [saved[@"height"] doubleValue] : height};
-        HWMPlanePoint point=local ? (HWMPlanePoint){original.x,original.y} :
-            hwm_saved_fallback(hwm_view_camera(view,hwm_now()),bounds,measured?native:w->frame,width,height);
-        w->strip_world_x=point.x; w->strip_world_y=point.y;
-        w->strip_width=local?original.width:width; w->strip_height=local?original.height:height;
-        if(local) {
+        HWMPlaneRect placed=original;
+        bool restored=local || hwm_saved_local_rect(saved,view,&placed);
+        if(!restored) {
+            HWMPlanePoint point=hwm_rehome_fallback(view,w,hwm_view_camera(view,hwm_now()),bounds,measured?native:w->frame,width,height);
+            placed=(HWMPlaneRect){point.x,point.y,width,height};
+        }
+        w->strip_world_x=placed.x; w->strip_world_y=placed.y;
+        w->strip_width=window_can_resize(w)?placed.width:width;
+        w->strip_height=window_can_resize(w)?placed.height:height;
+        if(restored) {
             if(!hwm_zoom_restore_sizes) hwm_zoom_restore_sizes=[NSMutableSet new];
             [hwm_zoom_restore_sizes addObject:@(w->id)];
         }

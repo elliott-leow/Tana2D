@@ -84,6 +84,8 @@ test:
 	./build/plane_displays_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -fno-objc-arc -fsanitize=address,undefined tests/plane_displays_load_test.m -framework Cocoa -o build/plane_displays_load_test
 	./build/plane_displays_load_test
+	$(CC) -std=c11 -Wall -Wextra -Werror -fno-objc-arc -fsanitize=address,undefined tests/plane_recovery_test.m -framework Cocoa -o build/plane_recovery_test
+	./build/plane_recovery_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -fno-objc-arc -fsanitize=address,undefined tests/plane_displays_rehome_test.m -framework Cocoa -o build/plane_displays_rehome_test
 	./build/plane_displays_rehome_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -fno-objc-arc -fsanitize=address,undefined tests/plane_new_window_test.m -framework Cocoa -o build/plane_new_window_test

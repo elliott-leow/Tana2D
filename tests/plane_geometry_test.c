@@ -381,6 +381,16 @@ static void test_auto_center(void)
     assert(hwm_plane_center_camera((HWMPlaneRect){1000,300,600,1400},1200,900,&target));
     near(target.y,300); // Taller than the viewport: top-aligned.
     assert(!hwm_plane_center_camera((HWMPlaneRect){1000,300,1600,400},1200,900,&target));
+    // Wheel and explicit selection can recover a wide window without
+    // making passive panning snap to the same window.
+    HWMPlaneRect codex={498,-989,1758,1047};
+    target=hwm_plane_explicit_camera(codex,codex,1686,1047);
+    near(target.x,498); near(target.y,-989);
+    HWMPlaneRect group={0,10,2000,700}, member={1400,10,600,350};
+    target=hwm_plane_explicit_camera(group,member,1200,900);
+    near(target.x,1100); near(target.y,-90);
+    target=hwm_plane_explicit_camera(group,member,2200,900);
+    near(target.x,-100); near(target.y,-90);
     HWMPlanePoint targets[]={{700,50},{1400,50}};
     HWMPlaneCamera start={400,50,1};
     assert(hwm_plane_auto_center(start,(HWMPlaneCamera){640,80,1},targets,2,120)==0);

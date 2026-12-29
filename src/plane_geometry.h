@@ -758,6 +758,16 @@ static inline double hwm_plane_camera_launch(HWMPlaneCamera from,HWMPlaneCamera 
     return fmin(along,.8*hstrip_spring_omega(duration,1));
 }
 
+/* Explicit selection keeps the group's framing on axes where it fits.
+ * On a smaller display show the selected member, leaving even a very
+ * large window's title bar and controls within reach. */
+static inline HWMPlanePoint hwm_plane_explicit_camera(HWMPlaneRect group,HWMPlaneRect member,double width,double height)
+{
+    HWMPlaneRect x=group.width<=width ? group : member;
+    HWMPlaneRect y=group.height<=height ? group : member;
+    return (HWMPlanePoint){x.x-fmax(0,width-x.width)*.5,y.y-fmax(0,height-y.height)*.5};
+}
+
 /* Camera that centers a plane rectangle at 100%: centered horizontally and
  * vertically when it fits, top-aligned when taller than the viewport. A
  * rectangle wider than the viewport has no single centered view. */

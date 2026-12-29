@@ -181,9 +181,9 @@ static void horizontal_fullscreen_exited(struct window *w)
         if(!hwm_view_live(view) && plane>=0 && hwm_planes_switchable(true)) hwm_planes_activate(plane);
         if(hwm_view_live(view)) {
             CGRect bounds=hwm_bounds(view);
-            HWMPlaneRect r=hwm_plane_frame_rect(view,w); // A split group fills the screen together.
+            HWMPlanePoint p=hwm_plane_frame_target(view,w,bounds.size);
             hwm_preserve_focus_window=w->id; hwm_preserve_focus_until=hwm_now()+1;
-            hwm_plane_transition_to(view,r.x+(r.width-bounds.size.width)*.5,r.y-fmax(0,(bounds.size.height-r.height)*.5),1,true);
+            hwm_plane_transition_to(view,p.x,p.y,1,true);
         }
     }
     debug("tana2d: %d left native fullscreen\n",w->id);

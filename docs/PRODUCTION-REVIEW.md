@@ -8,7 +8,7 @@ not add to the total. Record the regression check alongside each fix.
 
 ## December 28, 2026
 
-**224 distinct fixes verified by automated checks or live probes.** Physical
+**236 distinct fixes verified by automated checks or live probes.** Physical
 acceptance remains open. The first 23 fixes landed in `c5961ad` and `de4db48`.
 
 | ID | Failure and corrected behavior | Evidence |
@@ -237,16 +237,53 @@ acceptance remains open. The first 23 fixes landed in `c5961ad` and `de4db48`.
 | 222 | If the user began panning a second display during launch, the requested terminal lost its destination. Route to the requested display immediately and defer its reveal until the gesture settles. | plane_desktop_shortcut_test |
 | 223 | The first middle drag or Command-wheel gesture could reach an app on the second screen while Tana2D was drawing the first. Start the gesture on the display under the press and keep a drag there through release. | plane_displays_load_test, strip_runtime_test, live launch and drag replay |
 | 224 | Command-Return could miss empty wallpaper immediately after a screen crossing. Keep each visible desktop’s last projected window positions and invalidate them when its Space or bounds change. | plane_desktop_shortcut_test, live two-display test |
+| 225 | After a corner pan the native midpoint could be above both displays while a corner crossed the seam. Keep the native frame on its original Space through release. | native_zoom_test, live two-display corner pan |
+| 226 | A native Space scan could remove the original owner of a projected window before the other display claimed it. Keep the same owner through either scan order and retry a rejected transfer. | plane_recovery_test |
+| 227 | A temporarily unordered tile could be readmitted to a different display with its original coordinates. Defer competing admissions and return it to the saved connected display. | plane_recovery_test |
+| 228 | An opaque window on an inactive display could keep an old zoom transform indefinitely and be clipped out of sight. Repair it from that display’s camera without activating the display. | plane_recovery_test, strip_runtime_test |
+| 229 | Clearing cached frames on resume could exclude an inactive window from every subsequent visibility check. Rebuild its presentation from the saved position and size. | plane_recovery_test |
+| 230 | Pausing or quitting at overview zoom could leave attached panels transparent. Release their visibility with the main window. | plane_visibility_failure_test |
+| 231 | The native display-removal scan could claim a window before Tana2D calculated a placement on the surviving screen. Reserve it for the removal handler without sending it back. | plane_recovery_test |
+| 232 | The first bounds after unplug could still describe the old screen. Keep the title bar within the surviving viewport at its current zoom. | plane_displays_rehome_test |
+| 233 | Windows left at a disconnected monitor’s coordinates could all land in the same spot. Use a nearby opening or stagger the title bars on a crowded screen. | plane_displays_rehome_test |
+| 234 | Restarting with a monitor unplugged could erase the temporary layout even when the home layout survived. Save both and validate the temporary display on normal and late admission. | plane_saved_display_test, plane_new_window_test |
+| 235 | Command-wheel zoom ignored a window wider than the viewport and explicit selections could center its title-bar controls offscreen. Align the leading edge for oversized windows and frame the selected member when a group cannot fit. | plane_geometry_test, strip_runtime_test, plane_fullscreen_test |
+| 236 | At 100% on a Retina display, releasing a middle drag at a half point shifted the window as native placement took over. Use the same whole-point grid while held and after release, retaining the precise mouse delta and zoomed-out motion. | strip_runtime_test, live half-point drag and release |
 
 The Settings editor also checks collisions against custom exec and jump
 bindings, uses the configured modifier, and exposes per-app mouse exceptions
 and centering controls. These changes are outside the count above.
+
+### Input and display ownership
+
+[i3 scopes mouse bindings to parts of a window](https://i3wm.org/docs/userguide.html#_mouse_bindings).
+[Sway respects shortcut inhibitors requested by the focused client](https://man.archlinux.org/man/sway.5.en#COMMANDS).
+Tana2D uses the pointer's desktop and the visible app surfaces to route
+Command-Return. An empty desktop can launch the terminal. Over a document,
+the app keeps the shortcut. A background repair updates the occupied area
+of its own display without switching the keyboard's target.
 
 ### Verification and remaining work
 
 - Run `make` and `make test` in the checkout. The suite includes Objective-C
   runtime tests, C geometry and gesture tests, WebKit settings tests and
   Python tests. Several runtime targets use ASan and UBSan.
+- During a two-display corner pan the app's projected image crossed the
+  seam while its native frame stayed on the external display. The terminal
+  on the laptop stayed still through 298 paired samples. This check ran on
+  the initial ownership fix before the external monitor disconnected.
+- The recorded failure had an opaque 352 × 210 image on one display and a
+  1,758 × 1,047 native window on another. The recovery fixture checks this
+  exact mismatch, a stale process ID, a failed commit and a correct retry.
+- On the laptop the signed build restored ten positions within one point
+  across restart, including four temporary placements. A synthetic drag
+  by (−100.5, −121.5) originally shifted the top edge by one point after
+  release. After the fix all 231 samples across that handoff had the same
+  displayed rectangle. A second drag and return recorded 458 samples with
+  constant opacity and size. Command-wheel zoom from 100% to 87% and back
+  brought the oversized window's left edge from −24 to 12. These checks
+  used WindowServer measurements. Physical wheel feel, visual artifacts
+  between samples and a hardware reconnect still need separate checks.
 - On the development Mac, tagged mouse and keyboard events were intercepted
   after the manager so application pass-through could be checked without
   editing a document. The built-in display had no tiles. The external display

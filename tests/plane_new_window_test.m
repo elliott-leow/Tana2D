@@ -26,10 +26,12 @@ static NSMutableSet *hwm_zoom_restore_sizes;
 #define hwm_bounds(view) CGRectMake(1800,40,1200,800)
 #define hwm_now() 10.
 #define window_can_resize(w) resize
-#define hwm_late_take(wid,pid,now) nil
+static NSDictionary *saved_late;
+#define hwm_late_take(wid,pid,now) saved_late
+#define hwm_saved_local_rect(entry,v,r) ((*(r)=(HWMPlaneRect){31,42,612,503}),true)
 #define hwm_planes_for_display_uuid(display) (-1)
 #define hwm_view_camera(view,now) ((HWMPlaneCamera){100,300,.5})
-#define hwm_saved_fallback(...) ((HWMPlanePoint){0,0})
+#define hwm_rehome_fallback(...) ((HWMPlanePoint){0,0})
 #define hwm_saved_transfer(...) ((void)0)
 #define hwm_view_live(view) is_live
 #define hwm_offset(view,now) (105.)
@@ -100,6 +102,14 @@ int main(void)
         assert(w.strip_world_x==810 && w.strip_world_y==540);
         hwm_place_new(&v,&w,@{@"openBesideCurrent":@YES});
         assert(w.strip_world_x==1062 && w.strip_world_y==400);
+        saved_late=@{@"display":@"disconnected",@"x":@10000,@"y":@20000,@"width":@1100,@"height":@700};
+        resize=true;
+        hwm_place_new(&v,&w,nil);
+        assert(w.strip_world_x==31 && w.strip_world_y==42 && w.strip_width==612 && w.strip_height==503);
+        resize=false;
+        hwm_place_new(&v,&w,nil);
+        assert(w.strip_world_x==31 && w.strip_world_y==42 && w.strip_width==800 && w.strip_height==600);
+        [hwm_zoom_restore_sizes release];
     }
     return 0;
 }

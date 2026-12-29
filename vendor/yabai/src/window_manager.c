@@ -2796,6 +2796,7 @@ static void window_manager_validate_windows_on_space(struct window_manager *wm, 
         if (!found) {
             struct window *window = window_manager_find_window(wm, view_window_list[i]);
             if (!window) continue;
+            if (horizontal_keep_plane_owner(window, view, 0)) continue;
 
             //
             // @cleanup
@@ -2824,8 +2825,8 @@ static void window_manager_check_for_windows_on_space(struct window_manager *wm,
         if (!window || !window_manager_should_manage_window(window)) continue;
 
         struct view *existing_view = window_manager_find_managed_window(wm, window);
+        if (existing_view != view && horizontal_keep_plane_owner(window, existing_view, view->sid)) continue;
         if (existing_view && existing_view->layout != VIEW_FLOAT && existing_view != view) {
-
             //
             // @cleanup
             //

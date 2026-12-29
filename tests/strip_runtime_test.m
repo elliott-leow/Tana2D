@@ -1065,6 +1065,10 @@ static void test_pan_release_auto_center(void)
     selection_hit=w;
     assert(hwm_wheel_center(&view,CGPointMake(320,380),&target));
     assert(target.x==-1140 && target.y==120 && target.scale==1 && !hwm_nav_pending && !ax_calls);
+    w->strip_width=1758; w->strip_height=1047;
+    assert(hwm_wheel_center(&view,CGPointMake(320,380),&target));
+    assert(target.x==-740 && target.y==420 && !hwm_nav_pending && !ax_calls);
+    w->strip_width=400; w->strip_height=300;
     target.scale=.75;
     assert(!hwm_wheel_center(&view,CGPointMake(320,380),&target));
     target.scale=1; hwm_auto_center=false;
@@ -1254,6 +1258,34 @@ static void test_workspace_trackpad_pointer(void)
     assert(!pick_event(kCGEventLeftMouseDown,CGPointMake(200,200))); // App gets next press.
     selection_hit=NULL;
 }
+static void test_background_repair_hits(void)
+{
+    reset();
+    HWMDisplayPlanes screens={.count=1,.plane={{.display=1,.space=91,.visible=true,.frame={0,0,1224,963}}}};
+    hwm_workspace_publish_desktops(&screens);
+    hwm_plane_resize_publish(&view);
+    uint64_t revision=hwm_resize_hit_revision;
+    size_t count=hwm_resize_hit_count;
+    assert(count>0);
+    CGRect original=hwm_resize_hits[0].frame;
+    struct view other=view; other.sid=91;
+    windows[0].strip_last_frame.origin.x+=33;
+    windows[0].frame.size.width*=.5; // App accepted only half the requested size.
+    windows[0].strip_plane_scaled=true;
+    windows[0].strip_last_plane_scale=.5;
+    atomic_store(&hwm_click_published_focus,77);
+    hwm_plane_scale=.5;
+    hwm_plane_resize_publish(&other);
+    assert(hwm_resize_hit_revision==revision && hwm_resize_hit_count==count);
+    assert(CGRectEqualToRect(original,hwm_resize_hits[0].frame));
+    assert(atomic_load(&hwm_click_published_focus)==77 && hwm_published_scale==1);
+    assert(hwm_desktop_hits[0].count==count && !hwm_desktop_hits[0].native);
+    assert(hwm_desktop_hits[0].occupied[0].origin.x==original.origin.x+33);
+    assert(CGRectContainsPoint(hwm_desktop_hits[0].occupied[0],
+        CGPointMake(original.origin.x+33+original.size.width*.375,original.origin.y+20)));
+    screens.count=0; hwm_workspace_publish_desktops(&screens);
+    reset(); hwm_plane_resize_publish(&view);
+}
 static void test_mouse_browse(void)
 {
     reset(); selection_hit=&windows[0];
@@ -1304,6 +1336,34 @@ static void drain_middle_pan(void)
     assert(test_action==HWM_MIDDLE_PAN && test_input);
     HWMMiddlePan *pending=test_input; test_input=NULL;
     hwm_middle_apply(pending);
+}
+
+static void test_retina_middle_release(void)
+{
+    reset(); view.sid=27;
+    hwm_surface_scale=2; atomic_store(&hwm_mouse_mode,true);
+    CGEventRef down=CGEventCreateMouseEvent(NULL,kCGEventOtherMouseDown,CGPointMake(500,500),kCGMouseButtonCenter);
+    CGEventSetFlags(down,0);
+    struct window *w=&windows[0];
+    w->strip_world_x=w->strip_from_x=498; w->strip_world_y=w->strip_from_y=-989;
+    view.strip_offset=534; test_camera_y=-989;
+    assert(hwm_middle_begin(down));
+    CGPoint p=CGPointMake(399.5,378.5);
+    assert(hwm_middle_update(p,false)); drain_middle_pan(); hwm_render(&view,clock_now);
+    // Keep the exact press delta in the model, but draw the same grid as
+    // the native handoff, including a camera with a negative half point.
+    assert(view.strip_offset==634.5 && test_camera_y==-867.5);
+    CGRect held=w->strip_last_frame;
+    assert(held.origin.x==12+498-round(634.5) && held.origin.y==51-989-round(-867.5));
+    assert(hwm_middle_update(p,true)); drain_middle_pan(); hwm_render(&view,clock_now+.01);
+    assert(CGRectEqualToRect(held,w->strip_last_frame));
+    // A zoomed-out pan retains half-point motion on a Retina screen.
+    hwm_plane_scale=.5; view.strip_offset=498; test_camera_y=-989;
+    assert(hwm_middle_begin(down) && hwm_middle_update(CGPointMake(515.5,512.5),false));
+    drain_middle_pan(); hwm_render(&view,clock_now+.02);
+    assert(w->strip_last_frame.origin.x==27.5 && w->strip_last_frame.origin.y==63.5);
+    assert(hwm_middle_release()); hwm_surface_scale=1;
+    atomic_store(&hwm_middle_released_until,0); CFRelease(down);
 }
 
 static void test_middle_queue(void)
@@ -1962,7 +2022,7 @@ int main(void)
     test_click_intent_history_integration();
     test_content_drag_cancel_and_workspace_handoff();
     test_workspace_trackpad_pointer();
-    test_mouse_browse(); test_middle_pan(); test_middle_queue(); test_mouse_wheel();
+    test_background_repair_hits(); test_mouse_browse(); test_middle_pan(); test_retina_middle_release(); test_middle_queue(); test_mouse_wheel();
     test_release_never_repositions();
     test_recorded_cursor_stall();
     test_native_titlebar_keeps_surface_ownership();

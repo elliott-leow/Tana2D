@@ -7,6 +7,7 @@ static bool horizontal_flush_node(struct window_node *node);
 static void horizontal_tick(void);
 static void horizontal_display_removing(uint32_t did);
 static bool horizontal_known_display(uint32_t did,uint64_t sid);
+static bool horizontal_keep_plane_owner(struct window *window,struct view *owner,uint64_t listed_space);
 static bool horizontal_interacting(void);
 static void horizontal_input(void *context, int action);
 static void horizontal_replay_native_down(CGEventTapProxy proxy);

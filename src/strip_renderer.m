@@ -7,19 +7,7 @@ static bool hwm_tile_split_begin_renderer_adoption(struct view *view,struct wind
 static void hwm_tile_split_end_renderer_adoption(struct view *view);
 static uint64_t hwm_middle_draw_space;
 static double hwm_rendered_offset, hwm_rendered_camera_y, hwm_rendered_plane_scale; // The camera of the frame last drawn.
-/* Only correct a lost presentation, never an ordinary difference in
- * rounding. Tiny windows at deep zoom still have a visible centre. */
-static bool hwm_projection_missing(CGRect desired,CGRect shown,CGRect screen,bool hidden)
-{
-    if(CGRectIsEmpty(desired) || !CGRectIntersectsRect(CGRectInset(desired,fmin(2,desired.size.width*.25),
-                                                                fmin(2,desired.size.height*.25)),screen)) return false;
-    // A lost transform can move a large window hundreds of points while
-    // both rectangles still overlap. Require a meaningful discrepancy
-    // beyond native pixel rounding, confirmed on two separate sweeps.
-    return hidden || CGRectIsEmpty(shown) || !CGRectIntersectsRect(shown,desired) ||
-        fabs(shown.origin.x-desired.origin.x)>4 || fabs(shown.origin.y-desired.origin.y)>4 ||
-        fabs(shown.size.width-desired.size.width)>4 || fabs(shown.size.height-desired.size.height)>4;
-}
+#include "plane_projection.h"
 // A layout animation already drawn in motion must finish before native
 // landing, which uses the final world coordinates without interpolation.
 static bool hwm_native_placement_ready(struct view *view,double now)
@@ -49,6 +37,15 @@ static bool hwm_render(struct view *view, double now)
     CGRect bounds = hwm_bounds(view);
     double offset = hwm_offset(view, now);
     double camera_y=hwm_plane_camera_y(now), plane_scale=hwm_plane_scale;
+    // At actual size a mouse held on a half point must draw the exact
+    // placement AppKit will use on release. Round only the presentation.
+    // The grab still accumulates the full displacement from its origin.
+    bool direct_pan=hwm_mouse_pan_active(now);
+    if(plane_scale==1 && !hwm_camera_animating && !view->strip_scrolling && !hwm_plane_y_scrolling &&
+       (direct_pan || hwm_middle_protects_camera(now))) {
+        offset=round(offset);
+        camera_y=round(camera_y);
+    }
     double leadX=fmax(-240,fmin(240,3*(offset-hwm_rendered_offset)*plane_scale));
     double leadY=fmax(-240,fmin(240,3*(camera_y-hwm_rendered_camera_y)*plane_scale));
     hwm_rendered_offset = offset; hwm_rendered_camera_y = camera_y; hwm_rendered_plane_scale=plane_scale;
@@ -60,7 +57,6 @@ static bool hwm_render(struct view *view, double now)
     bool travelling=hwm_view_in_motion(view,now);
     // Use a single presentation path throughout a grab, including when a
     // window crosses the menu bar or the boundary between two displays.
-    bool direct_pan=hwm_mouse_pan_active(now);
     view->strip_projected_until=0;
     if(hwm_shelf_moving(now)) active=true;
     hwm_visibility_prepare(view,now);

@@ -492,6 +492,7 @@ static void hwm_planes_drag_hop_end(struct window *w)
 
 #endif
 #if (!defined(HWM_PLANES_PLACE_TEST) && !defined(HWM_PLANES_RECONNECT_TEST) && !defined(HWM_PLANES_LOAD_TEST)) || defined(HWM_PLANES_REHOME_TEST)
+#include "plane_fallback.h"
 /* A window whose plane went away (its display was disconnected) is given
  * to the plane of the display it is on now, where it is on screen. */
 typedef struct {
@@ -540,10 +541,11 @@ static bool hwm_planes_rehome(struct window *w)
     if(SLSGetWindowBounds(g_connection,w->id,&frame)!=kCGErrorSuccess || CGRectIsNull(frame)) frame=w->frame;
     HWMPlaneCamera camera=hwm_view_camera(dest,hwm_now());
     CGRect bounds=hwm_bounds(dest);
-    HWMPlanePoint world={camera.x+(frame.origin.x-bounds.origin.x)/camera.scale,camera.y+(frame.origin.y-bounds.origin.y)/camera.scale};
-    if(!isfinite(world.x) || !isfinite(world.y)) world=(HWMPlanePoint){camera.x,camera.y};
     double old_width=w->strip_width, old_height=w->strip_height;
-    if(frame.size.width>=160 && frame.size.height>=100) { w->strip_width=frame.size.width; w->strip_height=frame.size.height; }
+    if(isfinite(frame.size.width) && isfinite(frame.size.height) && frame.size.width>=160 && frame.size.height>=100) {
+        w->strip_width=frame.size.width; w->strip_height=frame.size.height;
+    }
+    HWMPlanePoint world=hwm_rehome_fallback(dest,w,camera,bounds,frame,w->strip_width,w->strip_height);
     if(!hwm_planes_place(w,dest,world)) {
         w->strip_width=old_width; w->strip_height=old_height;
         hwm_rehome_defer(w); return false;
@@ -676,6 +678,7 @@ static void horizontal_display_removing(uint32_t did)
     if(at<0) return;
     hwm_planes_save_live();
     hwm_reconnect_capture(&hwm_planes.plane[at]);
+    hwm_planes.plane[at].retiring=true;
 }
 
 static void hwm_reconnect_arm(void)
@@ -847,20 +850,7 @@ static uint64_t hwm_planes_destination(struct window *w,uint64_t sid)
     return i>=0 ? hwm_planes.plane[i].space : hwm_space;
 }
 
-/* A plane window that macOS gave to another plane's desktop (it reassigns
- * windows by where most of them lie) goes back to its own, at most once a
- * second each so the two never fight. Windows in flight are left alone. */
-static void hwm_planes_pin(struct window *w,struct view *home,uint64_t actual)
-{
-    if(!w || !home || hwm_planes.count<2 || actual==home->sid || !hwm_planes_is_plane_space(actual)) return;
-    if(w->id==hwm_drag_window || g_mouse_state.window==w || w->strip_fullscreen_away) return;
-    double now=hwm_now();
-    if(now-w->strip_plane_pinned<1) return;
-    w->strip_plane_pinned=now;
-    debug("tana2d: %u was moved to another display's desktop; back to its plane\n",w->id);
-    scripting_addition_move_window_to_space(home->sid,w->id);
-    w->strip_transform_dirty=true;
-}
+#include "plane_ownership.m"
 
 /* The housekeeping sweep found `w`, a window that was a tile, ordered in on
  * plane Space `sid` with no plane holding it. A window can only get there by
@@ -875,6 +865,7 @@ static void hwm_planes_readopt(struct window *w,uint64_t sid)
     if(!w || !w->strip_initialized || !w->is_root || w->strip_close_ghost || w->strip_close_pending || w->strip_owner ||
        window_check_flag(w,WINDOW_FULLSCREEN) || !hwm_planes_is_plane_space(sid) || !window_manager_should_manage_window(w)) return;
     if(w->strip_fullscreen_away) { hwm_fullscreen_return(w); return; }
+    if(!hwm_planes_return_home(w,&sid)) return;
     struct view *dest=space_manager_find_view(&g_space_manager,sid);
     if(!dest || dest->layout!=VIEW_STRIP) return;
     if(hwm_planes_foreign(w,sid)) { hwm_planes_rehome(w); return; }

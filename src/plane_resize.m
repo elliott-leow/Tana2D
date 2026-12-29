@@ -58,6 +58,7 @@ static void hwm_plane_resize_publish(struct view *view)
 {
     HWMPlaneResizeHit hits[HWM_MAX_HITS]; size_t count=0;
     bool overflow=false;
+    bool background=view && !hwm_view_live(view);
     if(view) for(struct window_node *n=window_node_find_first_leaf(view->root);n;n=window_node_find_next_leaf(n)) for(int i=0;i<n->window_count;i++) {
         struct window *w=window_manager_find_window(&g_window_manager,n->window_list[i]);
         if(!w || w->strip_offscreen || w->strip_close_ghost || hwm_workflow_tab_hidden(w) ||
@@ -65,14 +66,30 @@ static void hwm_plane_resize_publish(struct view *view)
         /* Use the same current native-size reconciliation as the visible
          * feedback rectangle.  strip_last_frame supplies the presented
          * origin, while an async resize can make w->frame stale for a frame. */
-        CGRect frame=hwm_feedback_plane_frame(view,w);
+        CGRect frame;
+        if(background && w->strip_plane_scaled && w->strip_last_plane_scale>0) {
+            // The transform can fit a constrained native size into the
+            // requested rectangle. Use its full presented area for input.
+            frame=w->strip_last_frame;
+            frame.size.width*=w->strip_last_plane_scale;
+            frame.size.height*=w->strip_last_plane_scale;
+        } else frame=hwm_feedback_plane_frame(view,w);
         if(CGRectIsNull(frame)) continue;
         if(count<HWM_MAX_HITS) hits[count++]=(HWMPlaneResizeHit){w->id,frame,w->strip_last_offset,
             w->strip_last_camera_y,w->strip_last_plane_scale,window_check_flag(w,WINDOW_RESIZABLE)};
         else overflow=true;
     }
-    atomic_store(&hwm_click_published_focus,g_window_manager.focused_window_id);
     CGRect screen=view ? hwm_screen(view) : CGRectNull;
+    if(background) {
+        // A background repair only changes the desktop's occupied area.
+        // Leave the live pointer, focus and click/resize routing untouched.
+        bool native=hwm_view_camera(view,hwm_now()).scale>=1;
+        os_unfair_lock_lock(&hwm_resize_hit_lock);
+        hwm_desktop_publish_hits(view->sid,screen,hits,count+overflow,native);
+        os_unfair_lock_unlock(&hwm_resize_hit_lock);
+        return;
+    }
+    atomic_store(&hwm_click_published_focus,g_window_manager.focused_window_id);
     os_unfair_lock_lock(&hwm_resize_hit_lock);
     if(view) hwm_desktop_publish_hits(view->sid,screen,hits,count+overflow,hwm_plane_scale>=1 && !hwm_camera_animating);
     hwm_click_published_animating=hwm_camera_animating;

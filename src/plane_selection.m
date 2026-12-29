@@ -113,11 +113,11 @@ static bool hwm_wheel_center(struct view *view,CGPoint pointer,HWMPlaneCamera *t
     if(!view || !hwm_auto_center || target->scale!=1) return false;
     bool floating=false;
     struct window *w=hwm_plane_surface_at(view,pointer,&floating);
-    if(!w || floating) return false;
+    if(!w || floating || !hwm_plane_rect_valid((HWMPlaneRect){w->strip_world_x,w->strip_world_y,w->strip_width,w->strip_height})) return false;
     CGRect bounds=hwm_bounds(view);
-    HWMPlanePoint center;
-    if(!hwm_plane_center_camera(hwm_plane_frame_rect(view,w),bounds.size.width,bounds.size.height,&center)) return false;
-    target->x=center.x; target->y=center.y;
+    if(CGRectIsEmpty(bounds)) return false;
+    HWMPlanePoint center=hwm_plane_frame_target(view,w,bounds.size);
+    target->x=round(center.x); target->y=round(center.y);
     return true;
 }
 
@@ -244,6 +244,9 @@ static void hwm_zoom_anchor_hover(struct view *view,struct window *w,CGPoint poi
     origin.y=fmax(origin.y,round(hwm_screen(view).origin.y));
     CGRect native=CGRectNull;
     if(SLSGetWindowBounds(g_connection,w->id,&native)!=kCGErrorSuccess) return;
+    // At low zoom a pointer near a tile's far edge can put the unscaled
+    // anchor on another desktop. Hover must never transfer the window.
+    if(hwm_planes_overlaps_other((CGRect){origin,native.size})) return;
     // A little slack: a popup then opens within a few points of the pointer.
     if(fabs(native.origin.x-origin.x)<16 && fabs(native.origin.y-origin.y)<16) return;
     // One move in flight per window; its completion wakes the clock, and the
@@ -489,8 +492,8 @@ static void hwm_plane_choose_window(struct view *view,struct window *target)
     hwm_focus_queue_enqueue(&hwm_nav_window,&hwm_nav_pending,&hwm_nav_automatic,target->id,false); hwm_nav_time=hwm_now();
     hwm_last_input=hwm_now(); hwm_preserve_focus_window=target->id; hwm_preserve_focus_until=hwm_now()+1;
     hwm_feedback_focus(NULL,target);
-    HWMPlaneRect r=hwm_plane_frame_rect(view,target); // A split group fills the screen together.
-    hwm_plane_transition_to(view,r.x+(r.width-bounds.size.width)*.5,r.y-fmax(0,(bounds.size.height-r.height)*.5),1,true);
+    HWMPlanePoint p=hwm_plane_frame_target(view,target,bounds.size);
+    hwm_plane_transition_to(view,p.x,p.y,1,true);
 }
 static void __attribute__((unused)) hwm_plane_choose_at(CGPoint point)
 {
