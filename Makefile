@@ -94,6 +94,8 @@ test:
 	./build/plane_commands_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -Wno-unused-function -fno-objc-arc -fsanitize=address,undefined tests/plane_desktop_shortcut_test.m -framework Cocoa -o build/plane_desktop_shortcut_test
 	./build/plane_desktop_shortcut_test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Wno-unused-function -fno-objc-arc -fsanitize=address,undefined tests/plane_return_menu_test.m -framework Cocoa -o build/plane_return_menu_test
+	./build/plane_return_menu_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined tests/plane_displays_place_test.m -framework Cocoa -o build/plane_displays_place_test
 	./build/plane_displays_place_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -Wno-unused-function -fno-objc-arc -fsanitize=address,undefined -g tests/plane_saved_display_test.m -framework Cocoa -o build/plane_saved_display_test

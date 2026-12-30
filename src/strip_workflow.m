@@ -513,7 +513,7 @@ static void hwm_undo_capture(void)
     if(h->undo_count && hwm_snapshot_equal(&h->undo[h->undo_count-1],&s)) { hwm_snapshot_free(&s); return; }
     hwm_history_push(h->undo,&h->undo_count,s);
 }
-static bool hwm_history_restore(bool redo)
+static bool hwm_history_restore(bool redo,bool exact)
 {
     struct view *view=hwm_view();
     if(!view || view->layout!=VIEW_STRIP) return false;
@@ -524,7 +524,12 @@ static bool hwm_history_restore(bool redo)
     HWMUndoSnapshot current=hwm_snapshot_capture();
     if(!current.valid) { hwm_snapshot_free(&current); return false; }
     hwm_history_check_branch(h,&current);
-    while(*n && hwm_snapshot_equal(&current,&from[*n-1])) hwm_snapshot_free(&from[--*n]);
+    while(*n && hwm_snapshot_equal(&current,&from[*n-1])) {
+        hwm_snapshot_free(&from[--*n]);
+        // A maximize toggle owns exactly its own snapshot. It can be a
+        // no-op when the focused window already fills the available area.
+        if(exact) { hwm_snapshot_free(&current); return true; }
+    }
     if(!*n) { hwm_snapshot_free(&current); return false; }
     hwm_workflow_undo=from[--*n];
     bool ok=hwm_snapshot_restore();
@@ -560,7 +565,11 @@ static uint32_t hwm_undo_maximized(void) {
     struct view *view = hwm_view();
     if (!view) return 0;
     HWMHistory *h = hwm_history(view->sid);
-    return h && h->undo_count ? h->undo[h->undo_count-1].maximized : 0;
+    if(!h || !h->undo_count) return 0;
+    HWMUndoSnapshot *s=&h->undo[h->undo_count-1];
+    if(!s->maximized) return 0;
+    struct window *w=window_manager_find_window(&g_window_manager,s->maximized);
+    return hwm_workflow_snapshot_contains(s->windows,s->count,hwm_workflow_identity(w)) ? s->maximized : 0;
 }
 static void hwm_undo_mark_maximized(uint32_t wid) {
     struct view *view = hwm_view();
@@ -568,8 +577,12 @@ static void hwm_undo_mark_maximized(uint32_t wid) {
     HWMHistory *h = hwm_history(view->sid);
     if (h && h->undo_count) h->undo[h->undo_count-1].maximized = wid;
 }
-static bool hwm_undo_restore(void) { return hwm_history_restore(false); }
-static bool hwm_redo_restore(void) { return hwm_history_restore(true); }
+static bool hwm_undo_restore_maximized(uint32_t wid)
+{
+    return wid && hwm_undo_maximized()==wid && hwm_history_restore(false,true);
+}
+static bool hwm_undo_restore(void) { return hwm_history_restore(false,false); }
+static bool hwm_redo_restore(void) { return hwm_history_restore(true,false); }
 
 static bool hwm_workflow_cycle_width(struct view *view, struct window *window)
 {

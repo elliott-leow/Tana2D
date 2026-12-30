@@ -9,7 +9,7 @@ const preferences = (() => {
     displays: ["Displays", "Select a screen to customize its controls."],
     appearance: ["Appearance", "Customize window borders and motion."],
     shortcuts: ["Shortcuts", "Select a shortcut to record new keys, disable it, or restore its default."],
-    apps: ["App gestures", "Choose which apps keep their own gestures."]
+    apps: ["App controls", "Choose how individual apps handle gestures and ⌘ Return."]
   };
   const paths = {
     displays: "M3 4h18v13H3zM8 21h8M12 17v4",
@@ -87,10 +87,18 @@ const preferences = (() => {
         ["hud", "On-screen hints", "Show workspace controls and status messages.", true]]
     },
     shortcuts: {
-      "Desktop": [
-        ["desktopTerminal", "Open a terminal over empty space", "Press ⌘ Return with the pointer on the desktop. Over a window, the app keeps the shortcut.", true]]
+      "Return and keypad Enter": [
+        ["maximizeReturn", "⌘ ⇧ Return to fill the screen", "Press again to restore the focused window and its neighbors.", true],
+        ["desktopTerminal", "⌘ Return over empty space", "Open a terminal on the display under the pointer.", true],
+        ["autoTerminal", "⌘ Return in apps", "Open a terminal when the focused app has no matching menu shortcut. Browsers and common editors keep their commands. Set exceptions in App controls.", true]]
     },
-    apps: {"Two-finger pinch": [["pinchApps", "Two-finger pinch", "Pinch to zoom inside specific applications.", []]], "Mouse Mode": [["mouseApps", "Mouse Mode exceptions", "Use middle button and Command-wheel inside specific applications.", []]]}
+    apps: {
+      "Two-finger pinch": [["pinchApps", "Two-finger pinch", "Pinch to zoom inside specific applications.", []]],
+      "Mouse Mode": [["mouseApps", "Mouse Mode exceptions", "Use middle button and Command-wheel inside specific applications.", []]],
+      "Command Return": [
+        ["terminalApps", "Open a terminal with ⌘ Return", "Override an app’s own shortcut, even with automatic detection off.", []],
+        ["appReturnApps", "Keep ⌘ Return in the app", "Protect commands that don’t appear in the app’s menus.", []]]
+    }
   };
   const commands = {
     "Essentials": {commands:"Open command palette", "select-window":"Show workspace", "select-window-alt":"Show workspace (alternate)", "spring-browse":"Hold to browse", "find-window":"Find window", previous:"Previous window", pause:"Pause or resume Tana2D"},
@@ -141,6 +149,8 @@ const preferences = (() => {
     if (uuid && setting!=="pointerHighlight") return value(setting);
     if (shortcut(key)) return state.shortcutDefaults[shortcut(key)];
     if (key==="desktopTerminal") return value("shortcut:terminal")!=="disabled";
+    if (key==="autoTerminal") return value("desktopTerminal") && value("shortcut:terminal")!=="disabled";
+    if (key==="maximizeReturn") return value("shortcut:maximize")!=="disabled";
     if (key === "pinchApps") return state.pinchDefaults;
     if (key === "border.activeEnd" && (draft.has("border.active") ? draft.get("border.active").value : raw("border.active")) != null)
       return value("border.active");
@@ -163,7 +173,7 @@ const preferences = (() => {
       if (current===null || current===false || (typeof current==="string" && current.trim().toLowerCase()==="disabled")) return "disabled";
       return validBinding(current) ? current : fallback(key);
     }
-    if (["pinchApps","mouseApps"].includes(key)) return Array.isArray(current) ? current : fallback(key);
+    if (fields.get(key).section==="apps") return Array.isArray(current) ? current : fallback(key);
     const type=fields.get(key).type;
     if (Array.isArray(type) && (typeof current!=="number" || !Number.isFinite(current) || current<type[0] || current>type[1])) return fallback(key);
     if ((type===undefined || type==="mouse" || type==="accessibility") && typeof current!=="boolean") return fallback(key);
@@ -335,14 +345,17 @@ const preferences = (() => {
 
   const knownApps = {"com.apple.Maps":"Maps","com.apple.Preview":"Preview","com.apple.Photos":"Photos","com.apple.freeform":"Freeform","com.google.GoogleEarthPro":"Google Earth Pro","com.figma.Desktop":"Figma","com.bohemiancoding.sketch3":"Sketch","com.apple.Safari":"Safari"};
   function appList(key) {
-    const pinch = key === "pinchApps";
+    const pinch = key === "pinchApps", mouse = key === "mouseApps";
+    const title = pinch ? "Pinch inside these apps" : mouse ? "Mouse controls inside these apps" : fields.get(key).title;
+    const empty = pinch ? "Two-finger pinch zooms the workspace in every app." : mouse ? "Mouse Mode controls work in every app." : "No overrides";
+    const hint = pinch ? "Three fingers always zoom the workspace." : mouse ? "At 100%, middle button and ⌘ + wheel go to these apps outside workspace browsing." : fields.get(key).hint;
     const apps = value(key).filter(id => typeof id==="string");
     const missing = apps.filter(id => !appInfo.has(id));
     if (native && missing.length && !state.preview) {
       missing.forEach(id => appInfo.set(id,{}));
       send("describeApps",missing);
     }
-    return `<section data-row="${key}"><div class="section-title"><h2>${pinch ? "Pinch inside these apps" : "Mouse controls inside these apps"}</h2>
+    return `<section data-row="${key}"><div class="section-title"><h2>${title}</h2>
       <button class="small" data-task="choose" data-app-target="${key}" ${state.preview ? "disabled" : ""}>${icon("plus")}Add app…</button></div>
       <div class="group">${apps.map((id,i) => {
         const info = appInfo.get(id);
@@ -352,8 +365,8 @@ const preferences = (() => {
           <div class="caption"><label>${esc(name)}</label><small>${esc(id)}</small></div>
           <button class="remove" data-remove="${i}" data-app-target="${key}" title="Remove ${esc(name)}" aria-label="Remove ${esc(name)}">${icon("minus")}</button>
         </div>`;
-      }).join("") || `<div class="empty">${pinch ? 'Two-finger pinch zooms the workspace in every app.' : 'Mouse Mode controls work in every app.'}</div>`}</div>
-      <div class="app-note"><span>${pinch ? 'Three fingers always zoom the workspace.' : 'At 100%, middle button and ⌘ + wheel go to these apps outside workspace browsing.'}</span><button class="plain" data-task="manual" data-app-target="${key}">Add by bundle ID…</button></div></section>`;
+      }).join("") || `<div class="empty">${empty}</div>`}</div>
+      <div class="app-note"><span>${hint}</span><button class="plain" data-task="manual" data-app-target="${key}">Add by bundle ID…</button></div></section>`;
   }
   function describeApps(info) {
     for (const [id,data] of Object.entries(info)) appInfo.set(id,data);
@@ -363,7 +376,12 @@ const preferences = (() => {
     id=id.trim();
     if (!id || /\s/.test(id)) return "Enter a bundle ID without spaces.";
     const list=value(appTarget).filter(item => typeof item === "string");
-    if (list.includes(id)) { message="That app is already in the list."; status(); return message; }
+    const matches=item=>typeof item==="string" && item.toLowerCase()===id.toLowerCase();
+    const other={terminalApps:"appReturnApps",appReturnApps:"terminalApps"}[appTarget];
+    if (other && value(other).some(matches)) {
+      message=`Remove this app from “${fields.get(other).title}” first.`; status(); return message;
+    }
+    if (other ? list.some(matches) : list.includes(id)) { message="That app is already in the list."; status(); return message; }
     stage(appTarget,[...list,id]);
     render(false);
     root().querySelector(`[data-row="${appTarget}"] .app-line:last-child`)?.scrollIntoView({block:"nearest"});
@@ -394,7 +412,7 @@ const preferences = (() => {
           `<button class="match" data-jump="${f.key}">${f.title}${f.screen ? " · "+esc(f.screen) : ""}${f.action ? keyCaps(value(f.key)) : ""}${icon("next")}</button>`).join("")}</div>`;
       }
       if (!count) html='<div class="empty">No matching settings. Try “border”, “mouse” or an app name.</div>';
-    } else if (section==="apps") html = appList("pinchApps") + appList("mouseApps");
+    } else if (section==="apps") html = ["pinchApps","mouseApps","terminalApps","appReturnApps"].map(appList).join("");
     else if (section==="displays") html=displayList();
     else {
       if (section==="general" || section==="appearance") html=preview(section==="general" ? "autofocus" : "border.enabled");
@@ -518,7 +536,7 @@ const preferences = (() => {
     const desktop=recording==="shortcut:terminal" && parts.length===2 && parts.includes("cmd") &&
       ["return","keycode:36","keycode:76"].includes(parts.at(-1));
     $("shortcut-hint").textContent=desktop
-      ? "⌘ Return only opens a terminal over empty space. Use the Desktop switch to enable it and keep a second shortcut for use over apps."
+      ? "⌘ Return follows your desktop and app settings. Keep the default New terminal shortcut for a separate way to open a terminal anywhere."
       : common
       ? "This shortcut will override app commands. Add Control and Option to keep the app shortcut."
       : "Shortcuts work across apps. Choose a combination you don’t use elsewhere.";
@@ -754,7 +772,9 @@ const preferences = (() => {
       if (key==="keyboardMode" && !value(key) && [...draft.keys()].some(managed)) {
         dialog("Save your custom settings first", "<p>Keyboard mode manages some of your edits. Save or revert them before turning it on.</p>",[["cancel","Got it","primary-action"]]); return;
       }
+      const auto = key==="desktopTerminal" && value("autoTerminal");
       stage(key,!value(key));
+      if (key==="desktopTerminal") stage("autoTerminal",auto);
       if (key==="keyboardMode") render(false);
       else { button.setAttribute("aria-checked",value(key)); status(); }
       return;

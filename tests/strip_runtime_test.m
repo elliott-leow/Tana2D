@@ -547,7 +547,7 @@ static void test_late_size(void)
 
 static void test_close_handoff(void)
 {
-    for(int scenario=0;scenario<10;scenario++) {
+    for(int scenario=0;scenario<15;scenario++) {
         reset(); view.sid=7; g_window_manager.focused_window_id=1;
         hwm_close_source=hwm_close_target=last_handoff=0;
         hwm_previous_focus=0; application.pid=105; application.is_hidden=false; close_menu=false;
@@ -556,6 +556,11 @@ static void test_close_handoff(void)
         windows[3].strip_last_frame=CGRectMake(-9000,120,900,700);
         for(int i=1;i<=3;i++) windows[i].strip_offscreen=false;
         if(scenario==8) windows[2].strip_close_pending=true;
+        if(scenario>=13) {
+            hwm_previous_focus=1; hwm_previous_focus_time=clock_now;
+            g_window_manager.focused_window_id=4;
+            view.strip_scrolling=true;
+        }
         hwm_close_prepare(&windows[0],false);
         if(scenario==8) { assert(!hwm_close_target); continue; }
         assert(hwm_close_target==3 && hwm_close_source==1);
@@ -565,6 +570,26 @@ static void test_close_handoff(void)
         // A refused close cannot raise another app.
         if(scenario==7) { assert(!hwm_close_tick(&view,clock_now+2) && !last_handoff); continue; }
         view.root=nodes+1; hwm_layout(&view,false); assert(!hwm_close_source);
+        if(scenario>=10) {
+            // The app briefly focused an offscreen sibling. The neighbor
+            // receiving focus is only partly visible as that motion starts.
+            view.strip_offset=0; test_camera_y=0;
+            windows[2].strip_world_x=1000; windows[2].strip_world_y=200;
+            windows[2].strip_width=600; windows[2].strip_height=400;
+            windows[2].strip_last_frame=CGRectMake(1012,251,600,400);
+            view.strip_scrolling=true;
+            if(scenario==11) atomic_fetch_add(&hwm_close_input,1);
+            if(scenario==12) hwm_scroll_pan_held=true;
+            if(scenario>=13) {
+                windows[2].strip_last_frame.origin.x=3200;
+                windows[2].strip_offscreen=true;
+                assert(hwm_close_tick(&view,clock_now+.055) && !last_handoff && view.strip_offset==400);
+                if(scenario==14) atomic_fetch_add(&hwm_close_input,1);
+                windows[2].strip_offscreen=false;
+                windows[2].strip_last_frame.origin.x=612;
+                view.strip_scrolling=false;
+            }
+        }
         switch(scenario) {
             case 1: atomic_fetch_add(&hwm_close_input,1); break;
             case 2: close_menu=true; break;
@@ -575,7 +600,11 @@ static void test_close_handoff(void)
             case 9: windows[2].strip_last_frame.origin.x=-8000; break;
         }
         assert(!hwm_close_tick(&view,clock_now+.06));
-        assert(!hwm_close_target && last_handoff==(scenario ? 0 : 3));
+        assert(!hwm_close_target && last_handoff==(!scenario || scenario==10 || scenario==13 ? 3 : 0));
+        if(scenario>=10) {
+            assert(view.strip_offset==(scenario==10 || scenario>=13 ? 400 : 0) && test_camera_y==0);
+            hwm_scroll_pan_held=false;
+        }
     }
     application.pid=0; close_menu=false; g_window_manager.focused_window_id=0; hwm_preserve_focus_window=0;
 }

@@ -59,6 +59,19 @@ int main(void)
         }
         assert(posted==4 && hwm_key_actions==4);
         CFRelease(e);
+        for(int key=36;key<=76;key+=40) {
+            e=CGEventCreateKeyboardEvent(NULL,key,true);
+            CGEventSetIntegerValueField(e,kCGKeyboardEventAutorepeat,1);
+            for(NSString *one in @[@"terminal",@"maximize"]) {
+                hwm_keys[key]=hwm_key_action(one);
+                assert(hwm_input_continuation(kCGEventKeyDown,e,false)==HWM_INPUT_TAKE);
+                assert(hwm_input_continuation(kCGEventKeyUp,e,true)==HWM_INPUT_TAKE);
+                assert(hwm_input_continuation(kCGEventKeyDown,e,false)==HWM_INPUT_PASS);
+                assert(hwm_input_continuation(kCGEventKeyUp,e,false)==HWM_INPUT_PASS);
+            }
+            CFRelease(e);
+        }
+        assert(posted==4 && hwm_key_actions==4);
         e=CGEventCreateMouseEvent(NULL,kCGEventOtherMouseDown,CGPointZero,3);
         hwm_zoom_buttons=8;
         assert(hwm_input_continuation(kCGEventOtherMouseDown,e,false)==HWM_INPUT_DECIDE);

@@ -25,6 +25,25 @@ int main(void)
         hwm_undo_capture(); windows[0].strip_width=910;
         assert(hwm_undo_restore() && windows[0].strip_width==700);
         view.sid=9; assert(hwm_undo_restore() && windows[0].strip_width==500);
+        // A second maximize on a window that already filled its screen
+        // must stop at the matching snapshot, leaving older edits alone.
+        reset();
+        hwm_undo_capture(); windows[0].strip_width=1000;
+        hwm_undo_capture(); hwm_undo_mark_maximized(1);
+        assert(!hwm_undo_restore_maximized(2) && hwm_undo_restore_maximized(1));
+        assert(windows[0].strip_width==1000);
+        assert(!hwm_undo_maximized() && hwm_undo_restore() && windows[0].strip_width==400);
+        reset();
+        hwm_undo_capture(); hwm_undo_mark_maximized(1);
+        struct application replacement={.pid=app.pid+1};
+        windows[0].application=&replacement;
+        assert(!hwm_undo_maximized());
+        assert(!hwm_undo_restore_maximized(1));
+        reset();
+        hwm_undo_capture(); hwm_undo_mark_maximized(1);
+        windows[0].strip_width=1000;
+        assert(hwm_undo_restore_maximized(1) && windows[0].strip_width==400);
+        assert(hwm_redo_restore() && windows[0].strip_width==1000);
         reset();
         for(int i=0;i<50;i++) { hwm_undo_capture(); windows[0].strip_width++; }
         for(int i=0;i<32;i++) assert(hwm_undo_restore());

@@ -904,7 +904,8 @@ static NSString *tana_other_manager_name(NSDictionary *s)
     }
     NSMutableDictionary *ranges=[NSMutableDictionary dictionaryWithDictionary:tana_display_ranges()];
     [ranges addEntriesFromDictionary:@{@"border.width":@[@.5,@12],@"border.radius":@[@0,@40],@"autoCenterDistance":@[@20,@400],@"motionStrength":@[@0,@1],@"windowLabels":@[@0,@1]}];
-    NSArray *flags=@[@"mouseMode",@"desktopTerminal",@"panMomentum",@"autoCenter",@"border.enabled",@"border.travel",@"hud",@"haptics"];
+    NSArray *flags=@[@"mouseMode",@"desktopTerminal",@"autoTerminal",@"maximizeReturn",@"panMomentum",@"autoCenter",@"border.enabled",@"border.travel",@"hud",@"haptics"];
+    NSArray *appLists=@[@"pinchApps",@"mouseApps",@"terminalApps",@"appReturnApps"];
     NSMutableDictionary *settings=[[decoded[@"settings"] mutableCopy] autorelease] ?: [NSMutableDictionary dictionary];
     for(NSString *key in changes) {
         if([key isEqual:@"keyboardMode"]) continue;
@@ -921,14 +922,14 @@ static NSString *tana_other_manager_name(NSDictionary *s)
         else if([key isEqual:@"wheelZoomDirection"]) valid=[@[@"device",@"follow",@"reverse"] containsObject:v];
         else if([key isEqual:@"gestureActivation"]) valid=[@[@"fn",@"unmodified"] containsObject:v];
         else if([key isEqual:@"autofocus"]) valid=[@[@"off",@"pointer-movement",@"after-scroll"] containsObject:v];
-        else if([@[@"pinchApps",@"mouseApps"] containsObject:key]) {
+        else if([appLists containsObject:key]) {
             valid=[v isKindOfClass:NSArray.class];
             if(valid) for(id app in v) if(![app isKindOfClass:NSString.class] || ![app length] || [app rangeOfCharacterFromSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].location!=NSNotFound) { valid=NO; break; }
         }
         else if([@[@"border.active",@"border.activeEnd",@"border.inactive"] containsObject:key]) {
             double rgba[4]; valid=[v isKindOfClass:NSString.class] && TanaParseColor(v,rgba);
         }
-        if(v==NSNull.null && (ranges[key] || [flags containsObject:key] || [@[@"pinchApps",@"mouseApps",@"border.active",@"border.activeEnd",@"border.inactive",@"autofocus",@"gestureActivation",@"wheelZoomDirection"] containsObject:key])) valid=YES;
+        if(v==NSNull.null && (ranges[key] || [flags containsObject:key] || [appLists containsObject:key] || [@[@"border.active",@"border.activeEnd",@"border.inactive",@"autofocus",@"gestureActivation",@"wheelZoomDirection"] containsObject:key])) valid=YES;
         if(!valid) { self.message=[NSString stringWithFormat:@"Invalid value for %@. Nothing was saved.",key]; return NO; }
         NSMutableDictionary *dest=settings;
         NSString *field=key;

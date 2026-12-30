@@ -6,9 +6,9 @@ Count one underlying issue once, even if it affects multiple apps, bindings,
 displays or test cases. New features, test counts and unverified reports do
 not add to the total. Record the regression check alongside each fix.
 
-## December 28, 2026
+## December 28–30, 2026
 
-**236 distinct fixes verified by automated checks or live probes.** Physical
+**240 distinct fixes verified by automated checks or live probes.** Physical
 acceptance remains open. The first 23 fixes landed in `c5961ad` and `de4db48`.
 
 | ID | Failure and corrected behavior | Evidence |
@@ -249,6 +249,10 @@ acceptance remains open. The first 23 fixes landed in `c5961ad` and `de4db48`.
 | 234 | Restarting with a monitor unplugged could erase the temporary layout even when the home layout survived. Save both and validate the temporary display on normal and late admission. | plane_saved_display_test, plane_new_window_test |
 | 235 | Command-wheel zoom ignored a window wider than the viewport and explicit selections could center its title-bar controls offscreen. Align the leading edge for oversized windows and frame the selected member when a group cannot fit. | plane_geometry_test, strip_runtime_test, plane_fullscreen_test |
 | 236 | At 100% on a Retina display, releasing a middle drag at a half point shifted the window as native placement took over. Use the same whole-point grid while held and after release, retaining the precise mouse delta and zoomed-out motion. | strip_runtime_test, live half-point drag and release |
+| 237 | Over a window, Command-Return never opened Ghostty even when the focused app left the shortcut free. Check menu shortcuts off the event tap, honor app exceptions and keep the launch display from key-down. | plane_desktop_shortcut_test, plane_return_menu_test, signed app probe |
+| 238 | Restoring an already filled window could undo an older arrangement. Stop at the matching maximize snapshot even when geometry did not change. | strip_history_test |
+| 239 | A reused window ID could restore a previous process’s maximize history. Check the saved window and PID together. | strip_history_test |
+| 240 | After a terminal closed, the view could travel to another terminal after keyboard focus returned to the neighboring app. Retarget the reveal and wait for the chosen window to be visible before handing it focus. | strip_runtime_test, live pre-fix focus and camera trace |
 
 The Settings editor also checks collisions against custom exec and jump
 bindings, uses the configured modifier, and exposes per-app mouse exceptions
@@ -259,12 +263,25 @@ and centering controls. These changes are outside the count above.
 [i3 scopes mouse bindings to parts of a window](https://i3wm.org/docs/userguide.html#_mouse_bindings).
 [Sway respects shortcut inhibitors requested by the focused client](https://man.archlinux.org/man/sway.5.en#COMMANDS).
 Tana2D uses the pointer's desktop and the visible app surfaces to route
-Command-Return. An empty desktop can launch the terminal. Over a document,
-the app keeps the shortcut. A background repair updates the occupied area
-of its own display without switching the keyboard's target.
+Command-Return. Over a window the focused app's menu shortcuts and app
+exceptions determine ownership. An empty desktop can launch the terminal.
+Recognized Google Docs windows retain page breaks even over wallpaper.
+A background repair updates the occupied area of its own display without
+switching the keyboard's target.
 
 ### Verification and remaining work
 
+- On December 30 a downstream event tap caught both Return chords over Codex
+  before the change. On the first signed update, Command-Return opened one
+  focused Ghostty window without moving the other twelve windows. Ghostty's
+  own Command-Return still reached the downstream tap. Command-Shift-Return
+  expanded the temporary window from 855 to 1,686 points. Command-Shift-keypad
+  Enter restored all thirteen rectangles and the camera. Only the temporary
+  terminals were closed. A close briefly focused an older Ghostty window.
+  In one run Codex then had focus with the camera on that older terminal.
+  The follow-up handoff fix has regression coverage for a partially visible
+  and a fully displaced neighbor, plus cancellation by new input. The final
+  signed build still needs that live replay and an actual Docs page break.
 - Run `make` and `make test` in the checkout. The suite includes Objective-C
   runtime tests, C geometry and gesture tests, WebKit settings tests and
   Python tests. Several runtime targets use ASan and UBSan.

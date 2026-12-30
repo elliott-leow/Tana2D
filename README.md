@@ -31,7 +31,7 @@ edits across all sections. Login and macOS desktop controls apply immediately.
   or **Off** to hide the ring. Restore defaults here affects only that screen.
 - **Appearance** previews border colors, thickness, opacity and corner radius.
 - **Shortcuts** lets you record, disable or restore an action's key combination.
-- **App gestures** lets you choose apps that handle two-finger pinch themselves.
+- **App controls** lists exceptions for pinch, mouse input and Command + Return.
 
 Display overrides are stored by hardware UUID in `settings.displays`. Each
 screen inherits the global speeds until you customize them. Changes to screen
@@ -222,7 +222,7 @@ any zoom. The drag moves the workspace where you pressed the wheel, even
 if the pointer crosses onto a second display. A middle click with less than
 five points of movement goes to the app on release. Plain scrolling, side
 buttons and left drags stay with apps outside browsing.
-In **Settings → App gestures → Mouse controls inside these apps**, add
+In **Settings → App controls → Mouse controls inside these apps**, add
 apps that need their own ⌘-wheel zoom or middle-button drag at normal size
 (`settings.mouseApps` stores their bundle identifiers). You can still navigate
 over them while browsing. Trackpad scrolling keeps its normal behavior.
@@ -272,17 +272,29 @@ without a macOS drag image stays in the app. The default hold is 0.18 seconds
 
 ### Workspace and window controls
 
-**Command + Return** opens a terminal when the pointer is over empty desktop
-space. Ghostty opens on the display where you pressed the keys, even if
-you move the pointer while it starts. Over a window the focused app keeps
-the shortcut, so you can insert a page break in Google Docs.
-**Control + Option + Command + T** opens a terminal from either location.
+**Command + Shift + Return** fills the screen with the focused window.
+Press it again to restore the arrangement. **Command + Return** opens a
+terminal over empty desktop space and in apps where the shortcut is free.
+Both work with keypad Enter. Ghostty opens on the display under the pointer
+at key-down, even if you move the mouse while it starts.
 
-In **Settings → Shortcuts**, turn off **Open a terminal over empty space** to
-leave Command + Return with the focused app everywhere. An older terminal
-binding on Command + Return follows this desktop rule. Choose **Use default**
-for **New terminal** to restore the separate global shortcut. Other explicit
-bindings take priority. The terminal uses `settings.commands.terminal`, with
+Over a window, the **focused app** gets first use of Command + Return.
+Tana2D checks the app’s menu shortcuts in the background. During a first
+check or an incomplete read, the key stays in the app. Common browsers,
+editors and messaging apps also keep it for commands missing from their
+menus. In Google Docs the key inserts a page break. When the focused browser
+title identifies Google Docs, this also works with the pointer on wallpaper.
+**Control + Option + Command + T** opens a terminal even in those apps.
+
+Use **Settings → Shortcuts** to switch the maximize, desktop terminal and
+automatic in-app shortcuts independently (`maximizeReturn`, `desktopTerminal`
+and `autoTerminal`). Under **App controls**, add an app to **Open a terminal
+with ⌘ Return** (`terminalApps`) or **Keep ⌘ Return in the app**
+(`appReturnApps`). For a short list of terminal apps, switch automatic
+detection off and add only those apps. A custom binding for another action
+takes priority. An older terminal binding on Command + Return follows these
+rules. Choose **Use default** for **New terminal** to restore the separate
+global shortcut. The terminal uses `settings.commands.terminal`, with
 support for older `commands.terminal` entries. A launcher that controls an
 existing app through AppleScript may request Automation access on first use.
 
@@ -293,14 +305,14 @@ existing app through AppleScript may request Automation access on first use.
 | Click a window in workspace mode | Enter the window at 100% and resume native app gestures |
 | Right-click in workspace mode | Return to the focused window, or to the previous view in Mouse Mode |
 | F11 (Fn + F11 on a laptop) | Enter or leave native fullscreen for the focused window |
-| Control + Option + Command + X | Maximize at 100% and move obstructing windows aside. Press again to restore the arrangement |
+| Command + Shift + Return or Control + Option + Command + X | Maximize at 100% and move obstructing windows aside. Press again to restore the arrangement |
 | Three-finger swipe | Browse the workspace in any direction, including diagonals |
 | Three-finger pinch | Zoom the plane out, or back up to 100%, anywhere |
 | Two-finger pinch | The same, except over the content of an application that takes a pinch itself (`pinchApps`: Maps, Preview and the like), where it is that application's |
 | Control + Option + Command + Return (or S) | Zoom out to the whole workspace; press again to return to the focused window at 100% |
 | Four-finger swipe down | Center the active window at 100% without resizing it |
 | Four-finger swipe up | Open the same click-to-center mode |
-| Command + Return or Command + keypad Enter over empty desktop | Open a terminal on the display under the pointer |
+| Command + Return or Command + keypad Enter | Open a terminal over empty desktop or when the focused app leaves the shortcut free |
 | Control + Option + Command + T | Open a terminal anywhere (Ghostty by default) |
 | Control + Option + Command + O | Open your default browser (`commands.browser` in the config runs something else instead) |
 | Control + Option + Command + arrow | Focus the nearest window in that direction |

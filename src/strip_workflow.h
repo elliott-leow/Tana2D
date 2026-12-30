@@ -18,6 +18,7 @@ static bool hwm_undo_restore(void);
 static void hwm_undo_cancel_drag(void) __attribute__((unused));
 static bool hwm_redo_restore(void) __attribute__((unused));
 static uint32_t hwm_undo_maximized(void) __attribute__((unused));
+static bool hwm_undo_restore_maximized(uint32_t wid) __attribute__((unused));
 static void hwm_undo_mark_maximized(uint32_t wid) __attribute__((unused));
 
 /* Call only for intentional focus changes, before hover/autofocus handling. */

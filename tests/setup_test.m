@@ -52,6 +52,15 @@ int main(void)
         NSDictionary *saved=[NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:testPath] options:0 error:NULL];
         assert([saved[@"settings"][@"border"][@"radius"] intValue]==9 && [saved[@"settings"][@"border"][@"width"] intValue]==3);
         assert([saved[@"settings"][@"mouseApps"] isEqual:@[@"com.example.Mouse"]]);
+        assert(([editor savePreferences:@{@"settings":@{@"terminalApps":@[@"com.example.Tools"],
+            @"appReturnApps":@[@"com.example.Editor"],@"maximizeReturn":@YES,@"autoTerminal":@NO},@"shortcuts":@{}} path:testPath]));
+        saved=[NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:testPath] options:0 error:NULL];
+        assert([saved[@"settings"][@"terminalApps"] isEqual:@[@"com.example.Tools"]]);
+        assert([saved[@"settings"][@"appReturnApps"] isEqual:@[@"com.example.Editor"]]);
+        assert([saved[@"settings"][@"autoTerminal"] isEqual:@NO] && [saved[@"settings"][@"maximizeReturn"] isEqual:@YES]);
+        assert((![editor savePreferences:@{@"settings":@{@"terminalApps":@[@"invalid id"]},@"shortcuts":@{}} path:testPath]));
+        assert((![editor savePreferences:@{@"settings":@{@"appReturnApps":@1},@"shortcuts":@{}} path:testPath]));
+        assert((![editor savePreferences:@{@"settings":@{@"autoTerminal":@1},@"shortcuts":@{}} path:testPath]));
         assert([saved[@"appRules"][@"example"][@"floating"] boolValue]);
         NSData *before=[NSData dataWithContentsOfFile:testPath];
         [editor savePreferences:@{@"settings":@{@"edgePanDelay":@9},@"shortcuts":@{}} path:testPath];

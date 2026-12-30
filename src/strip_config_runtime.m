@@ -67,7 +67,7 @@ static bool hwm_config_reload(bool announce)
     hwm_wheel_direction=[direction isEqual:@"reverse"] ? HWM_WHEEL_REVERSE :
                         [direction isEqual:@"follow"] ? HWM_WHEEL_FOLLOW : HWM_WHEEL_DEVICE;
     hwm_display_preferences();
-    dispatch_async(dispatch_get_main_queue(),^{ tana_locator_configure(snapshot); });
+    dispatch_async(dispatch_get_main_queue(),^{ tana_locator_configure(snapshot); hwm_return_menu_refresh(); });
     hwm_set_mouse_mode([snapshot boolAt:@"mouseMode" fallback:NO]);
     NSString *gestureActivation=[[snapshot stringAt:@"gestureActivation" fallback:@"unmodified"] lowercaseString];
     atomic_store(&hwm_gesture_requires_fn,![gestureActivation isEqual:@"unmodified"]);
@@ -325,6 +325,8 @@ static void horizontal_title_changed(struct window *w)
 {
     if(!hwm_ready || !w || !w->is_root) return;
     hwm_plane_labels_title_changed(w);
+    if(w->id==atomic_load(&hwm_return_browser_window))
+        (void)hwm_ax_title(w->id,w->ref,nil,hwm_now(),nil);
     /* A rule that turns on the title may have had no title to go on when the
      * window opened. The new title is fetched off this thread: read here, a
      * busy application held up every frame on each change in a new window's
@@ -512,13 +514,16 @@ static bool hwm_named_action(const char *name)
     if(strcmp(name,"pinch-app")==0) { hwm_pinch_app_toggle(); return true; }
     if(strcmp(name,"maximize")==0) {
         struct window *w=hwm_action_window();
-        if(w && hwm_undo_maximized()==w->id && hwm_undo_restore()) {
+        if(!w || hwm_paused || hwm_suspended || atomic_load(&hwm_plane_hidden)) return true;
+        // A pointer resting on a second display can leave a different plane
+        // live. Use the focused tile's own screen and its own undo history.
+        struct view *home=window_manager_find_managed_window(&g_window_manager,w);
+        if(home && !hwm_view_live(home) && (!space_is_visible(home->sid) || !hwm_planes_make_live(home))) return true;
+        if(hwm_undo_restore_maximized(w->id)) {
             hwm_hud(@"Restored previous layout"); return true;
         }
-        if(w && !hwm_paused && !hwm_suspended) {
-            hwm_plane_maximize(hwm_view());
-            hwm_undo_mark_maximized(w->id);
-        }
+        hwm_plane_maximize(hwm_view());
+        hwm_undo_mark_maximized(w->id);
         return true;
     }
     if((strcmp(name,"select-window")==0 || strcmp(name,"select-window-alt")==0)) {

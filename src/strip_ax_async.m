@@ -295,9 +295,10 @@ static NSString *hwm_ax_title_request(uint32_t wid,AXUIElementRef window,NSStrin
             uint64_t retry_revision=identity->revision;
             os_unfair_lock_unlock(&hwm_ax_lock);
             if(valid && !expired && (changed || was_expired)) for(void (^done)(uint32_t,NSString *) in waiters) done(wid,saved);
-            else if(expired && !retry && waiters.count) {
-                // Retry once for these waiters. A permanently closed or
-                // unresponsive window must not retain a chain of callbacks.
+            else if(expired && !retry) {
+                // Cache-only requests (including focused browser titles)
+                // also need a fresh value if a tab changed during the read.
+                // Retry at most once, even for a permanently closed window.
                 dispatch_block_t refresh=^{
                     hwm_ax_title_request(wid,identity->window,nil,now+2.001,^(uint32_t fresh_id,NSString *fresh) {
                         for(void (^done)(uint32_t,NSString *) in waiters) done(fresh_id,fresh);

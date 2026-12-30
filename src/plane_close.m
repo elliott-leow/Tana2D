@@ -1,3 +1,5 @@
+static bool hwm_close_recover_scroll;
+
 static double hwm_close_area(struct window *w,CGRect screen)
 {
     CGRect f=w->strip_last_frame;
@@ -44,6 +46,11 @@ static void hwm_close_prepare(struct window *window,bool whole_app)
         hwm_close_source=window->id; hwm_close_target=best->id; hwm_close_time=hwm_now();
         hwm_close_space=view->sid; hwm_close_pid=best->application->pid;
         hwm_close_generation=atomic_load(&hwm_close_input);
+        // A sibling may already have received focus and started a reveal.
+        // Only that race can justify recovering a now offscreen candidate.
+        struct window *focused=window_manager_find_window(&g_window_manager,g_window_manager.focused_window_id);
+        hwm_close_recover_scroll=just_lost_focus && focused && focused!=window && focused!=best &&
+            focused->application==window->application && (view->strip_scrolling || hwm_plane_y_scrolling);
         hwm_hold_focus(); hwm_wake();
     }
 }
@@ -55,6 +62,8 @@ static bool hwm_close_tick(struct view *view,double now)
     if(!hwm_close_target) return false;
     if(!view || view->sid!=hwm_close_space || now-hwm_close_time>1 ||
        atomic_load(&hwm_close_input)!=hwm_close_generation || hwm_plane_pointer_owned() ||
+       hwm_middle_protects_camera(now) || hwm_scroll_pan_active(now) ||
+       __atomic_load_n(&__pending_gesture,__ATOMIC_RELAXED) || hwm_plane_gesture.active ||
        menu_focus_suppressed() || hwm_paused || hwm_suspended || hwm_overview_active) {
         hwm_close_source=hwm_close_target=0;
         return false;
@@ -62,8 +71,28 @@ static bool hwm_close_tick(struct view *view,double now)
     if(hwm_close_source || now-hwm_close_time<=.04) return true;
     struct window *w=window_manager_find_window(&g_window_manager,hwm_close_target);
     hwm_close_target=0;
-    if(!hwm_plane_window_selectable(view,w) || w->application->pid!=hwm_close_pid ||
-       w->strip_close_pending || hwm_shelf_of(w)!=hwm_shelf || hwm_close_area(w,hwm_screen(view))<=0) return false;
+    if(!hwm_plane_window_available(w) || w->application->pid!=hwm_close_pid ||
+       !view_find_window_node(view,w->id) || hwm_shelf_of(w)!=hwm_shelf) return false;
+    bool visible=!w->strip_offscreen && hwm_close_area(w,hwm_screen(view))>0;
+    bool can_reveal=hwm_plane_scale==1 && !atomic_load(&hwm_workspace_browsing);
+    if(!visible && (!hwm_close_recover_scroll || !can_reveal)) return false;
+    // An app can focus an offscreen sibling just before reporting the
+    // close. Its reveal may still be moving the camera. The focus guard
+    // below suppresses the next reveal, so finish on the chosen neighbor.
+    if(!hwm_camera_animating && can_reveal) {
+        HWMPlaneCamera current=hwm_view_camera(view,now),next;
+        CGRect bounds=hwm_bounds(view);
+        HWMPlaneRect target={w->strip_world_x,w->strip_world_y,w->strip_width,w->strip_height};
+        bool reveal=hwm_plane_reveal(current,target,(HWMPlaneRect){0,0,bounds.size.width,bounds.size.height},&next);
+        if(reveal || view->strip_scrolling || hwm_plane_y_scrolling)
+            hwm_plane_transition_to(view,next.x,next.y,current.scale,true);
+        else if(!visible) return false;
+    }
+    if(!visible) {
+        // Wait for a presented frame before directing typing to this window.
+        hwm_close_target=w->id;
+        return true;
+    }
     hwm_preserve_focus_window=w->id; hwm_preserve_focus_until=now+.6; hwm_last_input=now;
     if(w->id!=g_window_manager.focused_window_id)
         EVENT_SECTION("close_focus", window_manager_focus_window_with_raise(&w->application->psn,w->id,w->ref));

@@ -1,6 +1,7 @@
 #import <Cocoa/Cocoa.h>
 #import <os/lock.h>
 #include <assert.h>
+#include <stdatomic.h>
 #include "../src/tana_config.m"
 #include "../src/plane_commands.h"
 #include "../src/plane_shortcuts.h"
@@ -94,6 +95,15 @@ static void test_terminal_during_pan(void)
 }
 
 static TanaConfig *hwm_config;
+#include "../src/plane_return_menu.m"
+static _Atomic bool hwm_plane_hidden;
+static _Atomic uint32_t hwm_click_published_focus=91;
+static NSString *focusedBundle,*focusedTitle;
+static bool titleStale;
+static _Atomic uint32_t hwm_return_browser_window;
+#define hwm_ax_title_peek(wid,stale) (*(stale)=titleStale,focusedTitle)
+static HWMReturnMenu focusedMenu;
+#define hwm_focused_app_terminal(snapshot) hwm_return_opens_terminal(snapshot,focusedBundle,focusedMenu)
 static bool hwm_paused,hwm_suspended,hwm_overview_active,hwm_plane_select_click;
 static bool mission,pressed,cursor_error,lookup_error,level_error,overlay;
 static int g_connection=1,hitOwner=2,hitLevel;
@@ -127,6 +137,95 @@ static void load(NSString *doc)
     assert([doc writeToFile:hwm_config.path atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
     assert([hwm_config reload:NULL]);
 }
+static void test_focused_shortcuts(void)
+{
+    CGEventFlags cmd=kCGEventFlagMaskCommand,shift=cmd|kCGEventFlagMaskShift;
+    CGEventFlags mod=cmd|kCGEventFlagMaskAlternate|kCGEventFlagMaskControl;
+    assert(hwm_menu_claims_return(@"\r",nil,nil,@0));
+    assert(hwm_menu_claims_return(@"\003",nil,nil,@0));
+    assert(hwm_menu_claims_return(nil,@36,nil,@0));
+    assert(hwm_menu_claims_return(nil,@76,nil,@0));
+    assert(hwm_menu_claims_return(nil,nil,@(kMenuReturnGlyph),@0));
+    assert(hwm_menu_claims_return(nil,nil,@(kMenuEnterGlyph),@0));
+    assert(!hwm_menu_claims_return(@"\r",@36,@11,@(kAXMenuItemModifierShift)));
+    assert(!hwm_menu_claims_return(@"\r",@36,@11,@(kAXMenuItemModifierNoCommand)));
+    assert(!hwm_menu_claims_return(@"A",@0,nil,@0));
+    // AX can return success with an error in an individual menu attribute.
+    for(int i=0;i<3;i++) {
+        AXError error=(AXError[]){kAXErrorAttributeUnsupported,kAXErrorNoValue,kAXErrorCannotComplete}[i];
+        AXValueRef value=AXValueCreate(kAXValueAXErrorType,&error);
+        assert(hwm_menu_complete(@[@"",@0,@0,@0,(id)value])==(i<2));
+        assert(hwm_menu_complete(@[@"",@0,@0,(id)value,@[]])==(i<2));
+        CFRelease(value);
+    }
+    assert(hwm_return_cached(nil,0)==HWM_RETURN_UNKNOWN);
+    assert(hwm_return_cached(@[@(HWM_RETURN_FREE),@35],34)==HWM_RETURN_FREE);
+    assert(hwm_return_cached(@[@(HWM_RETURN_FREE),@35],35)==HWM_RETURN_UNKNOWN);
+    assert(hwm_return_cached(@[@(HWM_RETURN_CLAIMED),@70],36)==HWM_RETURN_CLAIMED);
+    // The pointer is over a window on display 2. Keyboard focus decides
+    // ownership and the pointer at key-down fixes the destination display.
+    focusedBundle=@"com.openai.codex";
+    focusedMenu=HWM_RETURN_FREE;
+    for(int i=0;i<2;i++) {
+        unsigned short code=i ? 76 : 36;
+        CGEventFlags pad=i ? kCGEventFlagMaskNumericPad : 0;
+        assert([resolve(code,cmd|pad) isEqual:@"terminal"] && resolvedSpace==28);
+        assert([resolve(code,shift|pad) isEqual:@"maximize"] && !resolvedSpace);
+        assert(!resolve(code,cmd|pad|kCGEventFlagMaskAlternate));
+        assert(!resolve(code,shift|pad|kCGEventFlagMaskSecondaryFn));
+        assert(!resolve(code,pad));
+    }
+    focusedMenu=HWM_RETURN_UNKNOWN; assert(!resolve(36,cmd));
+    focusedMenu=HWM_RETURN_CLAIMED; assert(!resolve(36,cmd));
+    assert([resolve(36,shift) isEqual:@"maximize"] && [resolve(17,mod) isEqual:@"terminal"]);
+    focusedMenu=HWM_RETURN_FREE;
+    for(NSString *bundle in @[@"org.mozilla.firefox",@"com.apple.Safari",@"com.google.Chrome",
+                               @"com.microsoft.VSCode",@"com.apple.mail",@"com.tinyspeck.slackmacgap"]) {
+        focusedBundle=bundle;
+        assert(!resolve(36,cmd) && !resolve(76,cmd));
+        assert([resolve(36,shift) isEqual:@"maximize"]);
+    }
+    focusedBundle=@"com.apple.finder";
+    hwm_click_published_focus=0;
+    assert(!resolve(36,shift)); hwm_click_published_focus=91;
+    bool *guards[]={&hwm_paused,&hwm_suspended,&hwm_overview_active,&hwm_plane_select_click,&mission,&pressed};
+    for(size_t i=0;i<sizeof guards/sizeof *guards;i++) {
+        *guards[i]=true; assert(!resolve(36,cmd) && !resolve(36,shift)); *guards[i]=false;
+    }
+    hwm_plane_hidden=true; assert(!resolve(36,cmd) && !resolve(36,shift)); hwm_plane_hidden=false;
+    load(@"{\"settings\":{\"autoTerminal\":false,\"maximizeReturn\":false}}");
+    assert(!resolve(36,cmd) && !resolve(36,shift));
+    assert([resolve(7,mod) isEqual:@"maximize"] && [resolve(17,mod) isEqual:@"terminal"]);
+    load(@"{\"settings\":{\"desktopTerminal\":false}}");
+    assert(!resolve(36,cmd));
+    load(@"{\"settings\":{\"desktopTerminal\":false,\"autoTerminal\":true}}");
+    assert([resolve(36,cmd) isEqual:@"terminal"] && resolvedSpace==28);
+    load(@"{\"settings\":{\"autoTerminal\":false,\"terminalApps\":[\"COM.APPLE.FINDER\"]}}");
+    focusedMenu=HWM_RETURN_CLAIMED;
+    assert([resolve(36,cmd) isEqual:@"terminal"]);
+    focusedBundle=@"com.openai.codex"; focusedMenu=HWM_RETURN_FREE;
+    assert(!resolve(36,cmd));
+    load(@"{\"settings\":{\"appReturnApps\":[\"com.openai.Codex\"]}}");
+    assert(!resolve(36,cmd));
+    load(@"{\"settings\":{\"appReturnApps\":[\"com.openai.codex\"],\"terminalApps\":[\"com.openai.codex\"]}}");
+    assert(!resolve(36,cmd));
+    focusedBundle=@"org.mozilla.firefox"; hwm_return_browser_window=91;
+    load(@"{\"settings\":{\"terminalApps\":[\"org.mozilla.firefox\"]}}");
+    focusedTitle=@"An ordinary page";
+    assert([resolve(36,cmd) isEqual:@"terminal"]);
+    titleStale=true; assert(!resolve(36,cmd)); titleStale=false;
+    focusedTitle=@"Untitled document - Google Docs — Mozilla Firefox";
+    assert(!resolve(36,cmd) && !resolve(76,cmd) && [resolve(36,shift) isEqual:@"maximize"]);
+    focusedTitle=nil; hwm_return_browser_window=0;
+    load(@"{\"shortcuts\":{\"terminal\":false,\"maximize\":false}}");
+    assert(!resolve(36,cmd) && !resolve(36,shift));
+    load(@"{\"shortcuts\":{\"maximize\":\"cmd+shift+return\",\"browser\":\"cmd+return\"}}");
+    assert([resolve(36,shift) isEqual:@"maximize"] && [resolve(36,cmd) isEqual:@"browser"]);
+    load(@"{\"exec\":{\"cmd+shift+return\":\"echo explicit\"},\"jump\":{\"cmd+return\":\"org.mozilla.firefox\"}}");
+    assert([resolve(36,shift) isEqual:@"exec:echo explicit"] && [resolve(36,cmd) hasPrefix:@"jump:"]);
+    load(@"{}");
+    focusedBundle=nil; focusedMenu=HWM_RETURN_UNKNOWN;
+}
 int main(void)
 {
     @autoreleasepool {
@@ -143,9 +242,16 @@ int main(void)
         CGEventFlags cmd=kCGEventFlagMaskCommand,mod=cmd|kCGEventFlagMaskAlternate|kCGEventFlagMaskControl;
         assert([resolve(36,cmd) isEqual:@"terminal"] && resolvedSpace==28);
         assert([resolve(76,cmd|kCGEventFlagMaskNumericPad) isEqual:@"terminal"]);
+        hwm_return_browser_window=91;
+        assert(!resolve(36,cmd) && !resolvedSpace);
+        focusedTitle=@"An ordinary page"; titleStale=true;
+        assert(!resolve(36,cmd) && !resolvedSpace);
+        focusedTitle=@"Test - Google Docs"; titleStale=false;
+        assert(!resolve(36,cmd) && !resolvedSpace);
+        hwm_return_browser_window=0; focusedTitle=nil;
         assert([resolve(36,mod) isEqual:@"select-window"] && !resolvedSpace);
         assert([resolve(17,mod) isEqual:@"terminal"]);
-        assert(!resolve(36,cmd|kCGEventFlagMaskShift) && !resolve(36,cmd|kCGEventFlagMaskSecondaryFn));
+        assert([resolve(36,cmd|kCGEventFlagMaskShift) isEqual:@"maximize"] && !resolve(36,cmd|kCGEventFlagMaskSecondaryFn));
         assert(!resolve(36,0) && !resolve(37,cmd));
         assert(lookups==2);
         cursor=CGPointMake(300,300);
@@ -156,6 +262,7 @@ int main(void)
         hwm_desktop_publish_hits(28,left,&tile,1,false);
         hwm_desktop_publish_hits(1,right,NULL,0,true);
         assert(!resolve(36,cmd) && lookups==2);
+        test_focused_shortcuts();
         // The active screen is still on the right. Do not wait for a
         // hover redraw after the pointer crosses back onto empty space.
         cursor=CGPointMake(-500,300);
@@ -197,6 +304,10 @@ int main(void)
         load(@"{\"shortcuts\":{\"terminal\":\"cmd+return\"}}");
         assert([resolve(36,cmd) isEqual:@"terminal"]);
         hitLevel=0; assert(!resolve(36,cmd));
+        focusedBundle=@"com.openai.codex"; focusedMenu=HWM_RETURN_FREE;
+        assert([resolve(36,cmd) isEqual:@"terminal"] && resolvedSpace==28);
+        focusedBundle=@"org.mozilla.firefox"; assert(!resolve(36,cmd));
+        assert([resolve(36,cmd|kCGEventFlagMaskShift) isEqual:@"maximize"]);
         hitLevel=CGWindowLevelForKey(kCGDesktopIconWindowLevelKey);
         load(@"{\"shortcuts\":{\"terminal\":\"cmd+return\"},\"settings\":{\"desktopTerminal\":false}}");
         assert(!resolve(36,cmd));

@@ -137,6 +137,16 @@ int main(void)
         atomic_store(&block_new,false); dispatch_semaphore_signal(old_continue);
         wait_signal(retry_scheduled); idle(53); assert(retry_calls==1);
         run_retry(); wait_signal(recovered); idle(53); assert(retry_calls==2);
+        // A focused browser title is prefetched without a UI callback.
+        // A second tab change during the request must still refresh it.
+        atomic_store(&block_new,true);
+        hwm_ax_title(55,fresh,nil,55,nil);
+        wait_signal(old_started); hwm_ax_title_expire(55);
+        atomic_store(&block_new,false); dispatch_semaphore_signal(old_continue);
+        wait_signal(retry_scheduled); idle(55);
+        (void)hwm_ax_title_peek(55,&stale); assert(stale);
+        run_retry(); idle(55);
+        assert([hwm_ax_title_peek(55,&stale) isEqual:@"New title"] && !stale);
         // A permanently inaccessible window cannot queue retries forever.
         atomic_store(&fail_read,true); before=reads;
         hwm_ax_title(54,fresh,@"fallback",60,^(uint32_t wid,NSString *title) { (void)wid; (void)title; assert(false); });

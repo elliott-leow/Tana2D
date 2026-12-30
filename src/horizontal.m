@@ -920,6 +920,7 @@ static HWMPlaneCamera hwm_pinch_raw,hwm_pinch_shown;
  * there before the fingers could stop it. Set when a pinch begins. */
 #define HWM_PINCH_FLOOR .2
 static double hwm_pinch_floor=HWM_PINCH_FLOOR;
+static bool hwm_plane_window_available(struct window *w);
 static bool hwm_plane_window_selectable(struct view *view,struct window *w);
 static double hwm_pinch_floor_for(struct view *view);
 // The floor never pulls a camera that is already further out back in.
@@ -1069,6 +1070,23 @@ static void hwm_pinch_present(struct view *view,double time)
 }
 
 #include "strip_ax_async.m"
+#include "plane_return_menu.m"
+
+/* Keep page breaks in Docs even if the pointer drifts onto wallpaper.
+ * Only prime a focused browser's existing asynchronous title cache. */
+static _Atomic uint32_t hwm_return_browser_window;
+static void hwm_return_focus(struct window *window)
+{
+    uint32_t wid=0;
+    if(window && window->application && window->ref) {
+        NSRunningApplication *app=[NSRunningApplication runningApplicationWithProcessIdentifier:window->application->pid];
+        if(hwm_return_browser(app.bundleIdentifier)) {
+            wid=window->id;
+            (void)hwm_ax_title(wid,window->ref,nil,hwm_now(),nil);
+        }
+    }
+    atomic_store(&hwm_return_browser_window,wid);
+}
 #include "strip_hud.m"
 #include "strip_signals.m"
 #include "plane_controls.m"
@@ -1464,6 +1482,7 @@ static bool horizontal_hover_allowed(CGPoint point)
 }
 static void horizontal_hover_received(struct window *window)
 {
+    hwm_return_focus(window);
     hwm_hover_pid=window->application->pid; hwm_hover_time=hwm_now();
 }
 static void horizontal_activated(struct application *application)
@@ -1480,6 +1499,7 @@ static void horizontal_deliberate_focus(struct window *window)
 static void horizontal_focused(struct window *window, struct view *view)
 {
     if(window) atomic_store(&hwm_click_published_focus,window->id);
+    hwm_return_focus(window);
     if (!hwm_ready || hwm_paused || hwm_overview_active) return;
 #ifdef HWM_TEST_FIXTURE_ONLY
     if(!window_manager_is_window_eligible(window)) return;
@@ -3175,6 +3195,7 @@ static void hwm_menu_status(void)
 static void hwm_menu_begin(void)
 {
     [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+    hwm_return_menu_begin();
     tana_application_delegate=[TanaApplicationDelegate new]; NSApp.delegate=tana_application_delegate;
     hwm_menu_status();
     [NSNotificationCenter.defaultCenter addObserverForName:@"TanaSettingsSaved" object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
@@ -3557,6 +3578,7 @@ static void horizontal_begin(void)
     table_for(struct window *w,g_window_manager.window,{ horizontal_ordered(w->id); })
     CFDictionaryRef session=CGSessionCopyCurrentDictionary();
     if(session) { hwm_suspended=[((__bridge NSDictionary *)session)[@"CGSSessionScreenIsLocked"] boolValue]; CFRelease(session); }
+    hwm_return_focus(window_manager_find_window(&g_window_manager,g_window_manager.focused_window_id));
     hwm_start_clock();
     int observed=0;
     table_for(struct application *a,g_window_manager.application,{ (void)a; ++observed; })
