@@ -2,6 +2,7 @@
 #define TANA_CONFIG_H
 
 #import <Foundation/Foundation.h>
+#include <os/lock.h>
 
 /* This file intentionally has no yabai types.  A caller supplies defaults and
  * holds a copied snapshot while processing input on another thread. */
@@ -46,6 +47,7 @@ typedef NS_ENUM(NSInteger, TanaAutofocusMode) {
     BOOL _showStripMap;
     NSArray *_stripWidths;
     NSDictionary *_shortcuts;
+    NSDictionary *_actionsByChord;
     NSDictionary *_appRules;
     NSArray *_shortcutConflicts;
     NSDictionary *_settings;
@@ -85,6 +87,7 @@ typedef NS_ENUM(NSInteger, TanaAutofocusMode) {
 @private
     NSString *_path;
     NSDictionary *_defaultShortcuts;
+    os_unfair_lock _snapshotLock;
     TanaConfigSnapshot *_snapshot;
     NSMutableDictionary *_document;
     NSString *_lastError;

@@ -18,12 +18,13 @@ static NSString *tana_lower(id value) { return [value isKindOfClass:[NSString cl
 static NSDictionary *tana_key_codes(void)
 {
     static NSDictionary *codes=nil;
-    if (!codes) codes=[[NSDictionary alloc] initWithObjectsAndKeys:
+    static dispatch_once_t once;
+    dispatch_once(&once,^{ codes=[[NSDictionary alloc] initWithObjectsAndKeys:
         @0,@"a", @1,@"s", @2,@"d", @3,@"f", @4,@"h", @5,@"g", @6,@"z", @7,@"x", @8,@"c", @9,@"v", @11,@"b", @12,@"q", @13,@"w", @14,@"e", @15,@"r", @16,@"y", @17,@"t", @18,@"1", @19,@"2", @20,@"3", @21,@"4", @22,@"6", @23,@"5", @24,@"=", @25,@"9", @26,@"7", @27,@"-", @28,@"8", @29,@"0", @30,@"]", @31,@"o", @32,@"u", @33,@"[", @34,@"i", @35,@"p", @36,@"return", @36,@"enter", @37,@"l", @38,@"j", @39,@"'", @40,@"k", @41,@";", @42,@"\\", @43,@",", @44,@"/", @45,@"n", @46,@"m", @47,@".", @48,@"tab", @49,@"space", @51,@"delete", @53,@"escape", @53,@"esc", @123,@"left", @124,@"right", @125,@"down", @126,@"up",
         // Function keys. On a laptop keyboard these need Fn (or the Globe key)
         // unless the top row is set to act as standard function keys.
         @122,@"f1", @120,@"f2", @99,@"f3", @118,@"f4", @96,@"f5", @97,@"f6", @98,@"f7", @100,@"f8", @101,@"f9", @109,@"f10",
-        @103,@"f11", @111,@"f12", @105,@"f13", @107,@"f14", @113,@"f15", @106,@"f16", @64,@"f17", @79,@"f18", @80,@"f19", @90,@"f20", nil];
+        @103,@"f11", @111,@"f12", @105,@"f13", @107,@"f14", @113,@"f15", @106,@"f16", @64,@"f17", @79,@"f18", @80,@"f19", @90,@"f20", nil]; });
     return codes;
 }
 
@@ -98,6 +99,12 @@ NSString *TanaBindingDescription(TanaShortcutBinding *binding)
 - (void)dealloc { [_bundleIdentifier release]; [super dealloc]; }
 @end
 
+// Modifier flags occupy the upper bits, above the unsigned short key code.
+static NSNumber *tana_chord(unsigned short code, NSUInteger modifiers)
+{
+    return @((modifiers&TanaShortcutModifiers)|code);
+}
+
 @implementation TanaConfigSnapshot
 @synthesize motionStrength=_motionStrength, autofocusMode=_autofocusMode, showStripMap=_showStripMap, stripWidths=_stripWidths, shortcuts=_shortcuts, shortcutConflicts=_shortcutConflicts, diagnostics=_diagnostics;
 - (void)setSettings:(NSDictionary *)settings diagnostics:(NSArray *)diagnostics { [_settings release]; _settings=[settings copy]; [_diagnostics release]; _diagnostics=[diagnostics copy]; }
@@ -125,12 +132,27 @@ NSString *TanaBindingDescription(TanaShortcutBinding *binding)
 - (double)numberAt:(NSString *)path fallback:(double)fallback minimum:(double)minimum maximum:(double)maximum { double n; return tana_number([self valueAt:path],&n) && n>=minimum && n<=maximum ? n : fallback; }
 - (BOOL)boolAt:(NSString *)path fallback:(BOOL)fallback { return tana_bool([self valueAt:path],fallback); }
 - (NSString *)stringAt:(NSString *)path fallback:(NSString *)fallback { id value=[self valueAt:path]; return [value isKindOfClass:[NSString class]] && [value length] ? value : fallback; }
-- (id)initWithMotion:(double)motion autofocus:(TanaAutofocusMode)autofocus showStripMap:(BOOL)showStripMap widths:(NSArray *)widths shortcuts:(NSDictionary *)shortcuts rules:(NSDictionary *)rules conflicts:(NSArray *)conflicts { if ((self=[super init])) { _motionStrength=motion; _autofocusMode=autofocus; _showStripMap=showStripMap; _stripWidths=[widths copy]; _shortcuts=[shortcuts copy]; _appRules=[rules copy]; _shortcutConflicts=[conflicts copy]; } return self; }
+- (id)initWithMotion:(double)motion autofocus:(TanaAutofocusMode)autofocus showStripMap:(BOOL)showStripMap widths:(NSArray *)widths shortcuts:(NSDictionary *)shortcuts rules:(NSDictionary *)rules conflicts:(NSArray *)conflicts
+{
+    if ((self=[super init])) {
+        _motionStrength=motion; _autofocusMode=autofocus; _showStripMap=showStripMap;
+        _stripWidths=[widths copy]; _shortcuts=[shortcuts copy];
+        _appRules=[rules copy]; _shortcutConflicts=[conflicts copy];
+        NSMutableDictionary *index=[NSMutableDictionary dictionaryWithCapacity:_shortcuts.count];
+        for (TanaShortcutBinding *binding in _shortcuts.allValues)
+            index[tana_chord(binding.keyCode,binding.modifiers)]=binding.action;
+        _actionsByChord=[index copy];
+    }
+    return self;
+}
 /* Snapshots are immutable, so a copy is the same object. */
 - (id)copyWithZone:(NSZone *)zone { (void)zone; return [self retain]; }
-- (NSString *)actionForKeyCode:(unsigned short)keyCode modifiers:(NSUInteger)modifiers { NSUInteger wanted=modifiers&TanaShortcutModifiers; for (TanaShortcutBinding *binding in [_shortcuts allValues]) if ([binding keyCode]==keyCode && [binding modifiers]==wanted) return [binding action]; return nil; }
+- (NSString *)actionForKeyCode:(unsigned short)keyCode modifiers:(NSUInteger)modifiers
+{
+    return _actionsByChord[tana_chord(keyCode,modifiers)];
+}
 - (TanaAppRule *)ruleForBundleIdentifier:(NSString *)bundleIdentifier { return [_appRules objectForKey:bundleIdentifier]; }
-- (void)dealloc { [_stripWidths release]; [_shortcuts release]; [_appRules release]; [_shortcutConflicts release]; [_settings release]; [_diagnostics release]; [_ruleProperties release]; [_windowRules release]; [super dealloc]; }
+- (void)dealloc { [_stripWidths release]; [_shortcuts release]; [_actionsByChord release]; [_appRules release]; [_shortcutConflicts release]; [_settings release]; [_diagnostics release]; [_ruleProperties release]; [_windowRules release]; [super dealloc]; }
 @end
 
 /* The recognised parts of one rule; anything unreadable is reported and left out. */
@@ -313,11 +335,67 @@ static BOOL tana_file_absent(NSString *path)
 }
 
 @implementation TanaConfig
-@synthesize path=_path, lastError=_lastError;
+@synthesize path=_path;
 + (NSString *)defaultPath { NSArray *paths=NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES); return [[paths objectAtIndex:0] stringByAppendingPathComponent:@"Tana2D/config.json"]; }
-- (id)initWithPath:(NSString *)path defaultShortcuts:(NSDictionary *)defaultShortcuts { if ((self=[super init])) { _path=[(path ?: [[self class] defaultPath]) copy]; _defaultShortcuts=[defaultShortcuts copy]; _document=[[NSMutableDictionary alloc] init]; _snapshot=[tana_snapshot(_document,_defaultShortcuts) retain]; } return self; }
-- (BOOL)reload:(NSError **)error { if (error) *error=nil; @synchronized(self) { NSData *data=[NSData dataWithContentsOfFile:_path options:0 error:error]; if (!data) { if (!tana_file_absent(_path)) { [_lastError release]; _lastError=[(error && *error ? [*error localizedDescription] : @"Could not read configuration file.") copy]; return NO; } if (error) *error=nil; [_lastError release]; _lastError=nil; [_document release]; _document=[[NSMutableDictionary alloc] init]; TanaConfigSnapshot *next=tana_snapshot(_document,_defaultShortcuts); [_snapshot release]; _snapshot=[next retain]; return YES; } NSError *jsonError=nil; id object=[NSJSONSerialization JSONObjectWithData:data options:0 error:&jsonError]; if (![object isKindOfClass:[NSDictionary class]]) { if (!jsonError) jsonError=[NSError errorWithDomain:TanaConfigErrorDomain code:1 userInfo:@{NSLocalizedDescriptionKey:@"Config root must be an object."}]; [_lastError release]; _lastError=[[jsonError localizedDescription] copy]; if (error) *error=jsonError; return NO; } NSMutableDictionary *document=[object mutableCopy]; TanaConfigSnapshot *next=tana_snapshot(document,_defaultShortcuts); [_document release]; _document=document; [_snapshot release]; _snapshot=[next retain]; [_lastError release]; _lastError=nil; return YES; } }
-- (TanaConfigSnapshot *)copySnapshot { @synchronized(self) { return [_snapshot copy]; } }
+- (id)initWithPath:(NSString *)path defaultShortcuts:(NSDictionary *)defaultShortcuts
+{
+    if ((self=[super init])) {
+        _snapshotLock=(os_unfair_lock)OS_UNFAIR_LOCK_INIT;
+        _path=[(path ?: [[self class] defaultPath]) copy];
+        _defaultShortcuts=[defaultShortcuts copy];
+        _document=[[NSMutableDictionary alloc] init];
+        _snapshot=[tana_snapshot(_document,_defaultShortcuts) retain];
+    }
+    return self;
+}
+
+/* Writers serialize file access on self. The event tap takes only the short
+ * publication lock, never waiting for a file read, regex compilation or fsync.
+ * Release the old graph after unlocking, even when it has no other readers. */
+- (void)publishDocument:(NSMutableDictionary *)document snapshot:(TanaConfigSnapshot *)snapshot
+{
+    [_document release]; _document=[document retain];
+    [_lastError release]; _lastError=nil;
+    TanaConfigSnapshot *next=[snapshot retain];
+    os_unfair_lock_lock(&_snapshotLock);
+    TanaConfigSnapshot *previous=_snapshot;
+    _snapshot=next;
+    os_unfair_lock_unlock(&_snapshotLock);
+    [previous release];
+}
+- (TanaConfigSnapshot *)copySnapshot
+{
+    os_unfair_lock_lock(&_snapshotLock);
+    TanaConfigSnapshot *copy=[_snapshot retain];
+    os_unfair_lock_unlock(&_snapshotLock);
+    return copy;
+}
+- (NSString *)lastError
+{
+    @synchronized(self) { return [[_lastError retain] autorelease]; }
+}
+- (BOOL)reload:(NSError **)error
+{
+    if (error) *error=nil;
+    @synchronized(self) {
+        NSError *issue=nil;
+        NSData *data=[NSData dataWithContentsOfFile:_path options:0 error:&issue];
+        id object=nil;
+        if (data) object=[NSJSONSerialization JSONObjectWithData:data options:0 error:&issue];
+        else if (tana_file_absent(_path)) object=@{};
+        if (![object isKindOfClass:[NSDictionary class]]) {
+            if (!issue) issue=[NSError errorWithDomain:TanaConfigErrorDomain code:1
+                userInfo:@{NSLocalizedDescriptionKey:@"Config root must be an object."}];
+            [_lastError release]; _lastError=[issue.localizedDescription copy];
+            if (error) *error=issue;
+            return NO;
+        }
+        NSMutableDictionary *document=[object mutableCopy];
+        [self publishDocument:document snapshot:tana_snapshot(document,_defaultShortcuts)];
+        [document release];
+        return YES;
+    }
+}
 /* The document as the file holds it now, +1. A save starts from this, not from
  * the last load: the user may have saved an edit since (the poll looks every
  * half second), or one that does not parse, and rewriting the loaded copy
@@ -347,8 +425,9 @@ static BOOL tana_file_absent(NSString *path)
         NSDictionary *saved=data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:error] : nil;
         if (!saved || !tana_private_atomic_write(_path,data,error)) { [next release]; return NO; }
         TanaConfigSnapshot *snapshot=tana_snapshot(saved,_defaultShortcuts);
-        [_document release]; _document=[saved mutableCopy]; [next release];
-        [_snapshot release]; _snapshot=[snapshot retain];
+        NSMutableDictionary *document=[saved mutableCopy];
+        [self publishDocument:document snapshot:snapshot];
+        [document release]; [next release];
         return YES;
     }
 }
@@ -381,7 +460,7 @@ static BOOL tana_file_absent(NSString *path)
         NSData *data=[NSJSONSerialization dataWithJSONObject:next options:NSJSONWritingPrettyPrinted error:error];
         if (!data || !tana_private_atomic_write(_path,data,error)) { [next release]; return NO; }
         TanaConfigSnapshot *snapshot=tana_snapshot(next,_defaultShortcuts);
-        [_document release]; _document=next; [_snapshot release]; _snapshot=[snapshot retain];
+        [self publishDocument:next snapshot:snapshot]; [next release];
         return YES;
     }
 }

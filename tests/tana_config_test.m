@@ -210,4 +210,58 @@ static void test_invalid_and_duplicate_override_fallback(void)
     [[NSFileManager defaultManager] removeItemAtPath:[path stringByDeletingLastPathComponent] error:NULL];
 }
 
-int main(void) { @autoreleasepool { test_invalid_and_duplicate_override_fallback(); test_implicit_function_collisions(); test_regressions(); test_plane_bindings(); test_rules_and_jump(); test_example_is_clean(); test_defaults(); test_malformed_is_atomic(); test_duplicates_and_invalid_numbers(); test_wrong_types_are_ignored(); test_persistence(); test_extended_settings(); puts("tana_config_test: OK"); } return 0; }
+// A settings save can block on disk. The event tap must still get the last
+// complete snapshot, and a snapshot it already owns must remain usable.
+@interface TanaConfig (DiskRead)
+- (NSMutableDictionary *)copyDocumentOnDisk:(NSError **)error;
+@end
+@interface PausedSaveConfig : TanaConfig {
+@public dispatch_semaphore_t started, resume;
+}
+@end
+@implementation PausedSaveConfig
+- (NSMutableDictionary *)copyDocumentOnDisk:(NSError **)error
+{
+    dispatch_semaphore_signal(started);
+    dispatch_semaphore_wait(resume,DISPATCH_TIME_FOREVER);
+    return [super copyDocumentOnDisk:error];
+}
+@end
+
+static void test_reader_during_save(void)
+{
+    NSString *path=test_path();
+    PausedSaveConfig *config=[[PausedSaveConfig alloc] initWithPath:path defaultShortcuts:hwm_default_shortcuts()];
+    config->started=dispatch_semaphore_create(0);
+    config->resume=dispatch_semaphore_create(0);
+    dispatch_group_t writes=dispatch_group_create();
+    dispatch_queue_t queue=dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0);
+    dispatch_group_async(writes,queue,^{ @autoreleasepool {
+        assert([config setSetting:@YES forKey:@"mouseMode" error:NULL]);
+    }});
+    assert(!dispatch_semaphore_wait(config->started,dispatch_time(DISPATCH_TIME_NOW,2*NSEC_PER_SEC)));
+    dispatch_semaphore_t read=dispatch_semaphore_create(0);
+    __block TanaConfigSnapshot *prior=nil;
+    dispatch_async(queue,^{ @autoreleasepool {
+        prior=[config copySnapshot];
+        dispatch_semaphore_signal(read);
+    }});
+    long blocked=dispatch_semaphore_wait(read,dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC));
+    dispatch_semaphore_signal(config->resume);
+    assert(!dispatch_group_wait(writes,dispatch_time(DISPATCH_TIME_NOW,3*NSEC_PER_SEC)));
+    assert(!blocked);
+    TanaConfigSnapshot *current=[config copySnapshot];
+    assert([current boolAt:@"mouseMode" fallback:NO]);
+    assert(![prior hasValueAt:@"mouseMode"]);
+    for(TanaShortcutBinding *binding in prior.shortcuts.allValues) {
+        assert([[prior actionForKeyCode:binding.keyCode modifiers:binding.modifiers|NSEventModifierFlagCapsLock] isEqual:binding.action]);
+        assert([[current actionForKeyCode:binding.keyCode modifiers:binding.modifiers|NSEventModifierFlagNumericPad] isEqual:binding.action]);
+    }
+    [current release]; [prior release];
+    dispatch_release(read); dispatch_release(writes);
+    dispatch_release(config->started); dispatch_release(config->resume);
+    [config release];
+    [[NSFileManager defaultManager] removeItemAtPath:path.stringByDeletingLastPathComponent error:NULL];
+}
+
+int main(void) { @autoreleasepool { test_reader_during_save(); test_invalid_and_duplicate_override_fallback(); test_implicit_function_collisions(); test_regressions(); test_plane_bindings(); test_rules_and_jump(); test_example_is_clean(); test_defaults(); test_malformed_is_atomic(); test_duplicates_and_invalid_numbers(); test_wrong_types_are_ignored(); test_persistence(); test_extended_settings(); puts("tana_config_test: OK"); } return 0; }
