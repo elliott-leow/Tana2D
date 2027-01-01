@@ -5,6 +5,7 @@
 #include "plane_geometry.h"
 #include "plane_values.h"
 #include "plane_budget.h"
+#include "plane_clock_policy.h"
 #include "plane_order.h"
 #include "strip_columns.h"
 #include "focus_policy.h"
@@ -34,7 +35,6 @@ static void hwm_plane_border_displays_changed(void);
 static bool hwm_planes_make_live(struct view *view);
 static bool hwm_planes_spills(CGRect frame);
 static bool hwm_planes_overlaps_other(CGRect frame);
-static CVDisplayLinkRef hwm_display_link;
 static _Atomic bool hwm_ca_clock_running;
 static _Atomic double hwm_ca_target_time;
 static void hwm_ca_stop(void);
@@ -517,6 +517,7 @@ static double horizontal_ease(double t)
 }
 
 static void hwm_ca_resume(void);
+static void hwm_set_fallback_rate(int hz);
 static void hwm_hud(NSString *text);
 static bool hwm_helper_lost_shown;
 /* Every wake bumps a generation. A tick that ends idle only lets the clock
@@ -526,7 +527,16 @@ static uint64_t hwm_wake_generation;
 static void hwm_wake(void)
 {
     __atomic_add_fetch(&hwm_wake_generation,1,__ATOMIC_SEQ_CST);
-    __atomic_store_n(&hwm_active, true, __ATOMIC_SEQ_CST); hwm_ca_resume();
+    bool was_active=__atomic_exchange_n(&hwm_active,true,__ATOMIC_SEQ_CST);
+    hwm_ca_resume();
+    if(!was_active && !hwm_ca_clock_running && hwm_ready) {
+        // Wake a resting fallback timer immediately, without waiting for
+        // the next housekeeping pass. The rate is owned by the main queue.
+        dispatch_async(dispatch_get_main_queue(),^{
+            if(hwm_ready && !hwm_ca_clock_running && hwm_fallback_timer &&
+               __atomic_load_n(&hwm_active,__ATOMIC_ACQUIRE)) hwm_set_fallback_rate(120);
+        });
+    }
 }
 static void hwm_tick_idle(uint64_t generation)
 {
@@ -1267,7 +1277,7 @@ static void horizontal_tick(void)
         return;
     }
     double start = hwm_now(), latency = hwm_tick_note(start);
-    if(hwm_overview_active) { hwm_guides_hide(); hwm_drawn_time=start; hwm_overview_tick(); hwm_tick_previous_active=hwm_active; return; }
+    if(hwm_overview_active) { hwm_guides_hide(); hwm_drawn_time=start; hwm_overview_tick(); hwm_tick_previous_active=__atomic_load_n(&hwm_active,__ATOMIC_ACQUIRE); return; }
     hwm_tick_previous_active=false;
     struct view *view = hwm_view();
     bool space_visible=false;
@@ -3544,7 +3554,6 @@ static void hwm_shutdown(void)
     window_manager_set_menubar_opacity(&g_window_manager,1.0f);
     hwm_ready = false;
     __atomic_store_n(&hwm_active,false,__ATOMIC_RELEASE);
-    if(hwm_display_link) CVDisplayLinkStop(hwm_display_link);
     if(hwm_fallback_timer) dispatch_source_cancel(hwm_fallback_timer);
     HWMQuitDisplays displays={0};
     table_for (struct window *window, g_window_manager.window, {
@@ -3670,32 +3679,35 @@ static void horizontal_resume(void)
 }
 
 #include "plane_clock.m"
+static void hwm_set_fallback_rate(int hz)
+{
+    static int rate=10;
+    if(hz==rate) return;
+    rate=hz;
+    dispatch_source_set_timer(hwm_fallback_timer,dispatch_time(DISPATCH_TIME_NOW,0),
+                              NSEC_PER_SEC/hz,(hz==120?1:10)*NSEC_PER_MSEC);
+}
 static void hwm_start_clock(void)
 {
     if(!hwm_fallback_timer) {
         hwm_fallback_timer=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,dispatch_get_main_queue());
         dispatch_source_set_timer(hwm_fallback_timer,dispatch_time(DISPATCH_TIME_NOW,0),NSEC_PER_SEC/10,10*NSEC_PER_MSEC);
-        __block double last_reconcile=0,last_devices=0; __block int pace=1;
+        __block double last_reconcile=0,last_devices=0; __block HWMClockWatch watch={0};
         dispatch_source_set_event_handler(hwm_fallback_timer,^{
             double now=hwm_now(); bool expected=false;
             if(now-last_reconcile>.095 && __atomic_compare_exchange_n(&hwm_reconcile_pending,&expected,true,false,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED)) {
                 last_reconcile=now; event_loop_post(&g_event_loop,HORIZONTAL_RECONCILE,NULL,0);
             }
-            // With the display clock running this timer only paces the
-            // housekeeping sweep. It becomes the frame clock, at frame rate,
-            // only for as long as the display clock is not running. Long at
-            // rest, nothing in the sweep is due more often than four times a
-            // second (it ran ten, about 180,000 times in ten hours).
-            bool stand_in=hwm_stop_requested || (!hwm_ca_clock_running && (!hwm_display_link || !CVDisplayLinkIsRunning(hwm_display_link)));
-            bool resting=!stand_in && now-hwm_drawn_time>1.2 && !__atomic_load_n(&hwm_active,__ATOMIC_ACQUIRE);
-            int wanted=stand_in ? 0 : resting ? 2 : 1;
-            if(wanted!=pace) {
-                pace=wanted;
-                dispatch_source_set_timer(hwm_fallback_timer,dispatch_time(DISPATCH_TIME_NOW,0),
-                                          pace==0 ? NSEC_PER_SEC/120 : pace==1 ? NSEC_PER_SEC/10 : NSEC_PER_SEC/4,(pace==0?1:10)*NSEC_PER_MSEC);
+            HWMClockPlan plan=hwm_clock_plan(&watch,now,hwm_drawn_time,hwm_ca_target_time,
+                hwm_ca_clock_running,__atomic_load_n(&hwm_active,__ATOMIC_ACQUIRE),
+                hwm_suspended || hwm_paused,hwm_stop_requested);
+            hwm_set_fallback_rate(plan.hz);
+            if(plan.retry && hwm_ready) {
+                if(plan.restart) hwm_ca_stop();
+                hwm_ca_rebind();
             }
-            if(resting && now-last_devices>5) { last_devices=now; hwm_mt_refresh(false); }
-            if(stand_in) hwm_display_tick(NULL,NULL,NULL,0,NULL,NULL);
+            if(plan.hz==4 && now-last_devices>5) { last_devices=now; hwm_mt_refresh(false); }
+            if(plan.tick) hwm_display_tick(NULL,NULL,NULL,0,NULL,NULL);
             else if(hwm_ready && !hwm_backend_ok && !__atomic_load_n(&hwm_active,__ATOMIC_ACQUIRE)) {
                 // Retry a helper that is not answering at the sweep's pace.
                 bool idle=false;

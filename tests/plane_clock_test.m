@@ -6,6 +6,7 @@
 #include <stdatomic.h>
 #include <assert.h>
 #include <unistd.h>
+#include "../src/plane_clock_policy.h"
 static _Atomic double hwm_ca_target_time,hwm_display_hz,hwm_surface_scale=1;
 static _Atomic unsigned hwm_surface_scale_generation;
 static _Atomic bool hwm_ca_clock_running;
@@ -99,6 +100,27 @@ static void hwm_wake(void)
 int main(void)
 {
     @autoreleasepool {
+        HWMClockWatch watch={0};
+        HWMClockPlan plan=hwm_clock_plan(&watch,10,1,0,false,false,false,false);
+        assert(plan.hz==4 && !plan.tick && plan.retry && !plan.restart);
+        plan=hwm_clock_plan(&watch,11,1,0,false,true,false,false);
+        assert(plan.hz==120 && plan.tick && !plan.retry);
+        plan=hwm_clock_plan(&watch,50,1,0,false,false,true,false);
+        assert(!plan.retry && !plan.tick && plan.hz==4);
+        plan=hwm_clock_plan(&watch,60,1,20,true,false,false,false);
+        assert(!plan.tick && !plan.retry);
+        plan=hwm_clock_plan(&watch,80,1,20,true,true,false,false);
+        assert(!plan.tick && !plan.retry && plan.hz==10);
+        plan=hwm_clock_plan(&watch,80.2,1,20,true,true,false,false);
+        assert(plan.tick && !plan.retry);
+        plan=hwm_clock_plan(&watch,80.6,1,20,true,true,false,false);
+        assert(plan.tick && plan.retry && plan.restart);
+        plan=hwm_clock_plan(&watch,81,80,81,true,true,false,false);
+        assert(!plan.tick && !plan.retry && plan.hz==10);
+        plan=hwm_clock_plan(&watch,81.6,80,81,true,true,false,false);
+        assert(plan.tick && !plan.restart); // limit repeated failures
+        plan=hwm_clock_plan(&watch,90,80,81,true,false,true,true);
+        assert(plan.tick && plan.hz==120);
         entered=dispatch_semaphore_create(0); proceed=dispatch_semaphore_create(0);
         stalled=true;
         hwm_ca_start();

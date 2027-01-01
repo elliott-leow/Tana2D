@@ -8,7 +8,7 @@ SOURCES = vendor/yabai/src/manifest.m vendor/yabai/src/osax/payload_bin.c vendor
 HEADERS = $(shell find src vendor/yabai/src -name '*.h' -o -name '*.c' -o -name '*.m')
 OSAX_DEPS = $(wildcard vendor/yabai/src/osax/*.m vendor/yabai/src/osax/*.h vendor/yabai/src/misc/*.h)
 
-.PHONY: all universal verify-release test test-input-shape test-live-input-shape-service test-plane-visibility-failure test-menu-focus-guard bench clean
+.PHONY: all universal verify-release test test-live-clock test-input-shape test-live-input-shape-service test-plane-visibility-failure test-menu-focus-guard bench clean
 all: build/tana2d
 universal: build/universal/tana2d
 	xcrun lipo $< -verify_arch arm64
@@ -37,6 +37,10 @@ build/tana2d-replay: $(SOURCES) $(HEADERS)
 build/desktop_motion_probe: tests/desktop_motion_probe.m
 	mkdir -p build
 	$(CC) -fobjc-arc tests/desktop_motion_probe.m -framework Cocoa -F/System/Library/PrivateFrameworks -framework SkyLight -o $@
+test-live-clock:
+	mkdir -p build
+	$(CC) -std=c11 -Wall -Wextra -Werror -fno-objc-arc -fblocks tests/live_clock.m -framework Cocoa -framework QuartzCore -o build/live_clock
+	./build/live_clock
 test:
 	mkdir -p build
 	$(CC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined tests/plane_budget_order_test.c -o build/plane_budget_order_test
