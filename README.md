@@ -232,7 +232,9 @@ rolling forward zoom in, independent of Natural Scrolling. If a mouse driver
 rewrites the direction, choose **Follow scrolling** or **Reverse scrolling**.
 The direction applies to both ⌘ + wheel and the browsing wheel. Turn on
 **Reverse ⌘ + wheel only** to flip the direction while holding Command
-and keep the browsing wheel as it is. Neither setting changes app scrolling,
+and keep the browsing wheel as it is. With both reversals on, ⌘ + wheel
+follows macOS scrolling again. Settings shows the resulting direction
+before you save. Neither setting changes app scrolling,
 trackpad gestures or dragging. In the config, set `settings.wheelZoomDirection`
 to `device`, `follow` or `reverse` and `settings.invertCommandWheel` to
 `true` to reverse just the Command gesture (off by default).

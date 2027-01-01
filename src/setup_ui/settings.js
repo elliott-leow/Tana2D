@@ -58,8 +58,8 @@ const preferences = (() => {
     navigation: {
       "Mouse & trackpad": [
         ["gestureActivation", "Workspace gestures", "Outside the workspace view, activate gestures directly or hold Fn.", "unmodified", {unmodified:"Always", fn:"Hold Fn / Globe"}],
-        ["wheelZoomDirection", "Wheel zoom direction", "Automatic zooms in when you roll forward. App scrolling stays unchanged.", "device", {device:"Automatic", follow:"Follow scrolling", reverse:"Reverse scrolling"}],
-        ["invertCommandWheel", "Reverse ⌘ + wheel only", "Use the opposite zoom direction when you hold Command. The browsing wheel stays unchanged.", false],
+        ["wheelZoomDirection", "Wheel zoom direction", "Sets zoom while browsing and with Command. App scrolling stays unchanged.", "device", {device:"Automatic", follow:"Follow scrolling", reverse:"Reverse scrolling"}],
+        ["invertCommandWheel", "Reverse ⌘ + wheel only", "Change Command wheel zoom without changing the browsing wheel.", false],
         ["wheelGain", "Wheel zoom speed", "Applies to ⌘ + wheel and to the wheel while browsing.", 1, [.4,3,.05]],
         ["swipeGain", "Trackpad pan speed", "", 1.15, [.4,3,.05]],
         ["pinchGain", "Pinch zoom speed", "", 1.35, [.4,3,.05]],
@@ -330,7 +330,17 @@ const preferences = (() => {
       return `<div class="range"><input type="range" min="${min}" max="${max}" step="${step}" value="${esc(v)}" data-field="${key}" aria-label="${title}" aria-valuetext="${units(v,suffix)}" ${locked(key) ? "disabled" : ""}><output>${units(v,suffix)}</output></div>`;
     }
     if (typeof type==="object") return selector(field);
-    return `<button data-switch="${key}" role="switch" aria-checked="${!!v}" aria-label="${title}" ${locked(key) || (key==="login" && state.preview) ? "disabled" : ""}></button>`;
+    return `<button data-switch="${key}" role="switch" aria-checked="${!!v}" aria-label="${title}" ${key==="invertCommandWheel" ? 'aria-describedby="command-wheel-hint"' : ""} ${locked(key) || (key==="login" && state.preview) ? "disabled" : ""}></button>`;
+  }
+  function commandWheelHint() {
+    const direction=value("wheelZoomDirection"), invert=value("invertCommandWheel");
+    if (direction==="device") return `Hold ⌘ and roll forward to zoom ${invert ? "out" : "in"}.`;
+    if (direction==="reverse" && invert) return "The two reversals cancel. ⌘ + wheel follows macOS scrolling.";
+    return (direction==="reverse" || invert) ? "⌘ + wheel zooms opposite to macOS scrolling." : "⌘ + wheel follows macOS scrolling.";
+  }
+  function updateWheelHint() {
+    const hint=$("command-wheel-hint");
+    if (hint) hint.textContent=commandWheelHint();
   }
   function row(field) {
     const {key,type,title} = field;
@@ -339,7 +349,7 @@ const preferences = (() => {
       locked(key) ? "Managed by keyboard mode" : key==="login" && state.loginNeedsApproval ? "Allow Tana2D in System Settings → Login Items." : field.hint;
     return `<div class="setting" data-row="${key}">
       ${paths[type] ? `<span class="tray">${icon(type)}</span>` : ""}
-      <div class="caption"><label>${title}</label>${hint ? `<small>${hint}</small>` : ""}</div>
+      <div class="caption"><label>${title}</label>${key==="invertCommandWheel" ? `<small id="command-wheel-hint" aria-live="polite">${commandWheelHint()}</small>` : hint ? `<small>${hint}</small>` : ""}</div>
       ${locked(key) ? icon("lock") : ""}${control(field)}
     </div>`;
   }
@@ -746,6 +756,7 @@ const preferences = (() => {
     const key=e.target.dataset.field;
     const v=e.target.value;
     stage(key,key==="border.enabled" ? (v==="auto" ? null : v==="true") : v);
+    if (key==="wheelZoomDirection") updateWheelHint();
     paintPreview(); status();
   }
   function selectScreen(index, fromSelect=false) {
@@ -775,6 +786,7 @@ const preferences = (() => {
       }
       const auto = key==="desktopTerminal" && value("autoTerminal");
       stage(key,!value(key));
+      if (key==="invertCommandWheel") updateWheelHint();
       if (key==="desktopTerminal") stage("autoTerminal",auto);
       if (key==="keyboardMode") render(false);
       else { button.setAttribute("aria-checked",value(key)); status(); }

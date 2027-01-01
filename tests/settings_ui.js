@@ -55,8 +55,18 @@
   delete mock.s.configuration.settings.panMomentum; delete mock.s.configuration.settings.gestureActivation; delete mock.s.configuration.settings.wheelGain; mock.push();
   verify(change("wheelZoomDirection").value==="device","physical wheel default");
   verify(el("[data-switch=invertCommandWheel]").getAttribute("aria-checked")==="false","Command wheel follows wheel direction by default");
+  const wheelHint = () => document.getElementById(el("[data-switch=invertCommandWheel]").getAttribute("aria-describedby"))?.textContent;
+  verify(wheelHint()?.includes("zoom in"),"Command wheel describes automatic direction");
   click("[data-switch=invertCommandWheel]");
+  verify(wheelHint().includes("zoom out"),"Command wheel describes reversed physical direction");
+  set("[data-field=wheelZoomDirection]","follow","change");
+  verify(wheelHint().includes("opposite"),"only Command wheel is reversed");
+  click("[data-switch=invertCommandWheel]");
+  verify(wheelHint().includes("follows"),"both wheels follow scrolling");
   set("[data-field=wheelZoomDirection]","reverse","change");
+  verify(wheelHint().includes("opposite"),"both wheels reverse scrolling");
+  click("[data-switch=invertCommandWheel]");
+  verify(wheelHint().includes("cancel") && wheelHint().includes("follows"),"double reversal is visible before saving");
   save();
   verify(st.configuration.settings.wheelZoomDirection==="reverse" && st.configuration.settings.invertCommandWheel===true,"save independent Command wheel reversal");
   verify(el("[data-switch=autoCenter]").getAttribute("aria-checked")==="true","centering default");
