@@ -570,7 +570,7 @@ function screens() {
       title:`Quit ${esc(s.otherManager || "the other window manager")}`, body:"Only one app can arrange your windows at a time.",
       primary:{label:`Quit ${esc(s.otherManager || "It")}`, act:"quitOther"}, wait:"Checking"}),
     fullscreen: () => ({scene:"fullscreen", eyebrow:"Desktop",
-      title:"Leave full screen", body:"Switch to a regular desktop. Click the green button on the full-screen app, or press <kbd>Fn</kbd> <kbd>F</kbd>.",
+      title:"Show a desktop", body:"Switch to a regular desktop on any display. You can keep full-screen apps open on your other screens.",
       wait:"Checking automatically"}),
     locked: () => ({scene:"locked", eyebrow:"Desktop", title:"Unlock your Mac", body:"Setup continues when you're back.", wait:"Waiting"}),
     style: () => ({scene:"style", eyebrow:"Make it yours", center:true, choices:true,

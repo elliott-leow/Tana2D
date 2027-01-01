@@ -260,15 +260,36 @@ static BOOL tana_installed_desktop_preferences(void)
     return tana_desktop_preferences_apply_once();
 }
 
+/* Startup and setup must agree on which desktop can host the first
+ * plane. A fullscreen app on one display leaves other displays usable.
+ * Read only each display's current Space. Never switch it during startup. */
+static uint64_t tana_startup_desktop(int connection,uint64_t focused)
+{
+    if(focused && SLSSpaceGetType(connection,focused)==0) return focused;
+    CFStringRef display=SLSCopyActiveMenuBarDisplayIdentifier(connection);
+    uint64_t space=display ? SLSManagedDisplayGetCurrentSpace(connection,display) : 0;
+    if(display) CFRelease(display);
+    if(space && SLSSpaceGetType(connection,space)==0) return space;
+    CFArrayRef list=SLSCopyManagedDisplaySpaces(connection);
+    if(!list) return 0;
+    uint64_t found=0;
+    for(id entry in (__bridge NSArray *)list) {
+        if(![entry isKindOfClass:NSDictionary.class]) continue;
+        id identifier=entry[@"Display Identifier"];
+        if(![identifier isKindOfClass:NSString.class] || ![identifier length]) continue;
+        uint64_t sid=SLSManagedDisplayGetCurrentSpace(connection,(__bridge CFStringRef)identifier);
+        if(sid && SLSSpaceGetType(connection,sid)==0) { found=sid; break; }
+    }
+    CFRelease(list);
+    return found;
+}
+
 static NSDictionary *tana_setup_status(void)
 {
     BOOL unlocked=tana_session_unlocked();
     int connection=SLSMainConnectionID();
     BOOL separate=SLSGetSpaceManagementMode(connection)==1;
-    CFStringRef display=SLSCopyActiveMenuBarDisplayIdentifier(connection);
-    uint64_t space=display ? SLSManagedDisplayGetCurrentSpace(connection,display) : 0;
-    if(display) CFRelease(display);
-    BOOL normal=space && SLSSpaceGetType(connection,space)==0;
+    BOOL normal=tana_startup_desktop(connection,0)!=0;
     BOOL sip=scripting_addition_is_sip_friendly();
 #ifdef __arm64__
     BOOL arm64e=scripting_addition_is_arm64e_enabled();

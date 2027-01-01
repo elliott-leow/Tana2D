@@ -23,8 +23,19 @@ static bool scripting_addition_is_arm64e_enabled(void) { return false; }
 #endif
 static int SLSMainConnectionID(void) { return 0; }
 static CFStringRef SLSCopyActiveMenuBarDisplayIdentifier(int c) { (void)c; return CFRetain(CFSTR("test")); }
-static uint64_t SLSManagedDisplayGetCurrentSpace(int c,CFStringRef d) { (void)c;(void)d;return 1; }
-static int SLSSpaceGetType(int c,uint64_t s) { (void)c;(void)s;return 0; }
+static uint64_t menu_space=1, second_space;
+static bool no_displays;
+static uint64_t SLSManagedDisplayGetCurrentSpace(int c,CFStringRef d) {
+    (void)c; return CFEqual(d,CFSTR("other")) ? second_space : menu_space;
+}
+static int SLSSpaceGetType(int c,uint64_t s) { (void)c; return s==4 ? 4 : 0; }
+static CFArrayRef SLSCopyManagedDisplaySpaces(int c) {
+    (void)c;
+    if(no_displays) return NULL;
+    NSArray *displays=@[NSNull.null,@{},@{@"Display Identifier":@1},
+                        @{@"Display Identifier":@"test"},@{@"Display Identifier":@"other"}];
+    return (CFArrayRef)CFRetain((CFArrayRef)displays);
+}
 static int SLSGetSpaceManagementMode(int c) { (void)c; return 1; }
 #include "../src/tana_setup.m"
 #import "../src/tana_config.m"
@@ -34,6 +45,20 @@ static NSArray *hwm_pinch_default_apps(void) { return @[@"com.apple.Maps"]; }
 int main(void)
 {
     @autoreleasepool {
+        // Fullscreen on the menu-bar display leaves the other desktop usable.
+        menu_space=4; second_space=7;
+        assert([tana_setup_status()[@"normalDesktop"] boolValue]);
+        assert(tana_startup_desktop(0,4)==7);
+        assert(tana_startup_desktop(0,9)==9);
+        second_space=4;
+        assert(!tana_startup_desktop(0,4));
+        menu_space=0; second_space=0;
+        assert(!tana_startup_desktop(0,0)); // type zero is not proof that Space 0 exists
+        no_displays=true;
+        assert(!tana_startup_desktop(0,4));
+        menu_space=1;
+        assert(tana_startup_desktop(0,4)==1);
+        no_displays=false;
         assert(!tana_backend_compatible(OSAX_VERSION,0));
         assert(!tana_backend_compatible("unknown",OSAX_ATTRIB_PLANE_TRANSFORM));
         assert(tana_backend_compatible(OSAX_VERSION,OSAX_ATTRIB_PLANE_TRANSFORM));

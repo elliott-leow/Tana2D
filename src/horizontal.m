@@ -2788,6 +2788,11 @@ static bool hwm_number(struct token token, double *out)
 static void horizontal_command(FILE *rsp, char *message)
 {
     struct token command = get_token(&message);
+    if(!hwm_ready && !token_equals(command,"status") && !token_equals(command,"input-status") && !token_equals(command,"fixture-only")) {
+        if(token_equals(command,"quit")) dispatch_async(dispatch_get_main_queue(),^{ [NSApp terminate:nil]; });
+        else daemon_fail(rsp,"Tana2D is waiting for a regular desktop\n");
+        return;
+    }
     if(token_equals(command,"fixture-only")) {
 #ifdef HWM_TEST_FIXTURE_ONLY
         fprintf(rsp,"true\n");
@@ -3558,8 +3563,17 @@ static void hwm_shutdown(void)
 }
 static void horizontal_begin(void)
 {
-    hwm_space = space_manager_active_space();
-    if (!space_is_user(hwm_space)) error("Tana2D: start from a normal desktop, not native fullscreen.\n");
+    if(hwm_ready) return;
+    /* The display checked by setup may already be in fullscreen, locked
+     * or asleep. Leave the model loop responsive until a desktop returns.
+     * Only this event schedules its successor, so retries do not stack. */
+    hwm_space=tana_session_unlocked() ? tana_startup_desktop(g_connection,space_manager_active_space()) : 0;
+    if(!hwm_space) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),dispatch_get_main_queue(),^{
+            if(!hwm_ready) event_loop_post(&g_event_loop,HORIZONTAL_BEGIN,NULL,0);
+        });
+        return;
+    }
     char helper_version[256] = {0}; uint32_t helper_attributes = 0;
     // Direct WindowServer placement does not depend on Dock's optional
     // set-front-window signature. AX supplies window activation separately.
