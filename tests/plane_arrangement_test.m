@@ -2,7 +2,12 @@
 #include <assert.h>
 #include <stdatomic.h>
 #include <stdint.h>
+#include "../src/plane_geometry.h"
 #define HWM_SHELVES 9
+static bool hwm_camera_animating, pointer_owned;
+static HWMPlaneCamera hwm_camera_target;
+static _Atomic uint64_t hwm_close_input;
+static bool hwm_plane_pointer_owned(void) { return pointer_owned; }
 struct window {
     uint32_t id;
     bool strip_close_ghost, strip_full_width, strip_placed;
@@ -155,8 +160,13 @@ int main(void)
         add(@"com.example.b", 800, -300);
         view1.strip_target_offset = 32;
         hwm_plane_y_target = -50;
-        hwm_plane_scale = .75;
+        // A snapshot during a zoom needs the destination scale as well as
+        // its final x and y, rather than the scale of an intermediate frame.
+        hwm_camera_animating = true;
+        hwm_camera_target = (HWMPlaneCamera){32, -50, .75};
+        hwm_plane_scale = .95;
         assert(hwm_arrangement_save(@"test"));
+        hwm_camera_animating = false;
         windows[0].strip_world_x = 42;
         windows[1].strip_world_y = 42;
         view1.strip_target_offset = 0;
@@ -172,6 +182,9 @@ int main(void)
               atomically:YES];
         assert(!hwm_arrangement_load(@"bad") && undos == before && cameras == cam &&
                launches == launches_at_invalid);
+        pointer_owned=true;
+        assert(!hwm_arrangement_load(@"test") && cameras==cam && undos==before);
+        pointer_owned=false;
         count = 1;
         nodes[0].next = NULL;
         windows[0].strip_world_x = 5;
@@ -253,6 +266,14 @@ int main(void)
         clock_value += 31;
         hwm_arrangement_window_opened(current, &windows[count - 1]);
         assert(!hwm_arrangement_pending);
+        assert(hwm_arrangement_load(@"test") && hwm_arrangement_pending);
+        hwm_arrangement_cancel(&view2);
+        assert(hwm_arrangement_pending);
+        hwm_arrangement_cancel(current);
+        assert(!hwm_arrangement_pending && !hwm_arrangement_missing);
+        add(@"com.example.b", 159, 257);
+        hwm_arrangement_window_opened(current, &windows[count - 1]);
+        assert(windows[count - 1].strip_world_y == 257);
         count = 0;
         view1.root = NULL;
         before = undos;
@@ -264,6 +285,7 @@ int main(void)
         launched_before = launches;
         assert(hwm_arrangement_load(@"test"));
         assert(launches == launched_before && undos == before && cameras == cam && hwm_arrangement_pending);
+        atomic_fetch_add(&hwm_close_input, 1);
         add(@"com.example.a", 5, 6);
         hwm_arrangement_window_opened(current, &windows[count - 1]);
         assert(undos == before + 1 && cameras == cam && windows[0].strip_world_x == -200);
@@ -271,6 +293,27 @@ int main(void)
         hwm_arrangement_window_opened(current, &windows[count - 1]);
         assert(undos == before + 1 && cameras == cam && windows[1].strip_world_y == -300 &&
                !hwm_arrangement_pending);
+        // No original matches. Reveal the saved camera once when the
+        // first match appears, unless the user has navigated in the meantime.
+        for (int scenario = 0; scenario < 3; ++scenario) {
+            count = 0; view1.root = NULL; view1.strip_target_offset = 5000;
+            cam = cameras; before = undos;
+            assert(hwm_arrangement_load(@"test"));
+            assert(undos == before && cameras == cam);
+            if (scenario == 1) view1.strip_target_offset = 2100;
+            pointer_owned = scenario == 2;
+            add(@"com.example.a", 5, 6);
+            hwm_arrangement_window_opened(current, &windows[0]);
+            assert(undos == before + 1 && windows[0].strip_world_x == -200);
+            assert(cameras == cam + (scenario == 0));
+            if (!scenario) assert(view1.strip_target_offset == 32 && hwm_plane_y_target == -50 && hwm_plane_scale == .75);
+            pointer_owned = false;
+            view1.strip_target_offset = -42;
+            add(@"com.example.b", 5, 6);
+            hwm_arrangement_window_opened(current, &windows[1]);
+            assert(view1.strip_target_offset == -42 && cameras == cam + (scenario == 0));
+            assert(!hwm_arrangement_pending && undos == before + 1);
+        }
         count = 2;
         nodes[0].next = &nodes[1];
         windows[1].app = @"com.example.unmatched";

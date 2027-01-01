@@ -356,6 +356,24 @@ outside workspace mode. Existing custom keyboard shortcuts remain configured as
 written; remove an override to adopt its new default.
 
 On first launch, windows start in a grid. Later launches in the same login session restore the saved plane for surviving windows.
+
+You can also save an arrangement for reuse on the current plane. From the repository, run
+
+```sh
+build/tana2d -m strip layout-save "Writing"
+build/tana2d -m strip layout-list
+build/tana2d -m strip layout-load "Writing"
+```
+
+Loading matches windows by app, restores their positions, sizes and camera,
+and opens missing apps once. It waits up to 30 seconds for new windows.
+If no window matched at first, the first match brings the saved view into
+focus unless you have already moved on. Existing tabs stay together. Late
+windows get their own positions and do not join earlier tab groups.
+Saving under the same name replaces that arrangement.
+Use `build/tana2d -m strip planes` to inspect the camera and tiled window
+geometry on each display without switching focus or reading window titles.
+
 **Arrange in grid** in the command palette resets the arrangement while
 keeping the workspace unbounded. New windows take the free place nearest the window in use,
 filling gaps rather than extending the arrangement, without repacking existing

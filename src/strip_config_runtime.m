@@ -562,6 +562,7 @@ static bool hwm_named_action(const char *name)
         struct view *view=hwm_view(); struct window *w=hwm_action_window();
         if(view && w) hwm_hud([NSString stringWithFormat:@"Width %.0f%%",100*w->strip_width/hwm_bounds(view).size.width]);
     }
+    if(handled && (!strcmp(name,"undo") || !strcmp(name,"redo"))) hwm_arrangement_cancel(hwm_view());
     if(handled && strcmp(name,"redo")==0) hwm_hud(@"Arrangement redone");
     if(handled && strcmp(name,"undo")==0) hwm_hud(@"Arrangement restored");
     if(handled && strcmp(name,"tabs")==0) hwm_hud(@"Stack / tabs toggled");

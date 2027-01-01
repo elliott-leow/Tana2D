@@ -32,6 +32,9 @@ static struct window windows[4];
 static struct window_node nodes[4];
 static struct view view;
 static int g_connection, layout_calls;
+#include "../src/plane_geometry.h"
+static bool hwm_camera_animating;
+static HWMPlaneCamera hwm_camera_target;
 static double hwm_plane_y_target,hwm_plane_scale=1; static bool hwm_plane_fit_active;
 // The real transition animates; where it ends is what undo is asked for.
 static void hwm_plane_transition_to(struct view *v,double x,double y,double scale,bool animate) { (void)animate; v->strip_target_offset=x; hwm_plane_y_target=y; hwm_plane_scale=scale; }
@@ -86,8 +89,11 @@ static void reset(void)
 static void test_plane_undo(void)
 {
     reset(); windows[0].strip_world_x=-300; windows[0].strip_world_y=800; windows[0].strip_height=350;
-    view.strip_target_offset=-500; hwm_plane_y_target=600; hwm_plane_scale=.5;
+    view.strip_target_offset=-500; hwm_plane_y_target=600; hwm_plane_scale=.87;
+    hwm_camera_animating=true;
+    hwm_camera_target=(HWMPlaneCamera){-500,600,.5};
     hwm_undo_capture();
+    hwm_camera_animating=false;
     windows[0].strip_world_x=900; windows[0].strip_world_y=-200; windows[0].strip_height=700;
     hwm_plane_y_target=-700; hwm_plane_scale=2;
     assert(hwm_undo_restore());

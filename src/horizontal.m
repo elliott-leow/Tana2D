@@ -2887,9 +2887,12 @@ static void horizontal_command(FILE *rsp, char *message)
     if(token_equals(command,"layout-save") || token_equals(command,"layout-load")) {
         struct token label=get_token(&message);
         NSString *name=label.length ? [[[NSString alloc] initWithBytes:label.text length:label.length encoding:NSUTF8StringEncoding] autorelease] : nil;
-        bool ok=name && (token_equals(command,"layout-save") ? hwm_arrangement_save(name) : hwm_arrangement_load(name));
-        if(!ok) daemon_fail(rsp,token_equals(command,"layout-save") ? "layout names use letters, digits, spaces, - and _\n" : "no such layout\n");
-        else if(token_equals(command,"layout-save")) hwm_hud([NSString stringWithFormat:@"Layout saved as “%@”",name]);
+        bool save=token_equals(command,"layout-save");
+        if(!hwm_arrangement_name_ok(name)) { daemon_fail(rsp,"use 1 to 40 letters, digits, spaces, - or _ without leading or trailing spaces\n"); return; }
+        if(!save && hwm_plane_pointer_owned()) { daemon_fail(rsp,"finish the active pointer interaction before loading a layout\n"); return; }
+        bool ok=save ? hwm_arrangement_save(name) : hwm_arrangement_load(name);
+        if(!ok) daemon_fail(rsp,save ? "cannot save the layout, check for tiled windows and a writable layouts folder\n" : "layout unavailable or invalid\n");
+        else if(save) hwm_hud([NSString stringWithFormat:@"Layout saved as “%@”",name]);
         return;
     }
     if(token_equals(command,"camera") || token_equals(command,"pan")) {
@@ -3326,7 +3329,8 @@ static void hwm_save_state_now(bool wait)
         [planes addObject:@{@"display":uuid,@"space":@(p->space),@"x":@(p->camera.x),@"y":@(p->camera.y),@"scale":@(p->camera.scale)}];
     }
     hwm_saved_cameras_append(planes);
-    NSDictionary *state=@{@"version":@3,@"boot":@(hwm_boot_time()),@"camera":@{@"x":@(view->strip_target_offset),@"y":@(hwm_plane_y_target),@"scale":@(hwm_plane_scale)},@"planes":planes,@"order":order,@"windows":windows,@"marks":marks,@"groups":hwm_group_export()};
+    HWMPlaneCamera camera=hwm_camera_destination(view);
+    NSDictionary *state=@{@"version":@3,@"boot":@(hwm_boot_time()),@"camera":@{@"x":@(camera.x),@"y":@(camera.y),@"scale":@(camera.scale)},@"planes":planes,@"order":order,@"windows":windows,@"marks":marks,@"groups":hwm_group_export()};
     hwm_state_pending=false;
     hwm_save_submit(state,wait);
 }

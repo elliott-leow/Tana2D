@@ -1,12 +1,15 @@
 /* ---- Saved arrangements ------------------------------------------------ */
 
 #include "plane_arrangement.h"
+#include "plane_camera_destination.h"
 static NSDictionary *hwm_arrangement_pending;
 static NSIndexSet *hwm_arrangement_missing;
 static uint64_t hwm_arrangement_sid;
 static uint32_t hwm_arrangement_display;
 static struct view *hwm_arrangement_view;
 static bool hwm_arrangement_undo_needed;
+static HWMPlaneCamera hwm_arrangement_start;
+static uint64_t hwm_arrangement_input;
 static double hwm_arrangement_until;
 static NSString *hwm_state_path(void);
 static NSString *hwm_bundle(struct window *w);
@@ -54,8 +57,9 @@ static bool hwm_arrangement_save(NSString *name)
         }
         [strips addObject:@{@"columns":columns}];
     }
+    HWMPlaneCamera camera=hwm_camera_destination(view);
     NSDictionary *spec=@{@"version":@2,@"strips":strips,
-                         @"camera":@{@"x":@(view->strip_target_offset),@"y":@(hwm_plane_y_target),@"scale":@(hwm_plane_scale)}};
+                         @"camera":@{@"x":@(camera.x),@"y":@(camera.y),@"scale":@(camera.scale)}};
     if(!hwm_arrangement_valid(spec)) return false;
     NSData *data=[NSJSONSerialization dataWithJSONObject:spec options:NSJSONWritingPrettyPrinted error:NULL];
     NSString *directory=hwm_arrangement_directory(), *path=[[directory stringByAppendingPathComponent:name] stringByAppendingPathExtension:@"json"];
@@ -77,6 +81,7 @@ static NSArray *hwm_arrangement_apply(NSDictionary *spec,struct window *arrival)
     NSMutableArray *bundles=[NSMutableArray array], *missing=[NSMutableArray array];
     NSMutableIndexSet *remaining=[NSMutableIndexSet indexSet]; NSUInteger row_index=0;
     bool plane=[spec[@"version"] intValue]==2;
+    bool first_match=hwm_arrangement_undo_needed;
     if(!tiles || !order || !used) { free(tiles); free(order); free(used); return nil; }
     for(struct window_node *n=window_node_find_first_leaf(view->root);n;n=window_node_find_next_leaf(n)) for(int i=0;i<n->window_count;i++) {
         struct window *w=window_manager_find_window(&g_window_manager,n->window_list[i]);
@@ -135,8 +140,16 @@ static NSArray *hwm_arrangement_apply(NSDictionary *spec,struct window *arrival)
     }
     free(tiles); free(order); free(used);
     if(!matched) return missing;
+    // With no initial matches the first app might open far outside the
+    // current viewport. Reveal the requested layout once, unless a newer
+    // keyboard, mouse or camera action has taken ownership in the meantime.
+    HWMPlaneCamera current=hwm_camera_destination(view);
+    bool reveal=plane && first_match && !hwm_plane_pointer_owned() &&
+                hwm_arrangement_input==atomic_load(&hwm_close_input) &&
+                current.x==hwm_arrangement_start.x && current.y==hwm_arrangement_start.y &&
+                current.scale==hwm_arrangement_start.scale;
     hwm_layout(view,true);
-    if(!retry) {
+    if(!retry || reveal) {
         if(plane) { NSDictionary *camera=spec[@"camera"];
             hwm_plane_transition_to(view,[camera[@"x"] doubleValue],[camera[@"y"] doubleValue],[camera[@"scale"] doubleValue],true);
         } else {
@@ -154,7 +167,10 @@ static bool hwm_arrangement_load(NSString *name)
     id spec=data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
     struct view *view=hwm_view();
     if(!view || !hwm_arrangement_valid(spec)) return false;
+    if(hwm_plane_pointer_owned()) return false;
     hwm_arrangement_undo_needed=true;
+    hwm_arrangement_input=atomic_load(&hwm_close_input);
+    hwm_arrangement_start=hwm_camera_destination(view);
     NSArray *missing=hwm_arrangement_apply(spec,NULL);
     if(!missing) return false;
     [hwm_arrangement_pending release]; hwm_arrangement_pending=nil;
@@ -171,6 +187,15 @@ static bool hwm_arrangement_load(NSString *name)
                           : [NSString stringWithFormat:@"Layout “%@”",name]);
     return true;
 }
+/* A later Undo or Redo leaves its restored layout in charge, including
+ * windows which have not arrived yet. Do not cancel another plane's load. */
+static void hwm_arrangement_cancel(struct view *view)
+{
+    if(!hwm_arrangement_pending || !view || view!=hwm_arrangement_view || view->sid!=hwm_arrangement_sid) return;
+    [hwm_arrangement_pending release]; hwm_arrangement_pending=nil;
+    [hwm_arrangement_missing release]; hwm_arrangement_missing=nil;
+}
+
 /* A window opened while an arrangement still has empty places. */
 static void hwm_arrangement_window_opened(struct view *home,struct window *arrival)
 {
@@ -181,6 +206,5 @@ static void hwm_arrangement_window_opened(struct view *home,struct window *arriv
     }
     if(!arrival || home!=view) return;
     NSArray *missing=hwm_arrangement_apply(hwm_arrangement_pending,arrival);
-    if(missing && !missing.count) { [hwm_arrangement_pending release]; hwm_arrangement_pending=nil; }
+    if(missing && !missing.count) hwm_arrangement_cancel(view);
 }
-

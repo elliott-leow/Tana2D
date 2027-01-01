@@ -4,6 +4,7 @@
 #include "strip_workflow.h"
 #include "strip_workflow_model.h"
 #include "plane_geometry.h"
+#include "plane_camera_destination.h"
 
 #ifndef HWM_TAB_BAR
 #define HWM_TAB_BAR 30.0
@@ -381,8 +382,9 @@ static HWMUndoSnapshot hwm_snapshot_capture(void)
             if(hwm_workflow_snapshot_contains(captured,count,tab.active)) tabs[tab_count++]=tab;
         }
     }
+    HWMPlaneCamera camera=hwm_camera_destination(view);
     return (HWMUndoSnapshot){.windows = captured, .count = count, .sid = view->sid,
-                                          .offset = view->strip_target_offset, .camera_y = hwm_plane_y_target, .scale = hwm_plane_scale, .tabs = tabs,
+                                          .offset = camera.x, .camera_y = camera.y, .scale = camera.scale, .tabs = tabs,
                                           .tab_count = tab_count, .valid = count != 0U};
 }
 
