@@ -435,12 +435,32 @@ static void tana_setup_menu(void)
 static NSURL *tana_setup_page_url(void)
 {
     NSURL *bundled=[NSBundle.mainBundle URLForResource:@"onboarding" withExtension:@"html"];
-    if(bundled) return bundled;
+    if(bundled || [NSBundle.mainBundle.bundlePath.pathExtension isEqual:@"app"]) return bundled;
     /* Development builds run outside a bundle; use the source tree's page. */
     NSString *source=[[@(__FILE__) stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"setup_ui/onboarding.html"];
     if(!source.isAbsolutePath) source=[NSFileManager.defaultManager.currentDirectoryPath stringByAppendingPathComponent:source];
     source=source.stringByStandardizingPath;
     return [NSFileManager.defaultManager fileExistsAtPath:source] ? [NSURL fileURLWithPath:source] : nil;
+}
+
+static BOOL tana_setup_page_matches(NSURL *page,NSURL *url,BOOL mainFrame)
+{
+    return mainFrame && page.isFileURL && url.isFileURL &&
+        [page.absoluteURL.URLByStandardizingPath isEqual:url.absoluteURL.URLByStandardizingPath];
+}
+
+static NSDictionary *tana_setup_controls(NSDictionary *config)
+{
+    // The page edits settings and shortcut chords. Keep launch commands,
+    // app rules and other unrelated configuration in the native process.
+    NSMutableDictionary *controls=[NSMutableDictionary dictionary];
+    if([config[@"settings"] isKindOfClass:NSDictionary.class]) {
+        NSMutableDictionary *settings=[[config[@"settings"] mutableCopy] autorelease];
+        [settings removeObjectForKey:@"commands"];
+        controls[@"settings"]=settings;
+    }
+    if([config[@"shortcuts"] isKindOfClass:NSDictionary.class]) controls[@"shortcuts"]=config[@"shortcuts"];
+    return controls;
 }
 
 static NSString *const TanaSetupStartedKey=@"TanaSetupStarted";
@@ -468,6 +488,7 @@ static BOOL tana_prepare_configuration(NSString *path, NSError **error)
 @interface TanaSetup : NSObject <NSWindowDelegate,WKScriptMessageHandler,WKNavigationDelegate>
 @property(nonatomic,retain) NSWindow *window;
 @property(nonatomic,retain) WKWebView *web;
+@property(nonatomic,copy) NSURL *pageURL;
 @property(nonatomic,retain) NSTimer *timer;
 @property(nonatomic,retain) NSDictionary *lastState, *saveResult;
 @property(nonatomic,copy) NSString *message;
@@ -532,7 +553,7 @@ static NSDictionary *tana_tour_shortcuts(NSDictionary *config)
     [content addSubview:self.web];
     TanaSetupDragStrip *strip=[[[TanaSetupDragStrip alloc] initWithFrame:NSMakeRect(80,content.bounds.size.height-30,content.bounds.size.width-160,30)] autorelease];
     strip.autoresizingMask=NSViewWidthSizable|NSViewMinYMargin; [content addSubview:strip positioned:NSWindowAbove relativeTo:self.web];
-    NSURL *page=tana_setup_page_url();
+    NSURL *page=self.pageURL=tana_setup_page_url();
     if(page) [self.web loadFileURL:page allowingReadAccessToURL:page.URLByDeletingLastPathComponent];
     else [self.web loadHTMLString:@"<body style='font:16px system-ui;color:#fff;padding:64px'><h1>Setup files are missing</h1><p>Reinstall Tana2D, then open it again.</p></body>" baseURL:nil];
     [self.window center];
@@ -566,7 +587,7 @@ static NSDictionary *tana_tour_shortcuts(NSDictionary *config)
         @"keyboardMode":@(tana_keyboard_mode(config)), @"saveResult":self.saveResult ?: @{},
         @"tourShortcuts":tana_tour_shortcuts(config),
         @"keyboardSettings":tana_accessible_settings(), @"keyboardShortcuts":tana_accessible_shortcuts(),
-        @"configuration":config ?: @{}, @"shortcutDefaults":hwm_default_shortcuts(), @"pinchDefaults":hwm_pinch_default_apps(),
+        @"configuration":tana_setup_controls(config), @"shortcutDefaults":hwm_default_shortcuts(), @"pinchDefaults":hwm_pinch_default_apps(),
         @"configPath":[tana_settings_path() stringByAbbreviatingWithTildeInPath],
         @"version":[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"dev"}];
     return state;
@@ -674,10 +695,15 @@ static NSString *tana_other_manager_name(NSDictionary *s)
 
 - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message
 {
-    (void)controller;
+    if(message.webView!=self.web || controller!=self.web.configuration.userContentController ||
+       ![message.name isEqual:@"tana"] ||
+       !tana_setup_page_matches(self.pageURL,message.frameInfo.request.URL,message.frameInfo.mainFrame)) return;
     NSDictionary *body=[message.body isKindOfClass:NSDictionary.class] ? message.body : nil;
     NSString *action=[body[@"action"] isKindOfClass:NSString.class] ? body[@"action"] : nil; id value=body[@"value"];
     if(!action) return;
+    if((([action isEqual:@"recording"] || [action isEqual:@"desktopPreferences"] || [action isEqual:@"login"]) &&
+        !tana_dp_bool(value)) ||
+       ([action isEqual:@"style"] && ![value isEqual:@"keyboard"] && ![value isEqual:@"trackpad"])) return;
     if([action isEqual:@"ready"]) { self.loaded=YES; [self refresh:self]; return; }
     if([action isEqual:@"guide"]) { [self guide]; return; }
     if([action isEqual:@"print"]) { [self print]; return; }
@@ -728,9 +754,11 @@ static NSString *tana_other_manager_name(NSDictionary *s)
 }
 - (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)action decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler
 {
-    (void)webView; NSURL *url=action.request.URL;
-    if(url.isFileURL || [url.scheme isEqual:@"about"]) { decisionHandler(WKNavigationActionPolicyAllow); return; }
-    if([url.scheme isEqual:@"https"]) [[NSWorkspace sharedWorkspace] openURL:url];
+    NSURL *url=action.request.URL;
+    if(webView==self.web && (tana_setup_page_matches(self.pageURL,url,action.targetFrame.mainFrame) ||
+       (!self.pageURL && [url.absoluteString isEqual:@"about:blank"]))) {
+        decisionHandler(WKNavigationActionPolicyAllow); return;
+    }
     decisionHandler(WKNavigationActionPolicyCancel);
 }
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView { self.loaded=self.recording=NO; [webView reload]; }

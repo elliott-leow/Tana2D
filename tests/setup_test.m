@@ -77,6 +77,19 @@ int main(void)
         assert([tour[@"right"] isEqual:@"right"] && [tour[@"up"] isEqual:@"disabled"]);
         assert([tour[@"down"] isEqual:@"ctrl+alt+cmd+down"]);
         assert([tana_tour_shortcuts(tana_accessible_configuration(@{}))[@"commands"] isEqual:@"ctrl+cmd+p"]);
+        NSURL *expectedPage=tana_setup_page_url();
+        assert(expectedPage && tana_setup_page_matches(expectedPage,expectedPage,YES));
+        assert(!tana_setup_page_matches(expectedPage,expectedPage,NO));
+        assert(!tana_setup_page_matches(expectedPage,[NSURL URLWithString:@"about:blank"],YES));
+        assert(!tana_setup_page_matches(expectedPage,[NSURL URLWithString:@"https://example.invalid/onboarding.html"],YES));
+        assert(!tana_setup_page_matches(expectedPage,[expectedPage.URLByDeletingLastPathComponent URLByAppendingPathComponent:@"SETUP.html"],YES));
+        assert(!tana_setup_page_matches(nil,nil,YES));
+        NSDictionary *privateConfig=@{@"settings":@{@"commands":@{@"terminal":@"private"},@"mouseMode":@YES},
+            @"shortcuts":@{@"terminal":@"ctrl+t"},@"commands":@{},@"jump":@{},@"exec":@{},@"appRules":@{}};
+        NSDictionary *controls=tana_setup_controls(privateConfig);
+        assert(controls.count==2 && [controls[@"settings"] isEqual:@{@"mouseMode":@YES}]);
+        assert([controls[@"shortcuts"] isEqual:privateConfig[@"shortcuts"]]);
+        assert([privateConfig[@"settings"][@"commands"][@"terminal"] isEqual:@"private"]);
         NSString *testDir=[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
         NSString *testPath=[testDir stringByAppendingPathComponent:@"config.json"];
         [NSFileManager.defaultManager createDirectoryAtPath:testDir withIntermediateDirectories:YES attributes:nil error:NULL];
