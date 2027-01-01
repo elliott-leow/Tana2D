@@ -26,6 +26,22 @@ static NSString *const TanaHelperPath=@TANA2D_HELPER_PATH;
 static NSString *tana_shell_quote(NSString *value)
 { return [NSString stringWithFormat:@"'%@'",[value stringByReplacingOccurrencesOfString:@"'" withString:@"'\\''"]]; }
 
+/* Services and automation clients may start without USER. Resolve the
+ * authenticated account once for the lock, the helper and the CLI socket.
+ * The reentrant lookup is safe during background setup polling. */
+static const char *tana_login_name(void)
+{
+    static const char *name;
+    static dispatch_once_t once;
+    dispatch_once(&once,^{
+        struct passwd record,*account=NULL;
+        char storage[16384];
+        if(!getpwuid_r(getuid(),&record,storage,sizeof(storage),&account) &&
+           account && account->pw_name && account->pw_name[0]) name=strdup(account->pw_name);
+    });
+    return name;
+}
+
 /* Setup, the diagnostic CLI and startup must agree. A reachable helper
  * without plane transforms cannot run the window manager. */
 static bool tana_backend_compatible(const char *version,uint32_t attributes)
@@ -34,10 +50,10 @@ static bool tana_backend_compatible(const char *version,uint32_t attributes)
 }
 static BOOL tana_backend_ready(void)
 {
-    struct passwd *pw=getpwuid(getuid());
-    if(!pw) return NO;
+    const char *user=tana_login_name();
+    if(!user) return NO;
     char version[256]={0}; uint32_t attributes=0;
-    snprintf(g_sa_socket_file,sizeof(g_sa_socket_file),SA_SOCKET_PATH_FMT,pw->pw_name);
+    snprintf(g_sa_socket_file,sizeof(g_sa_socket_file),SA_SOCKET_PATH_FMT,user);
     return scripting_addition_request_handshake(version,sizeof(version),&attributes) && tana_backend_compatible(version,attributes);
 }
 
@@ -46,9 +62,9 @@ static BOOL tana_backend_ready(void)
  * reply alone, so polling it can never make a live frame fail. */
 static BOOL tana_backend_probe(void)
 {
-    struct passwd *pw=getpwuid(getuid());
-    if(!pw) return NO;
-    char path[sizeof(g_sa_socket_file)]; snprintf(path,sizeof(path),SA_SOCKET_PATH_FMT,pw->pw_name);
+    const char *user=tana_login_name();
+    if(!user) return NO;
+    char path[sizeof(g_sa_socket_file)]; snprintf(path,sizeof(path),SA_SOCKET_PATH_FMT,user);
     const char request[]={0x01,0x00,SA_OPCODE_HANDSHAKE};
     char version[256]={0}; uint32_t attributes=0;
     return hwm_sa_handshake(path,request,sizeof(request),version,sizeof(version),&attributes,HWM_SA_TIMEOUT_MS) &&
@@ -68,8 +84,8 @@ static BOOL tana_security_ready(void)
  * the same windows. Merely inspecting it does not create or acquire a lock. */
 static pid_t tana_other_manager(void)
 {
-    struct passwd *pw=getpwuid(getuid()); if(!pw) return 0;
-    char path[1024]; snprintf(path,sizeof(path),"/tmp/yabai_%s.lock",pw->pw_name);
+    const char *user=tana_login_name(); if(!user) return 0;
+    char path[1024]; snprintf(path,sizeof(path),"/tmp/yabai_%s.lock",user);
     return tana_manager_owner(path);
 }
 
@@ -97,8 +113,8 @@ static pid_t tana_dock_pid(void)
 { return [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.apple.dock"].firstObject.processIdentifier; }
 static BOOL tana_helper_orphaned(void)
 {
-    struct passwd *pw=getpwuid(getuid()); if(!pw) return NO;
-    char path[sizeof(g_sa_socket_file)]; snprintf(path,sizeof(path),SA_SOCKET_PATH_FMT,pw->pw_name);
+    const char *user=tana_login_name(); if(!user) return NO;
+    char path[sizeof(g_sa_socket_file)]; snprintf(path,sizeof(path),SA_SOCKET_PATH_FMT,user);
     struct stat info;
     if(lstat(path,&info)==0 || errno!=ENOENT) return NO;
     pid_t dock=tana_dock_pid(); if(dock<=0) return NO;

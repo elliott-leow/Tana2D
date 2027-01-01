@@ -60,9 +60,9 @@ static int client_send_message(int argc, char **argv)
         error("tana2d-msg: no arguments given! abort..\n");
     }
 
-    char *user = getenv("USER");
+    const char *user = tana_login_name();
     if (!user) {
-        error("tana2d-msg: 'env USER' not set! abort..\n");
+        error("tana2d-msg: could not resolve the current account! abort..\n");
     }
 
     size_t length = (size_t)argc;
@@ -136,17 +136,14 @@ static int client_send_message(int argc, char **argv)
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 static inline bool configure_settings_and_acquire_lock(void)
 {
-    char *user = getenv("USER");
+    const char *user = tana_login_name();
     if (!user) {
-        error("tana2d: 'env USER' not set! abort..\n");
+        error("tana2d: could not resolve the current account! abort..\n");
     }
 
     snprintf(g_sa_socket_file, sizeof(g_sa_socket_file), SA_SOCKET_PATH_FMT, user);
     snprintf(g_socket_file, sizeof(g_socket_file), SOCKET_PATH_FMT, user);
-    // Match setup and the other managers using this login's shared lock.
-    struct passwd *account = getpwuid(getuid());
-    if (!account || !account->pw_name) return false;
-    snprintf(g_lock_file, sizeof(g_lock_file), LCFILE_PATH_FMT, account->pw_name);
+    snprintf(g_lock_file, sizeof(g_lock_file), LCFILE_PATH_FMT, user);
 
     NSApplicationLoad();
     g_pid = getpid();
@@ -237,9 +234,9 @@ static void parse_arguments(int argc, char **argv)
         fwrite(json.bytes,1,json.length,stdout); fputc('\n',stdout); exit(0);
     }
     if (string_equals(argv[1], "--check-backend")) {
-        struct passwd *user = getpwuid(getuid());
+        const char *user = tana_login_name();
         char version[256] = {0}; uint32_t attributes = 0;
-        if (user) snprintf(g_sa_socket_file, sizeof(g_sa_socket_file), SA_SOCKET_PATH_FMT, user->pw_name);
+        if (user) snprintf(g_sa_socket_file, sizeof(g_sa_socket_file), SA_SOCKET_PATH_FMT, user);
         bool ready = user && scripting_addition_request_handshake(version,sizeof(version),&attributes) && tana_backend_compatible(version,attributes);
         // Orphaned: Dock holds the helper's socket, but its name has gone from /tmp.
         bool orphaned = !ready && tana_helper_orphaned();

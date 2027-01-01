@@ -58,6 +58,7 @@ int main(void)
         assert(!tana_startup_desktop(0,4));
         menu_space=1;
         assert(tana_startup_desktop(0,4)==1);
+        assert(tana_login_name() && !strcmp(tana_login_name(),getpwuid(getuid())->pw_name));
         no_displays=false;
         assert(!tana_backend_compatible(OSAX_VERSION,0));
         assert(!tana_backend_compatible("unknown",OSAX_ATTRIB_PLANE_TRANSFORM));
