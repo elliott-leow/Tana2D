@@ -34,6 +34,9 @@ static NSArray *hwm_pinch_default_apps(void) { return @[@"com.apple.Maps"]; }
 int main(void)
 {
     @autoreleasepool {
+        assert(!tana_backend_compatible(OSAX_VERSION,0));
+        assert(!tana_backend_compatible("unknown",OSAX_ATTRIB_PLANE_TRANSFORM));
+        assert(tana_backend_compatible(OSAX_VERSION,OSAX_ATTRIB_PLANE_TRANSFORM));
         TanaShortcutBinding *plainF=tana_parse_binding(@"f11",@"a",0);
         TanaShortcutBinding *fnF=tana_parse_binding(@"fn+f11",@"b",0);
         TanaShortcutBinding *plainA=tana_parse_binding(@"cmd+a",@"a",0);

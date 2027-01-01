@@ -2842,7 +2842,7 @@ static void horizontal_command(FILE *rsp, char *message)
 #endif
     if(token_equals(command,"subscribe")) {
         if(!hwm_ipc_subscribe(rsp)) { daemon_fail(rsp,"too many subscribers\n"); return; }
-        fprintf(rsp,"{\"event\":\"subscribed\",\"version\":\"0.7.0\",\"strip\":%d}\n",hwm_shelf+1); fflush(rsp);
+        fprintf(rsp,"{\"event\":\"subscribed\",\"version\":\"" TANA2D_VERSION "\",\"strip\":%d}\n",hwm_shelf+1); fflush(rsp);
         hwm_ipc_layout(hwm_view()); return;
     }
     if(token_equals(command,"mark") || token_equals(command,"jump-mark")) {
@@ -3060,7 +3060,7 @@ static void horizontal_command(FILE *rsp, char *message)
     }
     if (token_equals(command,"status")) {
         CGRect viewport=view?hwm_bounds(view):CGRectZero;
-        fprintf(rsp,"{\"version\":\"0.7.0\",\"zoom_mode\":\"%s\",\"plane\":true,\"ready\":%s,\"paused\":%s,\"backend\":%s,\"space\":%llu,\"camera\":{\"x\":%.3f,\"y\":%.3f,\"scale\":%.5f},\"viewport\":{\"x\":%.2f,\"y\":%.2f,\"width\":%.2f,\"height\":%.2f},\"autofocus\":%s,\"frames\":%llu,\"frames_over_8ms\":%llu,\"max_frame_ms\":%.3f,\"move_failures\":%llu,\"resize_operations\":%llu,\"drag_takeovers\":%llu,\"housekeeping\":{\"adopt_asks\":%llu,\"adopted_in_place\":%llu,\"alpha_repairs\":%llu,\"reveal_repairs\":%llu,\"alpha_resyncs\":%llu,\"tidy_runs\":%llu,\"find_jumps\":%llu},\"windows\":[",hwm_zoom_workspace?"workspace":hwm_plane_selecting?"preparing":"native",hwm_ready?"true":"false",hwm_paused?"true":"false",hwm_backend_ok?"true":"false",(unsigned long long)hwm_space,view?view->strip_target_offset:0,hwm_plane_y_target,hwm_plane_scale,viewport.origin.x,viewport.origin.y,viewport.size.width,viewport.size.height,g_window_manager.ffm_mode==FFM_AUTOFOCUS?"true":"false",(unsigned long long)hwm_frames,(unsigned long long)hwm_slow_frames,hwm_max_frame_ms,(unsigned long long)hwm_move_failures,(unsigned long long)hwm_resize_operations,(unsigned long long)hwm_drag_takeovers,
+        fprintf(rsp,"{\"version\":\"" TANA2D_VERSION "\",\"zoom_mode\":\"%s\",\"plane\":true,\"ready\":%s,\"paused\":%s,\"backend\":%s,\"space\":%llu,\"camera\":{\"x\":%.3f,\"y\":%.3f,\"scale\":%.5f},\"viewport\":{\"x\":%.2f,\"y\":%.2f,\"width\":%.2f,\"height\":%.2f},\"autofocus\":%s,\"frames\":%llu,\"frames_over_8ms\":%llu,\"max_frame_ms\":%.3f,\"move_failures\":%llu,\"resize_operations\":%llu,\"drag_takeovers\":%llu,\"housekeeping\":{\"adopt_asks\":%llu,\"adopted_in_place\":%llu,\"alpha_repairs\":%llu,\"reveal_repairs\":%llu,\"alpha_resyncs\":%llu,\"tidy_runs\":%llu,\"find_jumps\":%llu},\"windows\":[",hwm_zoom_workspace?"workspace":hwm_plane_selecting?"preparing":"native",hwm_ready?"true":"false",hwm_paused?"true":"false",hwm_backend_ok?"true":"false",(unsigned long long)hwm_space,view?view->strip_target_offset:0,hwm_plane_y_target,hwm_plane_scale,viewport.origin.x,viewport.origin.y,viewport.size.width,viewport.size.height,g_window_manager.ffm_mode==FFM_AUTOFOCUS?"true":"false",(unsigned long long)hwm_frames,(unsigned long long)hwm_slow_frames,hwm_max_frame_ms,(unsigned long long)hwm_move_failures,(unsigned long long)hwm_resize_operations,(unsigned long long)hwm_drag_takeovers,
                 (unsigned long long)hwm_adopt_asks,(unsigned long long)hwm_adopt_late_placed,(unsigned long long)hwm_alpha_repairs,(unsigned long long)hwm_reveal_repairs,
                 (unsigned long long)hwm_alpha_resyncs,(unsigned long long)hwm_tidy_runs,(unsigned long long)hwm_find_jumps);
         bool comma = false;
@@ -3548,7 +3548,7 @@ static void horizontal_begin(void)
     // Direct WindowServer placement does not depend on Dock's optional
     // set-front-window signature. AX supplies window activation separately.
     hwm_backend_ok = scripting_addition_request_handshake(helper_version,sizeof(helper_version),&helper_attributes) &&
-                     OSAX_VERSION_COMPATIBLE(helper_version) && (helper_attributes & OSAX_ATTRIB_PLANE_TRANSFORM);
+                     tana_backend_compatible(helper_version,helper_attributes);
     if (!hwm_backend_ok) error("Tana2D: window helper is unavailable; no windows were moved. Open Tana2D Setup & Settings to reconnect.\n");
     hwm_config_begin();
     hwm_ready = true;

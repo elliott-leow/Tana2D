@@ -52,7 +52,7 @@ This builds, packages, installs `/Applications/Tana2D.app`, and opens setup.
 folder. `--no-open` installs without launching. `--no-build` reuses `build/tana2d`.
 No `sudo`, package manager, or session script is needed for this step. If the
 Applications folder is not writable, the script tells you to copy the built app
-with Finder. Existing unrelated applications are never replaced.
+with Finder. Existing unrelated applications are never replaced. When updating a running copy at the destination, the installer asks it to shut down and restore its windows before replacement.
 
 For development without installing:
 
@@ -174,9 +174,13 @@ Dock; the offline guide explains how to restore normal SIP settings.
 scripts/release.sh --format dmg
 ```
 
-The result is `dist/Tana2D-0.4.0.dmg`, with Tana2D.app and an Applications shortcut.
-ZIP is the default format. Builds currently target the build machine’s
-architecture; the embedded helper includes its own supported architectures.
+The result is `dist/Tana2D-0.7.0.dmg` for the current bundle version, with
+Tana2D.app and an Applications shortcut. ZIP is the default format. A release
+build runs `make universal` and requires arm64 and x86_64 in both the app
+executable and its nested helper. `scripts/release.sh --no-build` reuses
+`build/universal/tana2d` without building and applies the same architecture
+checks. Normal `make all`, `scripts/package.sh`, and source installs remain
+host-native; `scripts/package.sh --universal` explicitly builds a universal app.
 For a public release use a Developer ID and a keychain notary profile:
 
 ```sh

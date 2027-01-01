@@ -1,5 +1,6 @@
 #ifndef HORIZONTAL_WM_H
 #define HORIZONTAL_WM_H
+#define TANA2D_VERSION "0.7.0"
 #include <stdatomic.h>
 // All model mutations run on yabai's serialized event loop. The event tap and
 // display link only enqueue input/ticks; neither performs Accessibility work.

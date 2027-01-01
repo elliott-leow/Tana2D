@@ -7,17 +7,21 @@ SOURCES = vendor/yabai/src/manifest.m vendor/yabai/src/osax/payload_bin.c vendor
 HEADERS = $(shell find src vendor/yabai/src -name '*.h' -o -name '*.c' -o -name '*.m')
 OSAX_DEPS = $(wildcard vendor/yabai/src/osax/*.m vendor/yabai/src/osax/*.h vendor/yabai/src/misc/*.h)
 
-.PHONY: all test test-input-shape test-live-input-shape-service test-plane-visibility-failure test-menu-focus-guard bench clean
+.PHONY: all universal test test-input-shape test-live-input-shape-service test-plane-visibility-failure test-menu-focus-guard bench clean
 all: build/tana2d
+universal: build/universal/tana2d
+	xcrun lipo $< -verify_arch arm64
+	xcrun lipo $< -verify_arch x86_64
 vendor/yabai/src/osax/payload_bin.c: $(OSAX_DEPS)
 	$(MAKE) -B -C vendor/yabai ./src/osax/payload_bin.c
 # The vendored generation step writes both files. This dependency prevents two
 # parallel recipes from compiling and overwriting the same generated payload.
 vendor/yabai/src/osax/loader_bin.c: vendor/yabai/src/osax/payload_bin.c
 	@test -f $@ || $(MAKE) -B -C vendor/yabai ./src/osax/loader_bin.c
-build/tana2d: $(SOURCES) $(HEADERS)
-	mkdir -p build
-	$(CC) $(CFLAGS) $(SOURCES) $(FRAMEWORKS) -o $@
+build/universal/tana2d: ARCH_FLAGS = -arch arm64 -arch x86_64
+build/tana2d build/universal/tana2d: $(SOURCES) $(HEADERS) Makefile
+	mkdir -p $(@D)
+	$(CC) $(CFLAGS) $(ARCH_FLAGS) $(SOURCES) $(FRAMEWORKS) -o $@
 build/tana2d-fixture-only: $(SOURCES) $(HEADERS)
 	mkdir -p build
 	$(CC) $(CFLAGS) -DHWM_TEST_FIXTURE_ONLY=1 $(SOURCES) $(FRAMEWORKS) -o $@
@@ -206,7 +210,7 @@ bench:
 	$(CC) -std=c11 -Wall -Wextra -Werror -Wno-unused-function -O2 tests/plane_tile_runtime_test.m -framework Cocoa -o build/plane_tile_bench
 	./build/plane_tile_bench --bench
 clean:
-	rm -f build/tana2d build/strip_geometry_test
+	rm -f build/tana2d build/universal/tana2d build/strip_geometry_test
 
 .PHONY: live-tools live-menu-focus
 live-tools:

@@ -1,4 +1,5 @@
 import os
+import plistlib
 import shutil
 import subprocess
 import tempfile
@@ -17,7 +18,7 @@ class PackagingTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory(prefix="Tana2D isolated processes ")
         self.addCleanup(directory.cleanup)
         tools = Path(directory.name)
-        for name, status in (("pgrep", 1), ("pkill", 99)):
+        for name, status in (("ps", 0), ("pgrep", 1), ("pkill", 99)):
             script = tools / name
             script.write_text(f"#!/bin/sh\nexit {status}\n")
             script.chmod(0o755)
@@ -27,7 +28,9 @@ class PackagingTests(unittest.TestCase):
     def fixture(self, directory):
         app = directory / "source app" / "Tana2D.app"; binary = app / "Contents" / "MacOS" / "tana2d"
         binary.parent.mkdir(parents=True); binary.write_text("#!/bin/sh\nexit 0\n"); binary.chmod(0o755)
-        (app / "Contents" / "Info.plist").write_text('<?xml version="1.0"?><plist><dict><key>CFBundleIdentifier</key><string>dev.tana2d.manager</string></dict></plist>')
+        (app / "Contents" / "Info.plist").write_text('<?xml version="1.0"?><plist><dict><key>CFBundleIdentifier</key><string>dev.tana2d.manager</string><key>CFBundleShortVersionString</key><string>0.7.0</string></dict></plist>')
+        helper = app / "Contents/Helpers/tana2d-window-helper"
+        helper.parent.mkdir(parents=True); shutil.copy2(binary, helper)
         return app
     def write_identifier(self, app, identifier):
         info = app / "Contents" / "Info.plist"; info.parent.mkdir(parents=True, exist_ok=True)
@@ -49,6 +52,7 @@ class PackagingTests(unittest.TestCase):
             (root / "vendor/yabai").mkdir(parents=True)
             (root / "vendor/yabai/LICENSE.txt").write_text("Test license notice")
             (root / "src/setup_ui").mkdir(parents=True)
+            (root / "src/horizontal.h").write_text('#define TANA2D_VERSION "2.3.17"\n')
             for resource in ("onboarding.html", "settings.js", "settings.css"):
                 (root / "src/setup_ui" / resource).write_text(resource)
             (root / "docs").mkdir(); (root / "docs/SETUP.html").write_text("offline guide")
@@ -62,6 +66,9 @@ class PackagingTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             for resource in ("onboarding.html", "settings.js", "settings.css"):
                 self.assertEqual((root / "build/Tana2D.app/Contents/Resources" / resource).read_text(), resource)
+            info = plistlib.loads((root / "build/Tana2D.app/Contents/Info.plist").read_bytes())
+            self.assertEqual(info["CFBundleShortVersionString"], "2.3.17")
+            self.assertEqual(info["CFBundleVersion"], "2.3.17")
             # On a case-insensitive volume a setup.html page would overwrite the offline guide.
             self.assertEqual((root / "build/Tana2D.app/Contents/Resources/SETUP.html").read_text(), "offline guide")
             helper = root / "build/Tana2D.app/Contents/Helpers/tana2d-window-helper"
@@ -98,21 +105,59 @@ class PackagingTests(unittest.TestCase):
             directory = Path(raw); source = self.fixture(directory); stub = directory / "package.sh"; stub.write_text("#!/bin/sh\n"); stub.chmod(0o755)
             destination = directory / "Applications" / "Tana2D.app"; (destination / "old").mkdir(parents=True); self.write_identifier(destination, "dev.tana2d.manager")
             tools = directory / "tools"; tools.mkdir(); fake_mv = tools / "mv"
-            fake_mv.write_text('#!/bin/sh\ncase "$1" in *"/.Tana2D.install."*) [ "$2" = "$TANA2D_TEST_FAIL_DEST" ] && exit 1 ;; esac\nexec /bin/mv "$@"\n'); fake_mv.chmod(0o755)
+            fake_mv.write_text('#!/bin/sh\ncase "$1" in *"/.Tana2D.install."*/Tana2D.app) [ "$2" = "$TANA2D_TEST_FAIL_DEST" ] && exit 1 ;; esac\nexec /bin/mv "$@"\n'); fake_mv.chmod(0o755)
             env = os.environ | {"TANA2D_APP_SOURCE": str(source), "TANA2D_PACKAGE_SCRIPT": str(stub), "TANA2D_TEST_FAIL_DEST": str(destination), "PATH": f"{tools}:{os.environ['PATH']}"}
             result = subprocess.run([str(INSTALL), "--destination", str(destination), "--no-open"], text=True, capture_output=True, env=env)
             self.assertNotEqual(result.returncode, 0); self.assertTrue((destination / "old").is_dir())
+    def test_installer_stops_only_destination_after_staging(self):
+        with tempfile.TemporaryDirectory() as raw:
+            directory = Path(raw); source = self.fixture(directory)
+            package = directory / "package.sh"; package.write_text("#!/bin/sh\n"); package.chmod(0o755)
+            destination = directory / "Applications" / "Tana2D.app"
+            (destination / "old").mkdir(parents=True); self.write_identifier(destination, "dev.tana2d.manager")
+            tools = directory / "tools"; tools.mkdir(); state = directory / "running"; state.touch(); calls = directory / "signals"
+            ps = tools / "ps"; ps.write_text('#!/bin/sh\nprintf " 222 %s /other/Tana2D.app/Contents/MacOS/tana2d\\n" "$(id -u)"\n[ ! -f "$TANA2D_TEST_STATE" ] || printf " 111 %s %s\\n" "$(id -u)" "$TANA2D_TEST_PROCESS"\n'); ps.chmod(0o755)
+            kill = tools / "kill"; kill.write_text('#!/bin/sh\n[ -f "$TANA2D_TEST_PARENT"/.Tana2D.install.*/Tana2D.app/Contents/MacOS/tana2d ] || exit 1\nprintf "%s\\n" "$*" >> "$TANA2D_TEST_CALLS"\nrm "$TANA2D_TEST_STATE"\n'); kill.chmod(0o755)
+            env = os.environ | {"TANA2D_APP_SOURCE": str(source), "TANA2D_PACKAGE_SCRIPT": str(package), "TANA2D_TEST_PROCESS": str(destination / "Contents/MacOS/tana2d"), "TANA2D_TEST_PARENT": str(destination.parent), "TANA2D_TEST_STATE": str(state), "TANA2D_TEST_CALLS": str(calls), "TANA2D_KILL_COMMAND": str(kill), "PATH": f"{tools}:{os.environ['PATH']}"}
+            result = subprocess.run([str(INSTALL), "--destination", str(destination), "--no-open"], text=True, capture_output=True, env=env)
+            self.assertEqual(result.returncode, 0, result.stderr); self.assertEqual(calls.read_text(), "-TERM 111\n"); self.assertFalse((destination / "old").exists())
+
+    def test_installer_preserves_old_app_if_signal_fails(self):
+        with tempfile.TemporaryDirectory() as raw:
+            directory = Path(raw); source = self.fixture(directory)
+            package = directory / "package.sh"; package.write_text("#!/bin/sh\n"); package.chmod(0o755)
+            destination = directory / "Applications" / "Tana2D.app"
+            (destination / "old").mkdir(parents=True); self.write_identifier(destination, "dev.tana2d.manager")
+            tools = directory / "tools"; tools.mkdir()
+            ps = tools / "ps"; ps.write_text('#!/bin/sh\nprintf " 111 %s %s\\n" "$(id -u)" "$TANA2D_TEST_PROCESS"\n'); ps.chmod(0o755)
+            kill = tools / "kill"; kill.write_text('#!/bin/sh\nexit 1\n'); kill.chmod(0o755)
+            env = os.environ | {"TANA2D_APP_SOURCE": str(source), "TANA2D_PACKAGE_SCRIPT": str(package), "TANA2D_TEST_PROCESS": str(destination / "Contents/MacOS/tana2d"), "TANA2D_KILL_COMMAND": str(kill), "PATH": f"{tools}:{os.environ['PATH']}"}
+            result = subprocess.run([str(INSTALL), "--destination", str(destination), "--no-open"], text=True, capture_output=True, env=env)
+            self.assertNotEqual(result.returncode, 0); self.assertIn("could not stop", result.stderr); self.assertTrue((destination / "old").is_dir())
+
+    def test_release_rejects_missing_architecture_before_output(self):
+        with tempfile.TemporaryDirectory() as raw:
+            directory = Path(raw); source = self.fixture(directory)
+            package = directory / "package.sh"; package.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$TANA2D_TEST_ARGS"\n'); package.chmod(0o755)
+            lipo = directory / "lipo"; lipo.write_text('#!/bin/sh\n[ "$2" != x86_64 ]\n'); lipo.chmod(0o755)
+            args = directory / "args"; output = directory / "output"
+            env = os.environ | {"TANA2D_APP_SOURCE": str(source), "TANA2D_PACKAGE_SCRIPT": str(package), "TANA2D_LIPO": str(lipo), "TANA2D_TEST_ARGS": str(args)}
+            result = subprocess.run([str(RELEASE), "--no-build", "--output", str(output)], text=True, capture_output=True, env=env)
+            self.assertNotEqual(result.returncode, 0); self.assertIn("arm64 and x86_64", result.stderr)
+            self.assertEqual(args.read_text().splitlines(), ["--universal", "--no-build"]); self.assertFalse(output.exists())
+
     def test_bundle_metadata_and_distribution_scripts_are_present(self):
-        content = PACKAGE.read_text(); self.assertIn("0.7.0", content); self.assertIn("dev.tana2d.manager", content); self.assertIn("--options runtime --timestamp", content); self.assertIn("LSMinimumSystemVersion</key><string>14.0", content); self.assertIn("THIRD-PARTY-NOTICES.txt", content); self.assertIn("docs/SETUP.html", content)
+        content = PACKAGE.read_text(); self.assertIn("TANA2D_VERSION", content); self.assertIn("dev.tana2d.manager", content); self.assertIn("--options runtime --timestamp", content); self.assertIn("LSMinimumSystemVersion</key><string>14.0", content); self.assertIn("THIRD-PARTY-NOTICES.txt", content); self.assertIn("docs/SETUP.html", content)
         self.assertIn("--destination PATH", INSTALL.read_text()); release = RELEASE.read_text(); self.assertIn("--format zip|dmg", release); self.assertIn("TANA2D_NOTARY_PROFILE", release); self.assertIn('stapler staple "$app"', release); self.assertNotIn('stapler staple "$artifact"', release)
     def test_release_notarizes_a_temporary_zip_then_archives_stapled_app(self):
         with tempfile.TemporaryDirectory() as raw:
             directory = Path(raw); source = self.fixture(directory); output = directory / "output"; tools = directory / "tools"; tools.mkdir()
             package = directory / "package.sh"; package.write_text("#!/bin/sh\n"); package.chmod(0o755)
-            ditto = tools / "ditto"; ditto.write_text('#!/bin/sh\nsource=\ndestination=\nfor argument in "$@"; do source="$destination"; destination="$argument"; done\nif [ -f "$source/Contents/Resources/notarized" ]; then printf stapled > "$destination"; else printf archive > "$destination"; fi\n'); ditto.chmod(0o755)
-            xcrun = tools / "xcrun"; xcrun.write_text('#!/bin/sh\nif [ "$1" = notarytool ]; then test -f "$3" && printf "%s" "$3" > "$TANA2D_TEST_SUBMISSION" || exit 1; elif [ "$1" = stapler ]; then mkdir -p "$3/Contents/Resources"; : > "$3/Contents/Resources/notarized"; fi\n'); xcrun.chmod(0o755)
+            ditto = tools / "ditto"; ditto.write_text('#!/bin/sh\nif [ "$#" -eq 2 ]; then exec /bin/cp -R "$1" "$2"; fi\nsource=\ndestination=\nfor argument in "$@"; do source="$destination"; destination="$argument"; done\nif [ -f "$source/Contents/Resources/notarized" ]; then printf stapled > "$destination"; else printf archive > "$destination"; fi\n'); ditto.chmod(0o755)
+            xcrun = tools / "xcrun"; xcrun.write_text("#!/bin/sh\nif [ \"$1\" = notarytool ]; then test -f \"$3\" && printf %s \"$3\" > \"$TANA2D_TEST_SUBMISSION\" || exit 1; printf '{ \"status\": \"Accepted\" }\\n'; elif [ \"$1\" = stapler ] && [ \"$2\" = staple ]; then mkdir -p \"$3/Contents/Resources\"; : > \"$3/Contents/Resources/notarized\"; fi\n"); xcrun.chmod(0o755)
+            lipo = tools / "lipo"; lipo.write_text('#!/bin/sh\nexit 0\n'); lipo.chmod(0o755)
             submission = directory / "submission"
-            env = os.environ | {"TANA2D_APP_SOURCE": str(source), "TANA2D_PACKAGE_SCRIPT": str(package), "TANA2D_DITTO": str(ditto), "TANA2D_XCRUN": str(xcrun), "TANA2D_NOTARIZE": "1", "TANA2D_NOTARY_PROFILE": "test-profile", "TANA2D_TEST_SUBMISSION": str(submission)}
+            env = os.environ | {"TANA2D_APP_SOURCE": str(source), "TANA2D_PACKAGE_SCRIPT": str(package), "TANA2D_DITTO": str(ditto), "TANA2D_XCRUN": str(xcrun), "TANA2D_LIPO": str(lipo), "TANA2D_NOTARIZE": "1", "TANA2D_NOTARY_PROFILE": "test-profile", "TANA2D_TEST_SUBMISSION": str(submission)}
             result = subprocess.run([str(RELEASE), "--no-build", "--output", str(output)], text=True, capture_output=True, env=env)
-            self.assertEqual(result.returncode, 0, result.stderr); self.assertTrue(submission.read_text().endswith(".zip")); self.assertEqual((output / "Tana2D-0.4.0.zip").read_text(), "stapled")
+            self.assertEqual(result.returncode, 0, result.stderr); self.assertTrue(submission.read_text().endswith(".zip")); self.assertEqual((output / "Tana2D-0.7.0.zip").read_text(), "stapled")
 if __name__ == "__main__": unittest.main()

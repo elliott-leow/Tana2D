@@ -21,13 +21,19 @@ static NSString *const TanaHelperPath=@TANA2D_HELPER_PATH;
 static NSString *tana_shell_quote(NSString *value)
 { return [NSString stringWithFormat:@"'%@'",[value stringByReplacingOccurrencesOfString:@"'" withString:@"'\\''"]]; }
 
+/* Setup, the diagnostic CLI and startup must agree. A reachable helper
+ * without plane transforms cannot run the window manager. */
+static bool tana_backend_compatible(const char *version,uint32_t attributes)
+{
+    return OSAX_VERSION_COMPATIBLE(version) && (attributes & OSAX_ATTRIB_PLANE_TRANSFORM);
+}
 static BOOL tana_backend_ready(void)
 {
     struct passwd *pw=getpwuid(getuid());
     if(!pw) return NO;
     char version[256]={0}; uint32_t attributes=0;
     snprintf(g_sa_socket_file,sizeof(g_sa_socket_file),SA_SOCKET_PATH_FMT,pw->pw_name);
-    return scripting_addition_request_handshake(version,sizeof(version),&attributes) && OSAX_VERSION_COMPATIBLE(version) && (attributes & OSAX_ATTRIB_PLANE_TRANSFORM);
+    return scripting_addition_request_handshake(version,sizeof(version),&attributes) && tana_backend_compatible(version,attributes);
 }
 
 /* A read-only check for setup's status page. It opens its own connection and
@@ -41,7 +47,7 @@ static BOOL tana_backend_probe(void)
     const char request[]={0x01,0x00,SA_OPCODE_HANDSHAKE};
     char version[256]={0}; uint32_t attributes=0;
     return hwm_sa_handshake(path,request,sizeof(request),version,sizeof(version),&attributes,HWM_SA_TIMEOUT_MS) &&
-           OSAX_VERSION_COMPATIBLE(version) && (attributes & OSAX_ATTRIB_PLANE_TRANSFORM);
+           tana_backend_compatible(version,attributes);
 }
 
 static BOOL tana_security_ready(void)
@@ -186,6 +192,7 @@ static NSArray *tana_stored_boot_args(void);
  * changes when setup writes it, so read it once and again after that write. */
 static NSArray *tana_boot_args_cache;
 static void tana_boot_args_invalidate(void) { @synchronized(NSArray.class) { [tana_boot_args_cache release]; tana_boot_args_cache=nil; } }
+#ifdef __arm64__
 static NSArray *tana_cached_boot_args(void)
 {
     @synchronized(NSArray.class) {
@@ -193,6 +200,7 @@ static NSArray *tana_cached_boot_args(void)
         return [[tana_boot_args_cache retain] autorelease];
     }
 }
+#endif
 static NSArray *tana_stored_boot_args(void)
 {
     NSString *output=tana_run_output(@"/usr/sbin/nvram",@[@"boot-args"]);

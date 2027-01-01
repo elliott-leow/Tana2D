@@ -245,7 +245,7 @@ static void parse_arguments(int argc, char **argv)
         struct passwd *user = getpwuid(getuid());
         char version[256] = {0}; uint32_t attributes = 0;
         if (user) snprintf(g_sa_socket_file, sizeof(g_sa_socket_file), SA_SOCKET_PATH_FMT, user->pw_name);
-        bool ready = user && scripting_addition_request_handshake(version,sizeof(version),&attributes) && OSAX_VERSION_COMPATIBLE(version);
+        bool ready = user && scripting_addition_request_handshake(version,sizeof(version),&attributes) && tana_backend_compatible(version,attributes);
         // Orphaned: Dock holds the helper's socket, but its name has gone from /tmp.
         bool orphaned = !ready && tana_helper_orphaned();
         fprintf(stdout,"{\"backend\":%s,\"attributes\":%u,\"version\":\"%s\",\"orphaned\":%s}\n",ready ? "true" : "false",attributes,ready ? version : "",orphaned ? "true" : "false");
@@ -290,7 +290,7 @@ static void parse_arguments(int argc, char **argv)
 
     if ((string_equals(argv[1], VERSION_OPT_LONG)) ||
         (string_equals(argv[1], VERSION_OPT_SHRT))) {
-        fprintf(stdout, "tana2d 0.4.0 (yabai %d.%d.%d foundation)\n", MAJOR, MINOR, PATCH);
+        fprintf(stdout, "tana2d " TANA2D_VERSION " (yabai %d.%d.%d foundation)\n", MAJOR, MINOR, PATCH);
         exit(EXIT_SUCCESS);
     }
 
