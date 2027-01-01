@@ -1,5 +1,16 @@
-# Shared by the package, release and extracted ZIP checks. Inspect each slice
-# without running the packaged code or requiring Rosetta on an Apple Silicon Mac.
+# Shared by the packaging and release verification scripts.
+# Only detach an image mounted at our private mount point. A failed attach
+# can leave the directory empty or remove it entirely.
+eject_release_image() (
+    [ -d "$1" ] || exit 0
+    [ ! -L "$1" ] || exit 1
+    here=$(/usr/bin/stat -f %d "$1") || exit 1
+    parent=$(/usr/bin/stat -f %d "$(dirname -- "$1")") || exit 1
+    [ "$here" != "$parent" ] || exit 0
+    /usr/sbin/diskutil eject "$1" >/dev/null || { echo "Could not unmount $1" >&2; exit 1; }
+)
+
+# Inspect each slice without running the packaged code or requiring Rosetta.
 check_macho() (
     executable=$1
     expected=$2
@@ -40,4 +51,17 @@ check_distribution_signing() (
             fi
         done
     done
+)
+
+# A disk image has a separate signature and ticket. Hardened runtime flags
+# apply to the code within the image.
+check_distribution_image() (
+    codesign_command=${TANA2D_CODESIGN:-/usr/bin/codesign}
+    "$codesign_command" --verify --strict -R '=identifier "dev.tana2d.manager.dmg"' "$1" || exit 1
+    details=$("$codesign_command" --display --verbose=4 "$1" 2>&1) || exit 1
+    if ! printf '%s\n' "$details" | grep -q '^Authority=Developer ID Application:' ||
+       ! printf '%s\n' "$details" | grep -q '^Timestamp=.'; then
+        printf '%s\n' "The disk image needs a timestamped Developer ID Application signature." >&2
+        exit 1
+    fi
 )

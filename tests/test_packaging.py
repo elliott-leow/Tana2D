@@ -252,7 +252,11 @@ class PackagingTests(unittest.TestCase):
 
     def test_bundle_metadata_and_distribution_scripts_are_present(self):
         content = PACKAGE.read_text(); self.assertIn("TANA2D_VERSION", content); self.assertIn("dev.tana2d.manager", content); self.assertIn("--options runtime --timestamp", content); self.assertIn("LSMinimumSystemVersion</key><string>14.0", content); self.assertIn("THIRD-PARTY-NOTICES.txt", content); self.assertIn("docs/SETUP.html", content)
-        self.assertIn("--destination PATH", INSTALL.read_text()); release = RELEASE.read_text(); self.assertIn("--format zip|dmg", release); self.assertIn("TANA2D_NOTARY_PROFILE", release); self.assertIn('stapler staple "$app"', release); self.assertNotIn('stapler staple "$artifact"', release)
+        self.assertIn("--destination PATH", INSTALL.read_text())
+        release = RELEASE.read_text()
+        self.assertIn("--format zip|dmg", release)
+        self.assertIn("TANA2D_NOTARY_PROFILE", release)
+        self.assertIn("stapler validate", release)
     def test_release_notarizes_a_temporary_zip_then_archives_stapled_app(self):
         with tempfile.TemporaryDirectory() as raw:
             directory = Path(raw); source = self.fixture(directory); output = directory / "output"; tools = directory / "tools"; tools.mkdir()
@@ -276,4 +280,60 @@ class PackagingTests(unittest.TestCase):
                 self.assertFalse(submission.exists())
             result = subprocess.run([str(RELEASE), "--no-build", "--output", str(output)], text=True, capture_output=True, env=env)
             self.assertEqual(result.returncode, 0, result.stderr); self.assertTrue(submission.read_text().endswith(".zip")); self.assertEqual((output / "Tana2D-0.7.0.zip").read_text(), "stapled")
+
+    def test_release_signs_and_notarizes_final_disk_image_before_replacement(self):
+        with tempfile.TemporaryDirectory(prefix="Tana2D disk image ") as raw:
+            directory = Path(raw)
+            source = self.fixture(directory)
+            output = directory / "release files"
+            output.mkdir()
+            image = output / "Tana2D-0.7.0.dmg"
+            image.write_text("prior release")
+
+            def tool(name, script):
+                path = directory / name
+                path.write_text("#!/bin/sh\nset -eu\n" + script)
+                path.chmod(0o755)
+                return str(path)
+
+            env = os.environ | {
+                "TANA2D_APP_SOURCE": str(source),
+                "TANA2D_NOTARIZE": "1", "TANA2D_NOTARY_PROFILE": "test-profile",
+                "TANA2D_SIGN_ID": "Developer ID Application: Test",
+                "TANA2D_PACKAGE_SCRIPT": tool("package", "exit 0"),
+                "TANA2D_LIPO": tool("lipo", "exit 0"),
+                "TANA2D_DMG_SCRIPT": tool("image", 'test -d "$1/Contents" && printf built > "$2"'),
+                "TANA2D_CODESIGN": tool("codesign", """
+                    if [ "$1" = --sign ]; then
+                        test "$2" = "$TANA2D_SIGN_ID" && test "$3" = --timestamp || exit 1
+                        test "$4" = --identifier && test "$5" = dev.tana2d.manager.dmg || exit 1
+                        test "$(cat "$6")" = built
+                        printf signed > "$6"
+                    else
+                        echo 'Authority=Developer ID Application: Test'
+                        echo 'CodeDirectory flags=0x10000(runtime)'
+                        echo 'Timestamp=Test'
+                    fi
+                """),
+                "TANA2D_XCRUN": tool("xcrun", """
+                    case "$3" in *.dmg) ;; *) echo "Expected final disk image" >&2; exit 1 ;; esac
+                    case "$1 $2" in
+                    'notarytool submit')
+                        test "$(cat "$3")" = signed
+                        printf '{"status":"%s"}' "$TEST_STATUS" ;;
+                    'stapler staple') test "$(cat "$3")" = signed; printf stapled > "$3" ;;
+                    'stapler validate') test "$(cat "$3")" = stapled; test "$TEST_VALIDATE" = yes ;;
+                    *) exit 1 ;;
+                    esac
+                """),
+            }
+            for status, validate in (("Invalid", "yes"), ("Accepted", "no"), ("Accepted", "yes")):
+                result = subprocess.run([str(RELEASE), "--no-build", "--format", "dmg", "--output", str(output)],
+                                        text=True, capture_output=True,
+                                        env=env | {"TEST_STATUS": status, "TEST_VALIDATE": validate})
+                success = status == "Accepted" and validate == "yes"
+                self.assertEqual(result.returncode == 0, success, result.stderr)
+                self.assertEqual(image.read_text(), "stapled" if success else "prior release")
+                self.assertEqual(list(output.iterdir()), [image])
+
 if __name__ == "__main__": unittest.main()

@@ -2,29 +2,40 @@
 # Build the drag-to-install disk image: the app and an Applications shortcut
 # laid out over a background that says what to do.
 # usage: scripts/dmg.sh APP OUTPUT.dmg
-# Finder lays out the window, so this runs in a logged-in session and may ask
-# once for permission to control Finder.
+# Set TANA2D_DMG_LAYOUT=plain on a build machine without a Finder session.
+# The default layout uses Finder and may request permission to control it.
 set -eu
 [ "$#" -eq 2 ] || { printf '%s\n' 'usage: scripts/dmg.sh APP OUTPUT.dmg' >&2; exit 64; }
 app=$1; output=$2
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd); root_dir=$(CDPATH= cd -- "$script_dir/.." && pwd)
 [ -d "$app" ] || { printf '%s\n' "dmg.sh: missing $app" >&2; exit 1; }
+. "$script_dir/release-checks.sh"
 volume=Tana2D
-work=$(mktemp -d "${TMPDIR:-/tmp}/tana2d-dmg.XXXXXX"); device=
-cleanup() { if [ -n "$device" ]; then /usr/bin/hdiutil detach "$device" -force >/dev/null 2>&1 || true; fi; rm -rf "$work"; }
-trap cleanup EXIT HUP INT TERM
+work=$(mktemp -d "${TMPDIR:-/tmp}/tana2d-dmg.XXXXXX")
+cleanup() { eject_release_image "$work/mount" || exit 1; rm -rf "$work"; }
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
 
-mkdir "$work/stage" "$work/stage/.background"
+mkdir "$work/stage"
 /usr/bin/ditto "$app" "$work/stage/Tana2D.app"
 ln -s /Applications "$work/stage/Applications"
+mkdir -p "$(dirname -- "$output")"
+case "${TANA2D_DMG_LAYOUT:-finder}" in
+    plain)
+        /usr/bin/hdiutil create -volname "$volume" -srcfolder "$work/stage" -fs HFS+ -format UDZO -imagekey zlib-level=9 -ov "$output"
+        exit 0 ;;
+    finder) ;;
+    *) echo 'dmg.sh: TANA2D_DMG_LAYOUT must be finder or plain.' >&2; exit 64 ;;
+esac
+mkdir "$work/stage/.background"
 cp "$root_dir/assets/dmg-background.tiff" "$work/stage/.background/background.tiff"
 if [ -f "$root_dir/assets/Tana2D.icns" ]; then cp "$root_dir/assets/Tana2D.icns" "$work/stage/.VolumeIcon.icns"; fi
 
 /usr/bin/hdiutil create -volname "$volume" -srcfolder "$work/stage" -fs HFS+ -format UDRW -ov "$work/rw.dmg" >/dev/null 2>&1
 # Mount under our own directory so an already-mounted "Tana2D" volume cannot be confused with this one.
 mkdir "$work/mount"
-device=$(/usr/bin/hdiutil attach "$work/rw.dmg" -readwrite -noverify -noautoopen -mountpoint "$work/mount" 2>/dev/null | awk '/Apple_HFS/ {print $1; exit}')
-[ -n "$device" ] || { printf '%s\n' 'dmg.sh: could not mount the image' >&2; exit 1; }
+/usr/bin/hdiutil attach "$work/rw.dmg" -readwrite -noverify -noautoopen -mountpoint "$work/mount" >/dev/null
+[ -d "$work/mount/Tana2D.app" ] || { printf '%s\n' 'dmg.sh: could not mount the image' >&2; exit 1; }
 # A custom volume icon shows in Finder's sidebar and on the desktop.
 if [ -f "$work/mount/.VolumeIcon.icns" ] && [ -x /usr/bin/SetFile ]; then /usr/bin/SetFile -a C "$work/mount"; fi
 
@@ -59,7 +70,6 @@ on run argv
 end run
 APPLESCRIPT
 sync
-/usr/bin/hdiutil detach "$device" >/dev/null 2>&1; device=
-mkdir -p "$(dirname -- "$output")"
+eject_release_image "$work/mount"
 /usr/bin/hdiutil convert "$work/rw.dmg" -format UDZO -imagekey zlib-level=9 -ov -o "$output" >/dev/null 2>&1
 printf '%s\n' "created $output"

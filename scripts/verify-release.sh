@@ -1,5 +1,5 @@
 #!/bin/sh
-# Inspect the actual ZIP that would reach the user, without launching the app,
+# Inspect the distribution ZIP or disk image without launching the app,
 # installing its helper, submitting an archive or changing system preferences.
 set -eu
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -7,16 +7,45 @@ root_dir=$(CDPATH= cd -- "$script_dir/.." && pwd)
 . "$script_dir/release-checks.sh"
 public=0
 if [ "${1:-}" = --public ]; then public=1; shift; fi
-[ "$#" -le 1 ] || { echo 'usage: scripts/verify-release.sh [--public] [FILE.zip]' >&2; exit 64; }
+[ "$#" -le 1 ] || { echo 'usage: scripts/verify-release.sh [--public] [FILE.zip|FILE.dmg]' >&2; exit 64; }
 version=$(sed -n 's/^#define TANA2D_VERSION "\([0-9][0-9.]*\)"$/\1/p' "$root_dir/src/horizontal.h")
 printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || exit 1
 archive=${1:-"$root_dir/build/verification/Tana2D-$version.zip"}
 [ -s "$archive" ] || { echo "Missing archive $archive" >&2; exit 1; }
 work=$(mktemp -d "${TMPDIR:-/tmp}/tana2d-verify.XXXXXX")
-trap 'rm -rf "$work"' EXIT
+mounted=
+cleanup() {
+    if [ -n "$mounted" ]; then
+        eject_release_image "$mounted" || exit 1
+    fi
+    rm -rf "$work"
+}
+trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
-/usr/bin/ditto -x -k "$archive" "$work"
-app="$work/Tana2D.app"
+case "$archive" in
+    *.zip)
+        format=ZIP
+        /usr/bin/ditto -x -k "$archive" "$work"
+        app="$work/Tana2D.app" ;;
+    *.dmg)
+        format=DMG
+        /usr/bin/hdiutil verify "$archive" >/dev/null
+        if [ "$public" -eq 1 ]; then
+            TANA2D_CODESIGN=/usr/bin/codesign check_distribution_image "$archive"
+            xcrun stapler validate "$archive"
+            /usr/sbin/spctl --assess --type open --context context:primary-signature -vv "$archive"
+        fi
+        mounted="$work/image"
+        mkdir "$mounted"
+        if /usr/sbin/diskutil image attach -help 2>&1 | grep -q -- '--mountPoint'; then
+            /usr/sbin/diskutil image attach --readOnly --nobrowse --mountPoint "$mounted" "$archive" >/dev/null
+        else
+            /usr/bin/hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$mounted" "$archive" >/dev/null
+        fi
+        [ "$(readlink "$mounted/Applications")" = /Applications ] || { echo 'Missing Applications shortcut' >&2; exit 1; }
+        app="$mounted/Tana2D.app" ;;
+    *) echo 'Expected a ZIP or DMG file.' >&2; exit 64 ;;
+esac
 contents="$app/Contents"
 helper="$contents/Helpers/tana2d-window-helper"
 [ -d "$app" ] && [ ! -L "$app" ] || { echo "Missing Tana2D.app in $archive" >&2; exit 1; }
@@ -41,12 +70,12 @@ cp "$helper" "$work/window-helper"
 for resource in SETUP.html onboarding.html settings.js settings.css Tana2D.icns THIRD-PARTY-NOTICES.txt tana2d-agent.py; do
     [ -s "$contents/Resources/$resource" ] || { echo "Missing resource $resource" >&2; exit 1; }
 done
-echo "Verified the extracted Tana2D $version ZIP, both architectures, standalone helper and setup resources."
+echo "Verified the Tana2D $version $format, both architectures, standalone helper and setup resources."
 if [ "$public" -eq 1 ]; then
     TANA2D_CODESIGN=/usr/bin/codesign check_distribution_signing "$app"
-    xcrun stapler validate "$app"
+    if [ "$format" = ZIP ]; then xcrun stapler validate "$app"; fi
     /usr/sbin/spctl --assess --type execute -vv "$app"
-    echo 'The extracted app passed Developer ID, stapled ticket and Gatekeeper checks on this Mac.'
+    echo 'The package passed Developer ID, stapled ticket and Gatekeeper checks on this Mac.'
 else
     echo 'Local package check only. Use --public to check distribution signing and notarization.'
 fi

@@ -22,19 +22,37 @@ mkdir -p "$output_dir"; stage_dir=$(mktemp -d "$output_dir/.Tana2D.release.XXXXX
 # Work on a private copy so failed notarization never alters the packaged app.
 "$ditto_command" "$app" "$stage_dir/Tana2D.app"
 app="$stage_dir/Tana2D.app"
-if [ "${TANA2D_NOTARIZE:-0}" = 1 ]; then
+filename="Tana2D-$version.$format"
+staged="$stage_dir/$filename"
+notarize=${TANA2D_NOTARIZE:-0}
+if [ "$notarize" = 1 ]; then
     [ -n "${TANA2D_NOTARY_PROFILE:-}" ] || { printf '%s\n' 'release.sh: TANA2D_NOTARIZE=1 requires TANA2D_NOTARY_PROFILE.' >&2; exit 64; }
     . "$script_dir/release-checks.sh"
     check_distribution_signing "$app"
-    # notarytool accepts an archive, not an .app directory. Staple the app
-    # before producing the user-facing ZIP or DMG so either contains the ticket.
-    submission_zip="$stage_dir/Tana2D-notarization.zip"
-    "$ditto_command" -c -k --sequesterRsrc --keepParent "$app" "$submission_zip"
-    "$xcrun_command" notarytool submit "$submission_zip" --keychain-profile "$TANA2D_NOTARY_PROFILE" --wait --output-format json > "$stage_dir/notary-result.json"
-    /usr/bin/plutil -extract status raw -o - "$stage_dir/notary-result.json" | grep -qx Accepted || { printf '%s\n' 'release.sh: notarization was not accepted.' >&2; exit 1; }
-    "$xcrun_command" stapler staple "$app"
-    "$xcrun_command" stapler validate "$app"
 fi
-if [ "$format" = zip ]; then artifact="$output_dir/Tana2D-$version.zip"; "$ditto_command" -c -k --sequesterRsrc --keepParent "$app" "$stage_dir/Tana2D-$version.zip"
-else artifact="$output_dir/Tana2D-$version.dmg"; "${TANA2D_DMG_SCRIPT:-$script_dir/dmg.sh}" "$app" "$stage_dir/Tana2D-$version.dmg" >/dev/null; fi
-mv "$stage_dir/$(basename -- "$artifact")" "$artifact"; printf '%s\n' "created $artifact"; printf '%s\n' 'release architectures: arm64 and x86_64'
+if [ "$format" = dmg ]; then
+    "${TANA2D_DMG_SCRIPT:-$script_dir/dmg.sh}" "$app" "$staged" >/dev/null
+fi
+if [ "$notarize" = 1 ]; then
+    if [ "$format" = dmg ]; then
+        identity=${TANA2D_SIGN_ID:-}
+        if [ -z "$identity" ] && [ -f "$root_dir/build/signing-identity" ]; then identity=$(cat "$root_dir/build/signing-identity"); fi
+        [ -n "$identity" ] && [ "$identity" != - ] || { echo 'release.sh: missing disk image signing identity.' >&2; exit 1; }
+        "${TANA2D_CODESIGN:-/usr/bin/codesign}" --sign "$identity" --timestamp --identifier dev.tana2d.manager.dmg "$staged"
+        check_distribution_image "$staged"
+        submission="$staged"
+        ticket_target="$staged"
+    else
+        # A ZIP cannot itself carry a staple. Archive the stapled app again.
+        submission="$stage_dir/Tana2D-notarization.zip"
+        "$ditto_command" -c -k --sequesterRsrc --keepParent "$app" "$submission"
+        ticket_target="$app"
+    fi
+    "$xcrun_command" notarytool submit "$submission" --keychain-profile "$TANA2D_NOTARY_PROFILE" --wait --output-format json > "$stage_dir/notary-result.json"
+    /usr/bin/plutil -extract status raw -o - "$stage_dir/notary-result.json" | grep -qx Accepted || { printf '%s\n' 'release.sh: notarization was not accepted.' >&2; exit 1; }
+    "$xcrun_command" stapler staple "$ticket_target"
+    "$xcrun_command" stapler validate "$ticket_target"
+fi
+if [ "$format" = zip ]; then "$ditto_command" -c -k --sequesterRsrc --keepParent "$app" "$staged"; fi
+mv "$staged" "$output_dir/$filename"
+printf '%s\n' "created $output_dir/$filename" 'release architectures: arm64 and x86_64'
