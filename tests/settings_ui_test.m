@@ -66,7 +66,9 @@ int main(void)
         if(!tests || ![evaluate(tests) boolValue]) return 7;
         NSString *tour=[NSString stringWithContentsOfFile:@"tests/tour_ui.js" encoding:NSUTF8StringEncoding error:NULL];
         if(!tour || ![evaluate(tour) boolValue]) return 8;
-        puts("Settings and tour WebKit UI passed.");
+        NSString *layout=[NSString stringWithContentsOfFile:@"tests/setup_layout.js" encoding:NSUTF8StringEncoding error:NULL];
+        if(!layout || ![evaluate(layout) boolValue]) return 9;
+        puts("Settings, tour and minimum-size setup WebKit UI passed.");
     }
     return 0;
 }

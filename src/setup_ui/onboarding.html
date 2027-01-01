@@ -47,20 +47,23 @@ button{font:inherit;color:inherit}
 
 /* ---------- glass panel ---------- */
 #panel{position:fixed;left:32px;bottom:32px;width:min(420px,calc(100vw - 64px));z-index:4;
+  display:flex;flex-direction:column;max-height:calc(100vh - 72px);overflow-wrap:anywhere;
   background:var(--glass);border:1px solid var(--glass-line);border-radius:var(--r);
   backdrop-filter:blur(28px) saturate(170%);-webkit-backdrop-filter:blur(28px) saturate(170%);
   box-shadow:0 30px 80px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.08);padding:26px 26px 22px;
   transition:transform .55s var(--ease),opacity .4s var(--ease)}
 #panel.out{transform:translateY(14px);opacity:0}
 #panel.wide{width:min(560px,calc(100vw - 64px))}
-#panel.center{left:50%;transform:translateX(-50%)}
+#panel.center{left:50%;transform:translateX(-50%);max-height:calc(50vh - 94px)}
+#details{min-height:0;overflow:auto;overscroll-behavior:contain;margin:-6px;padding:6px}
+#msg .note{user-select:text;-webkit-user-select:text}
 #panel.center.out{transform:translate(-50%,14px)}
 .eyebrow{font-size:12px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-3);margin-bottom:8px;display:flex;gap:8px;align-items:center}
 h1{font-size:27px;line-height:1.15;letter-spacing:-.02em;margin:0 0 10px;font-weight:700;outline:none}
 .body{color:var(--ink-2);margin:0}
 .body b{color:var(--ink);font-weight:600}
 .extra{margin-top:14px}
-.actions{display:flex;gap:10px;margin-top:22px;align-items:center}
+.actions{display:flex;flex:none;flex-wrap:wrap;gap:10px;margin-top:22px;align-items:center}
 .btn{appearance:none;border:0;border-radius:13px;height:46px;padding:0 22px;font-weight:600;font-size:15px;cursor:pointer;
   transition:transform .15s,background .2s,box-shadow .2s,opacity .2s;display:inline-flex;align-items:center;gap:9px;white-space:nowrap}
 .btn:active{transform:scale(.97)}
@@ -169,11 +172,13 @@ kbd{font:600 12.5px -apple-system,sans-serif;display:inline-flex;align-items:cen
 <div id="progress" aria-hidden="true"></div>
 <div id="preview">Preview — buttons do nothing</div>
 <section id="panel" role="main" aria-labelledby="title">
+  <div id="details" role="group" aria-labelledby="title">
   <div class="eyebrow" id="eyebrow"></div>
   <h1 id="title" tabindex="-1"></h1>
   <p class="body" id="body"></p>
   <div class="extra" id="extra"></div>
   <div id="msg" role="status" aria-live="polite"></div>
+  </div>
   <div class="actions" id="actions"></div>
 </section>
 <div id="print"></div>
@@ -662,8 +667,8 @@ function screens() {
       title:"Turn on separate Spaces", body:"In <b>Desktop &amp; Dock</b>, scroll to Mission Control and switch on <b>Displays have separate Spaces</b>. Then log out and back in. Tana2D reopens.",
       primary:{label:"Open Settings", act:"openSpaces"}, secondary:{label:"Log Out", act:"logOut"}}),
     otherManager: () => ({scene:"otherManager", eyebrow:"One at a time",
-      title:`Quit ${esc(s.otherManager || "the other window manager")}`, body:"Only one app can arrange your windows at a time.",
-      primary:{label:`Quit ${esc(s.otherManager || "It")}`, act:"quitOther"}, wait:"Checking"}),
+      title:`Quit ${s.otherManager || "the other window manager"}`, body:"Only one app can arrange your windows at a time.",
+      primary:{label:"Quit Other Manager", act:"quitOther"}, wait:"Checking"}),
     fullscreen: () => ({scene:"fullscreen", eyebrow:"Desktop",
       title:"Show a desktop", body:"Switch to a regular desktop on any display. You can keep full-screen apps open on your other screens.",
       wait:"Checking automatically"}),
@@ -744,7 +749,7 @@ function setScene(name) {
   currentScene = name;
   const stage = $("stage"), old = [...stage.children];
   const el = document.createElement("div"); el.className = "scene"; el.innerHTML = scenes[name]();
-  stage.appendChild(el); fitArt(el); setTimeout(() => el.classList.add("on"), 30);
+  stage.appendChild(el); fitArt(el); setTimeout(() => { if (stage.lastElementChild===el) el.classList.add("on"); }, 30);
   old.forEach(o => { o.classList.remove("on"); setTimeout(() => o.remove(), 800); });
   return true;
 }
@@ -785,7 +790,8 @@ function show(id, {soft = false} = {}) {
     $("eyebrow").innerHTML = def.eyebrow || ""; $("title").textContent = def.title; $("body").innerHTML = def.body || "";
     $("extra").innerHTML = def.extra || ""; $("extra").style.display = def.extra ? "" : "none";
     const msg = st && st.message ? `<div class="note">${esc(st.message)}</div>` : "";
-    $("msg").innerHTML = msg + (def.wait ? `<div class="wait"><span class="dot"></span>${def.wait}…</div>` : "");
+    const notice = msg + (def.wait ? `<div class="wait"><span class="dot"></span>${def.wait}…</div>` : "");
+    if ($("msg").innerHTML !== notice) $("msg").innerHTML = notice;
     $("actions").innerHTML = ""; $("actions").style.display = def.primary || def.secondary ? "" : "none";
     for (const [kind, b] of [["secondary", def.secondary], ["primary", def.primary]]) {
       if (!b) continue;
@@ -800,6 +806,9 @@ function show(id, {soft = false} = {}) {
       send(el.dataset.act, el.dataset.toggle !== undefined ? el.dataset.toggle === "true" : el.dataset.value);
     });
     drawChoices(def.choices);
+    const details = $("details");
+    if (changed) details.scrollTop=0;
+    details.tabIndex=details.scrollHeight>details.clientHeight+1 ? 0 : -1;
     if (def.typed) typeOut(def.typed);
     if (changed) $("title").focus({preventScroll: true});
     else if (focused >= 0) { const again = panel.querySelectorAll("button")[focused]; if (again) again.focus({preventScroll: true}); }
@@ -812,6 +821,7 @@ function show(id, {soft = false} = {}) {
   if (id === "recReady") $("print").innerHTML = `<h1>Tana2D: Recovery steps</h1><ol>${recSteps().map(r => `<li><b>${r.title}</b><br>${r.body}${r.typed ? `<p><code>${r.typed}</code></p>` : ""}</li>`).join("")}</ol><p>Afterwards, Tana2D opens by itself to finish setup.</p>`;
 }
 function drawChoices(on) {
+  if (on && document.querySelector(".choices")) return;
   document.querySelectorAll(".choices").forEach(c => c.remove());
   if (!on) return;
   const wrap = document.createElement("div"); wrap.className = "choices";
