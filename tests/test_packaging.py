@@ -148,6 +148,56 @@ class PackagingTests(unittest.TestCase):
             result = subprocess.run([str(INSTALL), "--destination", str(destination), "--no-open"], text=True, capture_output=True, env=env)
             self.assertEqual(result.returncode, 0, result.stderr); self.assertEqual(calls.read_text(), "-TERM 111\n"); self.assertFalse((destination / "old").exists())
 
+    def test_upgrade_checks_for_early_exit_before_discarding_backup(self):
+        for behavior in ("running","exit","missing","inspect-error"):
+            with self.subTest(behavior=behavior),tempfile.TemporaryDirectory(prefix="Tana update ") as raw:
+                folder=Path(raw)
+                source=self.fixture(folder)
+                dest=folder/"Installed copy.app"
+                self.write_identifier(dest,"dev.tana2d.manager")
+                (dest/"old").touch()
+                def tool(name,body):
+                    path=folder/name
+                    path.write_text("#!/bin/sh\nset -eu\n"+body+"\n")
+                    path.chmod(0o755)
+                    return str(path)
+                tool("sleep",":")
+                tool("ps",r'''
+                    case "$(cat "$STATE")" in
+                        previous) pid=123 ;;
+                        running) pid=456 ;;
+                        exit) pid=456; echo missing > "$STATE" ;;
+                        inspect-error) exit 1 ;;
+                        *) exit 0 ;;
+                    esac
+                    printf ' %s %s %s/Contents/MacOS/tana2d\n' "$pid" "$(id -u)" "$DEST"
+                ''')
+                stop=tool("stop",r'''[ "$*" = "-TERM 123" ]; echo stopped > "$STATE"''')
+                launch=tool("launch",r'''
+                    if [ -f "$1/old" ]; then echo previous > "$STATE"; else echo "$BEHAVIOR" > "$STATE"; fi
+                ''')
+                state=folder/"state"
+                state.write_text("previous")
+                env=os.environ | {"PATH":f"{folder}:{os.environ['PATH']}","TANA2D_APP_SOURCE":str(source),
+                    "TANA2D_PACKAGE_SCRIPT":"/usr/bin/true","TANA2D_OPEN_COMMAND":launch,
+                    "TANA2D_KILL_COMMAND":stop,"STATE":str(state),"DEST":str(dest),"BEHAVIOR":behavior}
+                result=subprocess.run([str(INSTALL),"--destination",str(dest)],env=env,capture_output=True,text=True,timeout=10)
+                if behavior=="running":
+                    self.assertEqual(result.returncode,0,result.stderr)
+                    self.assertFalse((dest/"old").exists())
+                    self.assertTrue((dest/"Contents/MacOS/tana2d").is_file())
+                elif behavior=="inspect-error":
+                    self.assertNotEqual(result.returncode,0)
+                    self.assertTrue((dest/"Contents/MacOS/tana2d").is_file())
+                    self.assertEqual(len(list(folder.glob(".Tana2D.install.*/previous.app/old"))),1)
+                else:
+                    self.assertNotEqual(result.returncode,0)
+                    self.assertTrue((dest/"old").exists())
+                    self.assertEqual(state.read_text().strip(),"previous")
+                    self.assertIn("previous app restored",result.stderr)
+                if behavior!="inspect-error":
+                    self.assertFalse(list(folder.glob(".Tana2D.install.*")))
+
     def test_installer_preserves_old_app_if_signal_fails(self):
         with tempfile.TemporaryDirectory() as raw:
             directory = Path(raw); source = self.fixture(directory)

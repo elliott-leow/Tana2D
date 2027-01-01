@@ -70,6 +70,37 @@ if [ "$no_open" -eq 0 ] && ! "$open_command" "$destination"; then
     if [ -e "$backup" ]; then mv "$destination" "$stage_dir/failed.app"; fi
     exit 1
 fi
+if [ "$no_open" -eq 0 ] && [ -n "$pids" ] && [ -e "$backup" ]; then
+    # Launch Services can accept an update that immediately exits. Only
+    # require a persistent process when replacing an already running copy.
+    # The message socket may belong to a different installation or to setup.
+    previous=; stable=0; attempts=0
+    while [ "$attempts" -lt 24 ]; do
+        current=$(processes) || {
+            printf '%s\n' 'install.sh: cannot check the new process. Keeping both copies.' >&2
+            exit 1
+        }
+        if [ -n "$current" ] && [ "$current" = "$previous" ]; then
+            stable=$((stable+1))
+            [ "$stable" -lt 4 ] || break
+        else
+            stable=0
+        fi
+        previous=$current; attempts=$((attempts+1))
+        sleep .15
+    done
+    if [ "$stable" -lt 4 ]; then
+        # Do not replace a bundle that may still be in use.
+        current=$(processes) || { printf '%s\n' 'install.sh: process check failed. Keeping both copies.' >&2; exit 1; }
+        if [ -n "$current" ]; then
+            printf '%s\n' 'install.sh: new process is unstable. Keeping both copies.' >&2
+        else
+            printf '%s\n' 'install.sh: new app did not stay open. Rolling back.' >&2
+            mv "$destination" "$stage_dir/failed.app"
+        fi
+        exit 1
+    fi
+fi
 installed=1; rm -rf "$backup"; printf '%s\n' "installed $destination"
 # A normal launch applies these once during startup. Do not run two
 # preference writers concurrently on a clean install.
