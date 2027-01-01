@@ -14,6 +14,9 @@ static void hwm_terminal_admit(struct window *w)
     HWMTerminalRequest request=hwm_terminal_take(hwm_bundle(w),hwm_now());
     w->strip_launch_space=request.space;
     w->strip_launch_display=request.display;
+    w->strip_launch_opener=request.opener;
+    w->strip_launch_opener_pid=request.opener_pid;
+    w->strip_launch_opener_added=request.opener_added;
 }
 
 static bool hwm_terminal_can_present(void)

@@ -39,6 +39,10 @@ struct application { int ref; bool is_hidden; pid_t pid; char *name; };
 struct window {
     double strip_native_verified_at; uint64_t strip_native_verified_epoch;
     uint32_t id; struct application *application;
+    uint64_t strip_launch_space;
+    uint32_t strip_launch_opener;
+    pid_t strip_launch_opener_pid;
+    double strip_added,strip_launch_opener_added;
     CGRect frame,strip_last_frame;
     uint64_t strip_column;
     double strip_min_width;
@@ -607,6 +611,44 @@ static void test_close_handoff(void)
         }
     }
     application.pid=0; close_menu=false; g_window_manager.focused_window_id=0; hwm_preserve_focus_window=0;
+}
+static void test_terminal_return(void)
+{
+    // A new terminal can be the only tile visible. Ghostty may immediately
+    // focus a distant sibling when this tile is closed.
+    struct application browser={.pid=221};
+    for(int scenario=0;scenario<=10;scenario++) {
+        reset(); view.sid=7; g_window_manager.focused_window_id=1;
+        hwm_close_source=hwm_close_target=last_handoff=hwm_previous_focus=0;
+        struct window *terminal=&windows[0],*opener=&windows[1];
+        opener->application=&browser;
+        terminal->strip_launch_space=7; terminal->strip_launch_opener=opener->id;
+        terminal->strip_launch_opener_pid=browser.pid;
+        terminal->strip_launch_opener_added=opener->strip_added=2;
+        for(int i=1;i<4;i++) windows[i].strip_offscreen=true;
+        opener->strip_world_x=0; opener->strip_world_y=1024;
+        opener->strip_width=1200; opener->strip_height=900;
+        if(scenario==1) terminal->strip_launch_space++;
+        if(scenario==2) terminal->strip_launch_opener_pid++;
+        if(scenario==3) hidden_tab=opener->id;
+        if(scenario==4) opener->strip_added++;
+        if(scenario==5) terminal->strip_offscreen=true;
+        if(scenario==6) atomic_store(&hwm_workspace_browsing,true);
+        if(scenario==7) windows[2].strip_offscreen=false;
+        if(scenario==8) opener->application=&application;
+        hwm_close_prepare(terminal,scenario==8);
+        if(scenario>=1 && scenario<=8) { assert(hwm_close_target==(scenario==7 ? 3 : 0)); continue; }
+        assert(hwm_close_target==opener->id && hwm_close_source==1);
+        view.root=nodes+1; hwm_layout(&view,false);
+        g_window_manager.focused_window_id=4;
+        if(scenario==9) atomic_fetch_add(&hwm_close_input,1);
+        if(scenario==10) opener->strip_added++;
+        if(scenario) { assert(!hwm_close_tick(&view,clock_now+.05) && !last_handoff && !test_camera_y); continue; }
+        assert(hwm_close_tick(&view,clock_now+.05) && !last_handoff && test_camera_y==1024);
+        opener->strip_offscreen=false; opener->strip_last_frame=hwm_bounds(&view);
+        assert(!hwm_close_tick(&view,clock_now+.1) && last_handoff==opener->id);
+    }
+    hwm_close_source=hwm_close_target=g_window_manager.focused_window_id=hwm_preserve_focus_window=0;
 }
 static void test_native_ride_at_full_size(void)
 {
@@ -2045,7 +2087,7 @@ int main(void)
     hwm_layout(&view,true);
     assert(windows[0].strip_from_x==3500 && windows[0].strip_from_y==1400);
     test_first_drag_preserves_restoring_size();
-    test_late_size(); test_close_handoff(); test_zoom_defers_geometry_reads();
+    test_late_size(); test_close_handoff(); test_terminal_return(); test_zoom_defers_geometry_reads();
     test_resize_mismatch_only_learns_an_actual_width_minimum();
     test_drag_feedback_cost_and_snap_axes();
     test_visibility_owns_alpha();

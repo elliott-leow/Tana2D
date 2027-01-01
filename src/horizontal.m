@@ -1764,12 +1764,13 @@ static void hwm_launch_terminal(uint64_t space)
     NSString *command=hwm_terminal_command;
     if(!command)
         command=hwm_terminal_default([NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:@"com.mitchellh.ghostty"]!=nil);
-    uint64_t token=0;
-    if(hwm_planes.count>1) {
-        HWMTerminalApp app=[command localizedCaseInsensitiveContainsString:@"ghostty"] ? HWM_TERM_GHOSTTY :
-            [command localizedCaseInsensitiveContainsString:@"com.apple.Terminal"] ? HWM_TERM_APPLE : HWM_TERM_UNKNOWN;
-        token=hwm_terminal_expect(space,hwm_planes_display_of(space),hwm_now(),app);
-    }
+    HWMTerminalApp app=[command localizedCaseInsensitiveContainsString:@"ghostty"] ? HWM_TERM_GHOSTTY :
+        [command localizedCaseInsensitiveContainsString:@"com.apple.Terminal"] ? HWM_TERM_APPLE : HWM_TERM_UNKNOWN;
+    struct view *view=hwm_view();
+    struct window *opener=window_manager_find_window(&g_window_manager,g_window_manager.focused_window_id);
+    if(!view || view->sid!=space || !hwm_plane_window_selectable(view,opener) ||
+       hwm_close_area(opener,hwm_screen(view))<=0) opener=NULL;
+    uint64_t token=hwm_terminal_expect(space,hwm_planes_display_of(space),hwm_now(),app,opener);
     hwm_run_command(command,true,token);
 }
 #include "overview_runtime.m"

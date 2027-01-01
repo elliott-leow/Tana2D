@@ -1,4 +1,5 @@
 static bool hwm_close_recover_scroll;
+static double hwm_close_target_added;
 
 static double hwm_close_area(struct window *w,CGRect screen)
 {
@@ -41,16 +42,31 @@ static void hwm_close_prepare(struct window *window,bool whole_app)
         double d=hypot(w->strip_world_x+w->strip_width*.5-cx,w->strip_world_y+w->strip_height*.5-cy);
         if(area>shown+1 || (fabs(area-shown)<=1 && d<distance)) { best=w; distance=d; shown=area; }
     }
+    // A newly launched terminal can fill the viewport or land in an empty
+    // row. Only then may we go back to the window it was opened from.
+    // Never pull a panned-away terminal or another display into focus.
+    bool return_to_opener=false;
+    if(!best && window->strip_launch_opener && window->strip_launch_space==view->sid &&
+       !window->strip_offscreen && hwm_close_area(window,screen)>0 &&
+       hwm_plane_scale==1 && !atomic_load(&hwm_workspace_browsing)) {
+        struct window *opener=window_manager_find_window(&g_window_manager,window->strip_launch_opener);
+        if(hwm_plane_window_available(opener) && opener!=window &&
+           opener->application->pid==window->strip_launch_opener_pid && opener->strip_added==window->strip_launch_opener_added &&
+           (!whole_app || opener->application!=window->application) && hwm_shelf_of(opener)==hwm_shelf &&
+           view_find_window_node(view,opener->id)) {
+            best=opener; return_to_opener=true;
+        }
+    }
     if(hwm_close_target==window->id) hwm_close_source=hwm_close_target=0;
     if(best) {
         hwm_close_source=window->id; hwm_close_target=best->id; hwm_close_time=hwm_now();
         hwm_close_space=view->sid; hwm_close_pid=best->application->pid;
+        hwm_close_target_added=best->strip_added;
         hwm_close_generation=atomic_load(&hwm_close_input);
         // A sibling may already have received focus and started a reveal.
-        // Only that race can justify recovering a now offscreen candidate.
         struct window *focused=window_manager_find_window(&g_window_manager,g_window_manager.focused_window_id);
-        hwm_close_recover_scroll=just_lost_focus && focused && focused!=window && focused!=best &&
-            focused->application==window->application && (view->strip_scrolling || hwm_plane_y_scrolling);
+        hwm_close_recover_scroll=return_to_opener || (just_lost_focus && focused && focused!=window && focused!=best &&
+            focused->application==window->application && (view->strip_scrolling || hwm_plane_y_scrolling));
         hwm_hold_focus(); hwm_wake();
     }
 }
@@ -71,7 +87,7 @@ static bool hwm_close_tick(struct view *view,double now)
     if(hwm_close_source || now-hwm_close_time<=.04) return true;
     struct window *w=window_manager_find_window(&g_window_manager,hwm_close_target);
     hwm_close_target=0;
-    if(!hwm_plane_window_available(w) || w->application->pid!=hwm_close_pid ||
+    if(!hwm_plane_window_available(w) || w->application->pid!=hwm_close_pid || w->strip_added!=hwm_close_target_added ||
        !view_find_window_node(view,w->id) || hwm_shelf_of(w)!=hwm_shelf) return false;
     bool visible=!w->strip_offscreen && hwm_close_area(w,hwm_screen(view))>0;
     bool can_reveal=hwm_plane_scale==1 && !atomic_load(&hwm_workspace_browsing);

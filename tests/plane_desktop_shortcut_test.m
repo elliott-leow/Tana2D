@@ -5,7 +5,6 @@
 #include "../src/tana_config.m"
 #include "../src/plane_commands.h"
 #include "../src/plane_shortcuts.h"
-#include "../src/plane_terminal.h"
 #include "../src/plane_displays.h"
 
 struct application { pid_t pid; };
@@ -13,9 +12,12 @@ struct window {
     struct application *application;
     uint32_t id,strip_launch_display;
     uint64_t strip_launch_space;
-    double strip_added;
+    double strip_added,strip_launch_opener_added;
+    uint32_t strip_launch_opener;
+    pid_t strip_launch_opener_pid;
     bool strip_placed,strip_initialized;
 };
+#include "../src/plane_terminal.h"
 struct view { uint64_t sid; int layout; };
 enum { VIEW_STRIP=1 };
 static HWMDisplayPlanes hwm_planes;
@@ -54,7 +56,8 @@ static void test_terminal_during_pan(void)
     struct application app={91};
     struct window w={.application=&app,.id=311,.strip_added=4.2};
     admitted=&w;
-    hwm_terminal_expect(1,1,4,HWM_TERM_GHOSTTY);
+    struct window opener={.id=37,.application=&app,.strip_added=1.2};
+    hwm_terminal_expect(1,1,4,HWM_TERM_GHOSTTY,&opener);
     arriving_bundle=@"org.mozilla.firefox";
     hwm_terminal_admit(&w);
     assert(horizontal_destination(&w,28)==28 && !moved_to);
@@ -63,8 +66,9 @@ static void test_terminal_during_pan(void)
     transient=true; hwm_terminal_admit(&w); transient=false;
     assert(!w.strip_launch_space);
     hwm_terminal_admit(&w);
+    assert(w.strip_launch_opener==37 && w.strip_launch_opener_pid==91 && w.strip_launch_opener_added==1.2);
     assert(horizontal_destination(&w,28)==1 && moved_to==1 && hwm_space==28);
-    hwm_terminal_expect(28,2,4.8,HWM_TERM_GHOSTTY);
+    hwm_terminal_expect(28,2,4.8,HWM_TERM_GHOSTTY,NULL);
     hwm_terminal_admit(&w);
     assert(horizontal_destination(&w,1)==1 && hwm_space==28 && hwm_terminal_count==1);
     assert(hwm_terminal_take(arriving_bundle,5).space==28);
@@ -77,19 +81,19 @@ static void test_terminal_during_pan(void)
     assert(hwm_terminal_present_deferred() && hwm_space==1 && presented==1);
     assert(!hwm_terminal_present_deferred());
     hwm_space=28; w.strip_placed=false; can_switch=false;
-    w.strip_launch_space=0; hwm_terminal_expect(1,1,4,HWM_TERM_GHOSTTY); hwm_terminal_admit(&w);
+    w.strip_launch_space=0; hwm_terminal_expect(1,1,4,HWM_TERM_GHOSTTY,NULL); hwm_terminal_admit(&w);
     assert(horizontal_destination(&w,28)==1);
     ++app.pid; w.strip_placed=true; can_switch=true;
     assert(!hwm_terminal_present_deferred() && hwm_space==28);
     w.strip_placed=false;
-    w.strip_launch_space=0; hwm_terminal_expect(1,1,4,HWM_TERM_GHOSTTY); hwm_terminal_admit(&w);
+    w.strip_launch_space=0; hwm_terminal_expect(1,1,4,HWM_TERM_GHOSTTY,NULL); hwm_terminal_admit(&w);
     move_ok=false;
     assert(horizontal_destination(&w,28)==28 && hwm_space==28);
     move_ok=true; visible=false;
-    w.strip_launch_space=0; hwm_terminal_expect(1,1,4,HWM_TERM_GHOSTTY); hwm_terminal_admit(&w);
+    w.strip_launch_space=0; hwm_terminal_expect(1,1,4,HWM_TERM_GHOSTTY,NULL); hwm_terminal_admit(&w);
     assert(horizontal_destination(&w,28)==28 && hwm_space==28);
     visible=true;
-    w.strip_launch_space=0; hwm_terminal_expect(1,1,4,HWM_TERM_GHOSTTY); hwm_terminal_admit(&w);
+    w.strip_launch_space=0; hwm_terminal_expect(1,1,4,HWM_TERM_GHOSTTY,NULL); hwm_terminal_admit(&w);
     assert(horizontal_destination(&w,28)==1 && hwm_space==1);
     admitted=NULL;
 }
@@ -328,27 +332,27 @@ int main(void)
         assert([resolve(36,cmd) isEqual:@"browser"]);
         load(@"{\"exec\":{\"cmd+return\":\"echo test\"}}");
         assert([resolve(36,cmd) isEqual:@"exec:echo test"]);
-        hwm_terminal_expect(28,2,1,HWM_TERM_GHOSTTY);
-        hwm_terminal_expect(1,1,1.1,HWM_TERM_GHOSTTY);
+        hwm_terminal_expect(28,2,1,HWM_TERM_GHOSTTY,NULL);
+        hwm_terminal_expect(1,1,1.1,HWM_TERM_GHOSTTY,NULL);
         assert(!hwm_terminal_take(@"org.mozilla.firefox",1.3).space);
         HWMTerminalRequest first=hwm_terminal_take(@"com.mitchellh.ghostty",1.4);
         assert(first.space==28 && first.display==2);
         assert(hwm_terminal_take(@"com.mitchellh.ghostty",1.55).space==1);
         assert(!hwm_terminal_pending(1.6));
-        hwm_terminal_expect(1,1,2,HWM_TERM_GHOSTTY);
+        hwm_terminal_expect(1,1,2,HWM_TERM_GHOSTTY,NULL);
         assert(!hwm_terminal_take(@"com.mitchellh.ghostty",7.1).space);
-        uint64_t canceled=hwm_terminal_expect(28,2,8,HWM_TERM_GHOSTTY);
-        uint64_t accepted=hwm_terminal_expect(1,1,8.1,HWM_TERM_GHOSTTY);
+        uint64_t canceled=hwm_terminal_expect(28,2,8,HWM_TERM_GHOSTTY,NULL);
+        uint64_t accepted=hwm_terminal_expect(1,1,8.1,HWM_TERM_GHOSTTY,NULL);
         hwm_terminal_cancel(canceled);
         assert(hwm_terminal_take(@"com.mitchellh.ghostty",8.2).token==accepted);
-        hwm_terminal_expect(1,1,9,HWM_TERM_GHOSTTY);
+        hwm_terminal_expect(1,1,9,HWM_TERM_GHOSTTY,NULL);
         hwm_terminal_cancel(accepted);
         assert(hwm_terminal_take(@"com.mitchellh.ghostty",9.2).space==1);
         assert([hwm_terminal_default(true) hasSuffix:@"com.mitchellh.ghostty"]);
         assert([hwm_terminal_default(false) hasSuffix:@"com.apple.Terminal"]);
-        assert(!hwm_terminal_expect(1,1,10,HWM_TERM_UNKNOWN));
-        hwm_terminal_expect(28,2,10,HWM_TERM_APPLE);
-        hwm_terminal_expect(1,1,10.1,HWM_TERM_GHOSTTY);
+        assert(!hwm_terminal_expect(1,1,10,HWM_TERM_UNKNOWN,NULL));
+        hwm_terminal_expect(28,2,10,HWM_TERM_APPLE,NULL);
+        hwm_terminal_expect(1,1,10.1,HWM_TERM_GHOSTTY,NULL);
         assert(hwm_terminal_take(@"com.mitchellh.ghostty",10.2).space==1);
         assert(!hwm_terminal_take(@"com.mitchellh.ghostty",10.3).space);
         assert(hwm_terminal_take(@"com.apple.Terminal",10.4).space==28);
