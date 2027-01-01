@@ -86,6 +86,20 @@ class PackagingTests(unittest.TestCase):
             self.assertNotEqual(stale.returncode, 0)
             self.assertIn("source version 2.3.18", stale.stderr)
             self.assertEqual(plistlib.loads((root / "build/Tana2D.app/Contents/Info.plist").read_bytes()), info)
+    def test_no_open_never_runs_the_installed_executable(self):
+        with tempfile.TemporaryDirectory() as raw:
+            home = Path(raw)
+            source = self.fixture(home)
+            binary = source / "Contents/MacOS/tana2d"
+            binary.write_text('#!/bin/sh\ntouch "$HOME/was-run"\n')
+            destination = home / "Applications/Tana2D.app"
+            destination.parent.mkdir()
+            env = os.environ | {"HOME":str(home), "TANA2D_APP_SOURCE":str(source), "TANA2D_PACKAGE_SCRIPT":"/usr/bin/true"}
+            result = subprocess.run([str(INSTALL),"--destination",str(destination),"--no-open"],env=env,text=True,capture_output=True)
+            self.assertEqual(result.returncode,0,result.stderr)
+            self.assertTrue((destination / "Contents/MacOS/tana2d").exists())
+            self.assertFalse((home / "was-run").exists())
+
     def test_installer_rejects_non_app_destination(self):
         result = subprocess.run([str(INSTALL), "--destination", "/tmp/Tana2D", "--no-open"], text=True, capture_output=True)
         self.assertEqual(result.returncode, 64); self.assertIn("must end in .app", result.stderr)

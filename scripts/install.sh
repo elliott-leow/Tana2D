@@ -102,11 +102,3 @@ if [ "$no_open" -eq 0 ] && [ -n "$pids" ] && [ -e "$backup" ]; then
     fi
 fi
 installed=1; rm -rf "$backup"; printf '%s\n' "installed $destination"
-# A normal launch applies these once during startup. Do not run two
-# preference writers concurrently on a clean install.
-case "$no_open:$destination" in
-    1:/Applications/*.app|1:"$HOME"/Applications/*.app)
-        if ! "$destination/Contents/MacOS/tana2d" --apply-desktop-preferences; then
-            printf '%s\n' "install.sh: could not update desktop preferences. Retry in Tana2D Settings." >&2
-        fi ;;
-esac

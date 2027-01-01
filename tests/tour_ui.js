@@ -66,7 +66,11 @@
     style = "keyboard";
     show("tour1", {soft:true});
     const outgoing = plane;
+    const saved = st;
+    st = {...st, step:"ready", startup:true, desktop:{initialized:false}};
     show("done", {soft:true});
+    verify(document.getElementById("body").textContent.includes("macOS desktop"), "explain desktop changes before starting");
+    st = saved;
     show("tour3", {soft:true});
     verify(plane.el !== outgoing.el && plane.el.closest(".scene")===document.querySelector("#stage").lastElementChild,
       "tour remounted on an outgoing scene");

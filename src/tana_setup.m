@@ -1072,8 +1072,6 @@ static NSString *tana_other_manager_name(NSDictionary *s)
 static BOOL tana_prepare_startup(BOOL force,BOOL preview)
 {
     [NSApplication sharedApplication];
-    if(!preview && !tana_installed_desktop_preferences())
-        NSLog(@"Tana2D could not update desktop preferences. Retry in General settings.");
     if(!force && AXIsProcessTrusted() && [[NSFileManager defaultManager] isExecutableFileAtPath:TanaHelperPath]) {
         // Login Items can launch before the desktop is unlocked. Keep the app
         // responsive and wait before touching the Dock or presenting setup.

@@ -34,6 +34,18 @@ int main(void) { @autoreleasepool {
     assert([tana_dp_status(domain,book)[@"changed"] boolValue]);
     assert(tana_dp_restore(domain,book));
     assert(tana_dp_read(domain,wall)==nil);
+    /* A corrupt snapshot must not cause a partial apply or a write to
+     * an unrelated macOS preference, even when its format looks valid. */
+    NSString *other=@"UnrelatedPreference";
+    tana_dp_write(domain,other,@NO); assert(tana_dp_sync(domain));
+    NSDictionary *unexpected=@{other:@{@"active":@YES,@"present":@YES,@"value":@YES}};
+    tana_dp_write(book,TanaDesktopPreferencesRecordsKey,unexpected); assert(tana_dp_sync(book));
+    assert([tana_dp_status(domain,book)[@"invalid"] boolValue]);
+    assert(!tana_dp_apply(domain,book,15,YES));
+    assert(!tana_dp_restore(domain,book));
+    assert([tana_dp_read(domain,other) isEqual:@NO] && !tana_dp_read(domain,wall));
+    assert([tana_dp_read(book,TanaDesktopPreferencesRecordsKey) isEqual:unexpected]);
+    tana_dp_write(domain,other,nil);
     /* Malformed records are neither interpreted nor silently replaced. */
     NSDictionary *bad=@{wall:@{@"active":@[]}};
     tana_dp_write(book,TanaDesktopPreferencesRecordsKey,bad); assert(tana_dp_sync(book));

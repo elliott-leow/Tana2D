@@ -673,7 +673,10 @@ function screens() {
       primary:{label:"Next", go:"done", pulse:tourDone.jump}, secondary:{label:"Back", go:"tour2"}}),
     done: () => ({scene:"done", eyebrow: s.step === "ready" ? `<span class="check">✓</span> All set` : "Almost",
       title: s.step === "ready" ? "Tana2D is ready" : "One step left",
-      body: s.step === "ready" ? "Your windows will spread out onto the canvas. Choose <b>Quit and restore windows</b> in the command palette to put them back." : "Something still needs your attention before Tana2D can start.",
+      body: s.step !== "ready" ? "Something still needs your attention before Tana2D can start." :
+        s.startup && !s.desktop?.initialized && !s.desktop?.invalid ?
+          "Starting arranges your windows, limits wallpaper clicks to Stage Manager and turns off Mac edge tiling where available. Undo these settings in <b>General → macOS desktop</b>." :
+          "Choose <b>Quit and restore windows</b> in the command palette to put your windows back.",
       extra: s.step === "ready" ? cheatSheet() : "",
       primary: s.step === "ready" ? (s.startup ? {label:"Start Tana2D", act:"start"} : {label:"Back to Settings", go:"settings"}) : {label:"Fix It", go:"next"}}),
   };

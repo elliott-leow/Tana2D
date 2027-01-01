@@ -43,17 +43,26 @@ static BOOL tana_dp_record_valid(id record)
     if (!tana_dp_bool(record[@"present"])) return NO;
     return ![record[@"present"] boolValue] || record[@"value"]!=nil;
 }
+static BOOL tana_dp_records_valid(id records)
+{
+    if (!records) return YES;
+    if (![records isKindOfClass:NSDictionary.class]) return NO;
+    // Include every key ever managed, including on a newer OS.
+    NSArray *known = tana_dp_keys(15);
+    for (NSString *key in records)
+        if (![known containsObject:key] || !tana_dp_record_valid(records[key])) return NO;
+    return YES;
+}
 /* Internal domain-parameterized implementation also allows isolated tests. */
 static BOOL tana_dp_apply(NSString *domain, NSString *book, NSInteger major, BOOL explicitReapply)
 {
     if (!tana_dp_sync(domain) || !tana_dp_sync(book)) return NO;
     id saved = tana_dp_read(book, TanaDesktopPreferencesRecordsKey);
-    if (saved && ![saved isKindOfClass:[NSDictionary class]]) return NO;
+    if (!tana_dp_records_valid(saved)) return NO;
     NSMutableDictionary *records = saved ? [saved mutableCopy] : [[NSMutableDictionary alloc] init];
     BOOL ok = YES;
     for (NSString *key in tana_dp_keys(major)) {
         id oldRecord = records[key];
-        if (oldRecord && !tana_dp_record_valid(oldRecord)) { ok = NO; continue; }
         if (!explicitReapply && oldRecord) continue;
         if (CFPreferencesAppValueIsForced((CFStringRef)key, (CFStringRef)domain)) continue;
         id current = tana_dp_read(domain, key);
@@ -76,12 +85,11 @@ static BOOL tana_dp_restore(NSString *domain, NSString *book)
     if (!tana_dp_sync(domain) || !tana_dp_sync(book)) return NO;
     id saved = tana_dp_read(book, TanaDesktopPreferencesRecordsKey);
     if (!saved) return YES;
-    if (![saved isKindOfClass:[NSDictionary class]]) return NO;
+    if (!tana_dp_records_valid(saved)) return NO;
     NSMutableDictionary *records = [saved mutableCopy];
     BOOL ok = YES;
     for (NSString *key in [records allKeys]) {
         id record = records[key];
-        if (!tana_dp_record_valid(record)) { ok = NO; continue; }
         if (![record[@"active"] boolValue]) continue;
         if (CFPreferencesAppValueIsForced((CFStringRef)key, (CFStringRef)domain)) { ok = NO; continue; }
         id current = tana_dp_read(domain, key);
@@ -103,12 +111,11 @@ static NSDictionary *tana_dp_status(NSString *domain, NSString *book)
 {
     BOOL synced = tana_dp_sync(domain) && tana_dp_sync(book);
     id records = tana_dp_read(book, TanaDesktopPreferencesRecordsKey);
-    BOOL invalid = !synced || (records && ![records isKindOfClass:[NSDictionary class]]);
-    if (![records isKindOfClass:[NSDictionary class]]) records = @{};
+    BOOL invalid = !synced || !tana_dp_records_valid(records);
+    if (invalid || !records) records = @{};
     BOOL active = NO, changed = NO;
     for (NSString *key in records) {
         id record = records[key];
-        if (!tana_dp_record_valid(record)) { invalid = YES; continue; }
         if (![record[@"active"] boolValue]) continue;
         active = YES;
         if (![tana_dp_read(domain, key) isEqual:@NO]) changed = YES;

@@ -3573,6 +3573,10 @@ static void horizontal_begin(void)
     hwm_backend_ok = scripting_addition_request_handshake(helper_version,sizeof(helper_version),&helper_attributes) &&
                      tana_backend_compatible(helper_version,helper_attributes);
     if (!hwm_backend_ok) error("Tana2D: window helper is unavailable; no windows were moved. Open Tana2D Setup & Settings to reconnect.\n");
+    // Setup may be cancelled or blocked on this Mac. Only a working
+    // session should make the one-time desktop adjustments.
+    if(!tana_installed_desktop_preferences())
+        NSLog(@"Tana2D could not update desktop preferences. Retry in General settings.");
     hwm_config_begin();
     hwm_ready = true;
     hwm_planes_refresh(); // One plane per display, hwm_space's live.

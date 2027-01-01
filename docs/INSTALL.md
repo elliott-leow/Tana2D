@@ -49,10 +49,10 @@ the downloaded repository run:
 
 This builds, packages, installs `/Applications/Tana2D.app`, and opens setup.
 `--destination "$HOME/Applications/Tana2D.app"` selects another existing parent
-folder. `--no-open` installs without launching. `--no-build` reuses `build/tana2d`.
+folder. `--no-open` installs without launching or changing desktop preferences. `--no-build` reuses `build/tana2d`.
 No `sudo`, package manager, or session script is needed for this step. If the
 Applications folder is not writable, the script tells you to copy the built app
-with Finder. Existing unrelated applications are never replaced. When updating a running copy at the destination, the installer asks it to shut down and restore its windows before replacement.
+with Finder. Existing unrelated applications are never replaced. When updating a running copy at the destination, the installer asks it to shut down and restore its windows before replacement. It retains the previous bundle through launch and rolls back if the replacement exits immediately.
 
 For development without installing:
 
@@ -139,8 +139,8 @@ that simply opens Tana2D, without running yabai.
 
 ## macOS desktop settings
 
-The installer adjusts the current user's macOS desktop preferences. A copy
-installed through Finder makes these changes on first launch from Applications.
+The installed app adjusts the current user’s desktop preferences once, when
+window management starts. Opening or cancelling setup leaves them alone.
 Wallpaper clicks reveal the desktop only in Stage Manager. On macOS 15 or later,
 dragging windows to screen edges or the menu bar and holding Option while
 dragging no longer invoke macOS tiling. macOS can take time to apply these changes.
@@ -150,7 +150,6 @@ saved before Tana2D changed them. If you changed a setting afterward, Restore
 leaves your newer value alone. **Apply** turns off these behaviors again and
 saves the current values for a later restore. Use **Restore** before removing
 Tana2D if you want the previous behavior back.
-Restore them before removing the app if you want the earlier values back.
 
 ## Remove Tana2D
 

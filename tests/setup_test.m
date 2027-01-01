@@ -288,6 +288,7 @@ int main(void)
             [[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:@"build/setup-preview.png" atomically:YES]; shot=YES; }];
         while(!shot) [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.05]];
         [setup close:nil];
+        (void)tana_installed_desktop_preferences;
         (void)tana_prepare_startup;
         puts("setup policy, step order, preferences, and setup page tests passed");
     }
