@@ -485,8 +485,7 @@ static EVENT_HANDLER(APPLICATION_FRONT_SWITCHED)
         uint64_t psn_sid = process_manager_active_space_for_psn(application->connection);
 
         uint64_t last_cmd_tab_time = __atomic_load_n(&__last_cmd_tab_time, __ATOMIC_RELAXED);
-        float dt = ((float) read_os_timer() - last_cmd_tab_time) * (1000.0f / (float)read_os_freq());
-        if (dt > 1500.0f) {
+        if (input_event_age_ns(read_os_timer(), last_cmd_tab_time) > 1500ULL * NSEC_PER_MSEC) {
             CFTypeRef dummy = NULL;
             AXUIElementCopyAttributeValue(application->ref, CFSTR("__fence"), &dummy);
         }
@@ -1520,8 +1519,7 @@ static EVENT_HANDLER(MOUSE_DRAGGED)
         }
     } else if (g_mouse_state.current_action == MOUSE_MODE_RESIZE) {
         uint64_t event_time = read_os_timer();
-        float dt = ((float) event_time - g_mouse_state.last_moved_time) * (1000.0f / (float)read_os_freq());
-        if (dt < 67.67f) goto out;
+        if (input_event_age_ns(event_time, g_mouse_state.last_moved_time) < 67670ULL * NSEC_PER_USEC) goto out;
 
         int dx = point.x - g_mouse_state.down_location.x;
         int dy = point.y - g_mouse_state.down_location.y;
@@ -1619,8 +1617,7 @@ static EVENT_HANDLER(MOUSE_MOVED)
 
     if (__atomic_load_n(&__pending_gesture, __ATOMIC_RELAXED)) goto out;
     uint64_t last_gesture_time = __atomic_load_n(&__last_gesture_time, __ATOMIC_RELAXED);
-    float dt = ((float) read_os_timer() - last_gesture_time) * (1000.0f / (float)read_os_freq());
-    if (dt < 120.0f) goto out;
+    if (input_event_age_ns(read_os_timer(), last_gesture_time) < 120ULL * NSEC_PER_MSEC) goto out;
 
     if (!horizontal_hover_allowed(point)) goto out;
     uint64_t section = event_section_begin();

@@ -4,15 +4,6 @@
 #define HORIZONTAL_EVENT_MASK ((1u << 29) | (1u << kCGEventScrollWheel) | (1u << kCGEventKeyDown) | (1u << kCGEventKeyUp) | \
                                (1u << kCGEventOtherMouseDown) | (1u << kCGEventOtherMouseDragged) | (1u << kCGEventOtherMouseUp))
 
-#define MOUSE_EVENT_MASK_FFM HORIZONTAL_EVENT_MASK | (1 << kCGEventMouseMoved) | \
-                             (1 << kCGEventLeftMouseDown) | \
-                             (1 << kCGEventLeftMouseUp) | \
-                             (1 << kCGEventLeftMouseDragged) | \
-                             (1 << kCGEventRightMouseDown) | \
-                             (1 << kCGEventRightMouseUp) | \
-                             (1 << kCGEventRightMouseDragged) | \
-                             (1 << /* kCGSEventDockControl */ 30)
-
 /* Pointer location on monitor crossings is independent of hover focus. */
 #define MOUSE_EVENT_MASK     HORIZONTAL_EVENT_MASK | (1 << kCGEventMouseMoved) | (1 << kCGEventLeftMouseDown) | \
                              (1 << kCGEventLeftMouseUp) | \
@@ -21,6 +12,17 @@
                              (1 << kCGEventRightMouseUp) | \
                              (1 << kCGEventRightMouseDragged) | \
                              (1 << /* kCGSEventDockControl */ 30)
+
+/* Focus mode only changes event handling. Both modes need identical
+ * delivery, including the matching key/button releases. */
+#define MOUSE_EVENT_MASK_FFM MOUSE_EVENT_MASK
+
+/* read_os_timer returns nanoseconds. Subtract before any conversion so
+ * multi-day uptime cannot round away an entire hover cooldown. */
+static inline uint64_t input_event_age_ns(uint64_t now, uint64_t since)
+{
+    return now >= since ? now - since : 0;
+}
 
 #define MOUSE_HANDLER(name) CGEventRef name(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *context)
 

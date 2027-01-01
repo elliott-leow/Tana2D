@@ -17,6 +17,21 @@ enum window_node_child { TEST_WINDOW_NODE_CHILD };
 _Static_assert(((MOUSE_EVENT_MASK_FFM)&SIDE_EVENTS)==SIDE_EVENTS,"Side buttons require all phases with autofocus");
 _Static_assert(((MOUSE_EVENT_MASK)&SIDE_EVENTS)==SIDE_EVENTS,"Side buttons require all phases without autofocus");
 
+_Static_assert((MOUSE_EVENT_MASK_FFM)==(MOUSE_EVENT_MASK),"Changing focus mode must not need another tap");
+
+static void test_focus_cooldown_after_long_uptime(void)
+{
+    const uint64_t start=120ULL*86400*NSEC_PER_SEC;
+    assert(input_event_age_ns(start-1,start)==0);
+    const uint64_t limits[]={67670ULL*NSEC_PER_USEC,120ULL*NSEC_PER_MSEC,1500ULL*NSEC_PER_MSEC};
+    for(size_t i=0;i<sizeof limits/sizeof *limits;i++) {
+        const uint64_t threshold=limits[i];
+        assert(input_event_age_ns(start+threshold-1,start)==threshold-1);
+        assert(input_event_age_ns(start+threshold,start)==threshold);
+        assert(input_event_age_ns(start+threshold+1,start)==threshold+1);
+    }
+}
+
 static CGEventRef mouse_event(CGEventType type, CGMouseButton button)
 {
     CGEventRef event=CGEventCreateMouseEvent(NULL,type,CGPointZero,button);
@@ -72,6 +87,7 @@ static void test_opposite_up_does_not_finish_active_capture(void)
 int main(void)
 {
     @autoreleasepool {
+        test_focus_cooldown_after_long_uptime();
         test_disabled_left_capture_eats_only_late_left_up();
         test_fresh_same_button_down_clears_only_its_stale_fence();
         test_opposite_up_does_not_finish_active_capture();

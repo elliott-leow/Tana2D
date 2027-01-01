@@ -287,31 +287,33 @@ void mouse_state_init(struct mouse_state *state)
 
 bool mouse_handler_begin(struct mouse_state *mouse_state, uint32_t mask)
 {
-    if (mouse_state->handle) return true;
+    if (__atomic_load_n(&mouse_state->handle, __ATOMIC_ACQUIRE)) return true;
 
-    mouse_state->handle = CGEventTapCreate(kCGHIDEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault, mask, mouse_handler, mouse_state);
-    if (!mouse_state->handle) return false;
+    CFMachPortRef tap = CGEventTapCreate(kCGHIDEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault, mask, mouse_handler, mouse_state);
+    if (!tap) return false;
 
-    if (!CGEventTapIsEnabled(mouse_state->handle)) {
-        CFMachPortInvalidate(mouse_state->handle);
-        CFRelease(mouse_state->handle);
+    CFRunLoopSourceRef source = CGEventTapIsEnabled(tap) ? CFMachPortCreateRunLoopSource(NULL, tap, 0) : NULL;
+    if (!source) {
+        CFMachPortInvalidate(tap);
+        CFRelease(tap);
         return false;
     }
 
-    mouse_state->runloop_source = CFMachPortCreateRunLoopSource(NULL, mouse_state->handle, 0);
-    CFRunLoopAddSource(CFRunLoopGetMain(), mouse_state->runloop_source, kCFRunLoopCommonModes);
-
+    mouse_state->runloop_source = source;
+    __atomic_store_n(&mouse_state->handle, tap, __ATOMIC_RELEASE);
+    CFRunLoopAddSource(CFRunLoopGetMain(), source, kCFRunLoopCommonModes);
     return true;
 }
 
 void mouse_handler_end(struct mouse_state *mouse_state)
 {
-    if (!mouse_state->handle) return;
+    CFMachPortRef tap = __atomic_exchange_n(&mouse_state->handle, NULL, __ATOMIC_ACQ_REL);
+    if (!tap) return;
 
-    CGEventTapEnable(mouse_state->handle, false);
-    CFMachPortInvalidate(mouse_state->handle);
+    CGEventTapEnable(tap, false);
+    CFMachPortInvalidate(tap);
     CFRunLoopRemoveSource(CFRunLoopGetMain(), mouse_state->runloop_source, kCFRunLoopCommonModes);
     CFRelease(mouse_state->runloop_source);
-    CFRelease(mouse_state->handle);
-    __atomic_store_n(&mouse_state->handle, NULL, __ATOMIC_RELEASE);
+    mouse_state->runloop_source = NULL;
+    CFRelease(tap);
 }
