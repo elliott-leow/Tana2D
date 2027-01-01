@@ -41,6 +41,8 @@ test:
 	mkdir -p build
 	$(CC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined tests/plane_budget_order_test.c -o build/plane_budget_order_test
 	./build/plane_budget_order_test
+	$(CC) -std=c11 -Wall -Wextra -Werror -fno-objc-arc -fblocks -fsanitize=address,undefined tests/plane_clock_test.m -framework Cocoa -framework QuartzCore -o build/plane_clock_test
+	./build/plane_clock_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined tests/firefox_recovery_test.c -o build/firefox_recovery_test
 	./build/firefox_recovery_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -fno-objc-arc -fsanitize=address,undefined tests/plane_late_restore_test.m -framework Foundation -o build/plane_late_restore_test

@@ -119,7 +119,7 @@ static bool hwm_plane_border_owns(uint32_t id)
 }
 /* Backing scale for the outline and preview surfaces. Set on the main thread
  * when the frame clock starts; a 1x surface looks soft beside Retina windows. */
-static unsigned hwm_surface_scale_generation; // Labels and previews follow the frame clock.
+static _Atomic unsigned hwm_surface_scale_generation; // Labels and previews follow the frame clock.
 /* The focused window can stay on a different display from the pointer. */
 static double hwm_border_pixel(double v,double scale) { return round(v*scale)/scale; }
 static CGRect hwm_border_pixel_rect(CGRect r,double scale)

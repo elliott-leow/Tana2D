@@ -76,8 +76,8 @@ static inline HWMPlaneCamera hwm_plane_camera_mix(HWMPlaneCamera from,HWMPlaneCa
  * whole points make slow motion advance in two-pixel steps. */
 #ifndef HWM_SURFACE_SCALE_DEFINED
 #define HWM_SURFACE_SCALE_DEFINED
-static double hwm_surface_scale=1;
-static inline double hwm_pixel(double v) { return round(v*hwm_surface_scale)/hwm_surface_scale; }
+static _Atomic double hwm_surface_scale=1;
+static inline double hwm_pixel(double v) { double scale=hwm_surface_scale; return round(v*scale)/scale; }
 #endif
 static inline double hwm_plane_project_physical(double world,double camera,double origin,double scale)
 {

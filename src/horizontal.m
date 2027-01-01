@@ -23,10 +23,10 @@ extern volatile uint64_t __last_gesture_time;
 static _Atomic bool hwm_ready, hwm_paused;
 static double hwm_screen_stamp=-10; // Usable-screen cache; reset whenever the display, Dock or menu bar reports a change.
 static _Atomic unsigned hwm_workspace_frame_epoch; // The visible-frame cache (plane_controls.m); bumped with that reset.
-static bool hwm_backend_ok = true;
+static _Atomic bool hwm_backend_ok = true;
 /* The live plane's Space. With several displays each has a plane of its own
  * (plane_displays.m); this is the one whose camera the globals below hold. */
-static uint64_t hwm_space;
+static _Atomic uint64_t hwm_space;
 #include "plane_displays.h"
 static HWMDisplayPlanes hwm_planes;
 static void hwm_planes_refresh(void);
@@ -316,7 +316,7 @@ static uint64_t hwm_tick_late, hwm_frames_dropped, hwm_stalls;
 static double hwm_tick_latency_max_ms, hwm_tick_latency_total_ms, hwm_frame_gap_max_ms, hwm_stall_max_ms;
 static const char *hwm_tick_reason="idle";
 static double hwm_tick_previous; static bool hwm_tick_previous_active;
-static double hwm_drawn_time; // When a frame was last actually drawn.
+static _Atomic double hwm_drawn_time; // When a frame was last actually drawn.
 // Windows under the menu bar (menu_bar_underlap.m).
 static double hwm_underlap_bar_stamp;
 static void hwm_underlap_sync(struct view *view,double now,bool frame);
