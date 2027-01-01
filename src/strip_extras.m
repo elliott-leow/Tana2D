@@ -279,153 +279,7 @@ static bool hwm_fit_visible(struct view *view,bool equal)
     return true;
 }
 
-/* ---- Saved arrangements ------------------------------------------------ */
-
-static NSDictionary *hwm_arrangement_pending; /* applied again as its missing applications open */
-static double hwm_arrangement_until;
-static NSString *hwm_state_path(void);
-static NSString *hwm_bundle(struct window *w);
-
-static NSString *hwm_arrangement_directory(void)
-{
-    return [[hwm_state_path() stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"layouts"];
-}
-static bool hwm_arrangement_name_ok(NSString *name)
-{
-    static NSCharacterSet *unsafe;
-    if(!unsafe) unsafe=[[[NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -_"] invertedSet] retain];
-    return name.length && name.length<=40 && [name rangeOfCharacterFromSet:unsafe].location==NSNotFound && ![name hasPrefix:@" "] && ![name hasSuffix:@" "];
-}
-static NSArray *hwm_arrangement_names(void)
-{
-    NSMutableArray *names=[NSMutableArray array];
-    for(NSString *file in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:hwm_arrangement_directory() error:NULL])
-        if([file.pathExtension isEqual:@"json"] && hwm_arrangement_name_ok(file.stringByDeletingPathExtension)) [names addObject:file.stringByDeletingPathExtension];
-    return [names sortedArrayUsingSelector:@selector(caseInsensitiveCompare:)];
-}
-/* Which applications sit where, and how wide: no window ids and no titles, so
- * an arrangement outlives the windows it was taken from. */
-static bool hwm_arrangement_save(NSString *name)
-{
-    struct view *view=hwm_view();
-    if(!view || !hwm_arrangement_name_ok(name)) return false;
-    double viewport=hwm_bounds(view).size.width;
-    NSMutableArray *strips=[NSMutableArray array];
-    for(int shelf=0;shelf<=hwm_shelf_last(view);shelf++) {
-        NSMutableArray *columns=[NSMutableArray array]; uint64_t last=0; NSMutableArray *rows=nil;
-        for(struct window_node *n=window_node_find_first_leaf(view->root);n;n=window_node_find_next_leaf(n)) for(int i=0;i<n->window_count;i++) {
-            struct window *w=window_manager_find_window(&g_window_manager,n->window_list[i]);
-            NSString *bundle=w && !w->strip_close_ghost && hwm_shelf_of(w)==shelf ? hwm_bundle(w) : nil;
-            if(!bundle.length) continue;
-            uint64_t column=hwm_column_of(w);
-            if(!rows || column!=last) {
-                rows=[NSMutableArray array]; last=column;
-                [columns addObject:@{@"width":@(w->strip_full_width ? 1 : fmax(.05,fmin(1,w->strip_width/viewport))),
-                                     @"tabbed":hwm_workflow_tab(hwm_workflow_column(w)) ? @YES : @NO,@"windows":rows}];
-            }
-            [rows addObject:@{@"app":bundle,@"weight":@(w->strip_weight>0 ? w->strip_weight : 1)}];
-        }
-        [strips addObject:@{@"columns":columns}];
-    }
-    NSData *data=[NSJSONSerialization dataWithJSONObject:@{@"version":@1,@"strips":strips} options:NSJSONWritingPrettyPrinted error:NULL];
-    NSString *directory=hwm_arrangement_directory(), *path=[[directory stringByAppendingPathComponent:name] stringByAppendingPathExtension:@"json"];
-    [[NSFileManager defaultManager] createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions:@0700} error:NULL];
-    if(!data || ![data writeToFile:path options:NSDataWritingAtomic error:NULL]) return false;
-    [[NSFileManager defaultManager] setAttributes:@{NSFilePosixPermissions:@0600} ofItemAtPath:path error:NULL];
-    return true;
-}
-/* Put the windows that are open into the saved places, by application. What
- * the arrangement does not mention keeps its order after what it does. Returns
- * the applications that had no window to give. */
-static NSArray *hwm_arrangement_apply(NSDictionary *spec)
-{
-    struct view *view=hwm_view();
-    NSArray *strips=[spec[@"strips"] isKindOfClass:[NSArray class]] ? spec[@"strips"] : nil;
-    if(!view || !strips) return nil;
-    size_t capacity=0, count=0, placed=0;
-    for(struct window_node *n=window_node_find_first_leaf(view->root);n;n=window_node_find_next_leaf(n)) capacity+=n->window_count;
-    struct window **tiles=calloc(capacity ? capacity : 1,sizeof(*tiles)); uint32_t *order=calloc(capacity ? capacity : 1,sizeof(*order));
-    bool *used=calloc(capacity ? capacity : 1,sizeof(*used));
-    NSMutableArray *bundles=[NSMutableArray array], *missing=[NSMutableArray array];
-    if(!tiles || !order || !used) { free(tiles); free(order); free(used); return nil; }
-    for(struct window_node *n=window_node_find_first_leaf(view->root);n;n=window_node_find_next_leaf(n)) for(int i=0;i<n->window_count;i++) {
-        struct window *w=window_manager_find_window(&g_window_manager,n->window_list[i]);
-        if(!w || w->strip_close_ghost) continue;
-        tiles[count++]=w; [bundles addObject:hwm_bundle(w) ?: @""];
-    }
-    double viewport=hwm_bounds(view).size.width, now=hwm_now();
-    for(NSUInteger shelf=0;shelf<strips.count && shelf<HWM_SHELVES;shelf++) {
-        NSArray *columns=[strips[shelf] isKindOfClass:[NSDictionary class]] ? strips[shelf][@"columns"] : nil;
-        if(![columns isKindOfClass:[NSArray class]]) continue;
-        for(NSDictionary *column in columns) {
-            if(![column isKindOfClass:[NSDictionary class]] || ![column[@"windows"] isKindOfClass:[NSArray class]]) continue;
-            double fraction=[column[@"width"] isKindOfClass:[NSNumber class]] ? [column[@"width"] doubleValue] : .5;
-            struct window *first=NULL;
-            for(NSDictionary *row in column[@"windows"]) {
-                NSString *app=[row isKindOfClass:[NSDictionary class]] && [row[@"app"] isKindOfClass:[NSString class]] ? row[@"app"] : nil;
-                if(!app) continue;
-                // A window already on that strip is preferred to one fetched from another.
-                size_t pick=count;
-                for(int pass=0;pass<2 && pick==count;pass++) for(size_t i=0;i<count;i++)
-                    if(!used[i] && [bundles[i] isEqual:app] && (pass || hwm_shelf_of(tiles[i])==(int)shelf)) { pick=i; break; }
-                if(pick==count) { [missing addObject:app]; continue; }
-                struct window *w=tiles[pick]; used[pick]=true; order[placed++]=w->id;
-                if(!first) first=w;
-                hwm_shelf_assign(view,w,(int)shelf,now);
-                hwm_workflow_clear_tab(hwm_workflow_column(w));
-                w->strip_column=first->id; w->strip_full_width=false;
-                w->strip_width=fmax(160,fmin(1,fmax(.05,isfinite(fraction) ? fraction : .5))*viewport);
-                double weight=[row[@"weight"] isKindOfClass:[NSNumber class]] ? [row[@"weight"] doubleValue] : 1;
-                w->strip_weight=isfinite(weight) && weight>0 ? weight : 1;
-            }
-            if(first && [column[@"tabbed"] isKindOfClass:[NSNumber class]] && [column[@"tabbed"] boolValue]) hwm_workflow_set_tab(first->id,hwm_workflow_identity(first));
-        }
-    }
-    for(size_t i=0;i<count;i++) if(!used[i]) order[placed++]=tiles[i]->id;
-    struct window_node *slot=window_node_find_first_leaf(view->root);
-    for(size_t i=0;i<placed && slot;i++) {
-        struct window_node *found=view_find_window_node(view,order[i]);
-        if(!found) continue;
-        if(found!=slot) window_node_swap_window_list(found,slot);
-        slot=window_node_find_next_leaf(slot);
-    }
-    free(tiles); free(order); free(used);
-    hwm_layout(view,true);
-    hwm_scroll(view,0,true);
-    for(int shelf=0;shelf<HWM_SHELVES;shelf++) if(shelf!=hwm_shelf) hwm_shelf_offsets[shelf]=0;
-    hwm_state_pending=true;
-    return missing;
-}
-static bool hwm_arrangement_load(NSString *name)
-{
-    if(!hwm_arrangement_name_ok(name)) return false;
-    NSData *data=[NSData dataWithContentsOfFile:[[hwm_arrangement_directory() stringByAppendingPathComponent:name] stringByAppendingPathExtension:@"json"]];
-    id spec=data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
-    if(![spec isKindOfClass:[NSDictionary class]]) return false;
-    hwm_undo_capture();
-    NSArray *missing=hwm_arrangement_apply(spec);
-    if(!missing) return false;
-    [hwm_arrangement_pending release]; hwm_arrangement_pending=nil;
-    NSMutableSet *started=[NSMutableSet set];
-    for(NSString *app in missing) {
-        // One launch per application; a second window of it is the application's to open.
-        if([started containsObject:app] || !hwm_bundle_safe(app)) continue;
-        [started addObject:app];
-        if(![NSRunningApplication runningApplicationsWithBundleIdentifier:app].count) hwm_spawn([NSString stringWithFormat:@"open -b '%@'",app]);
-    }
-    if(missing.count) { hwm_arrangement_pending=[spec retain]; hwm_arrangement_until=hwm_now()+30; }
-    hwm_hud(missing.count ? [NSString stringWithFormat:@"Layout “%@” — waiting for %lu window%@",name,(unsigned long)missing.count,missing.count==1 ? @"" : @"s"]
-                          : [NSString stringWithFormat:@"Layout “%@”",name]);
-    return true;
-}
-/* A window opened while an arrangement still has empty places. */
-static void hwm_arrangement_window_opened(void)
-{
-    if(!hwm_arrangement_pending) return;
-    if(hwm_now()>hwm_arrangement_until) { [hwm_arrangement_pending release]; hwm_arrangement_pending=nil; return; }
-    NSArray *missing=hwm_arrangement_apply(hwm_arrangement_pending);
-    if(!missing.count) { [hwm_arrangement_pending release]; hwm_arrangement_pending=nil; }
-}
+#include "plane_arrangement.m"
 
 /* ---- Attention --------------------------------------------------------- */
 
@@ -620,10 +474,11 @@ static bool hwm_extras_action(const char *name)
         NSArray *parts=[@(name+5) componentsSeparatedByString:@"\t"];
         hwm_jump(parts[0],parts.count>1 ? parts[1] : nil); return true;
     }
-    if(!strncmp(name,"layout-load:",12)) { if(!hwm_arrangement_load(@(name+12))) hwm_hud(@"No such layout"); return true; }
+    if(!strncmp(name,"layout-load:",12)) { if(!hwm_arrangement_load(@(name+12))) hwm_hud(@"Layout unavailable or invalid"); return true; }
     if(!strncmp(name,"layout-save:",12)) {
         NSString *label=[@(name+12) stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
-        hwm_hud(hwm_arrangement_save(label) ? [NSString stringWithFormat:@"Layout saved as “%@”",label] : @"Layout names use letters, digits, spaces, - and _");
+        if(!hwm_arrangement_name_ok(label)) hwm_hud(@"Layout names use letters, digits, spaces, - and _");
+        else hwm_hud(hwm_arrangement_save(label) ? [NSString stringWithFormat:@"Layout saved as “%@”",label] : @"Could not save layout");
         return true;
     }
     if(hwm_paused || hwm_overview_active || hwm_suspended || !view) return false;

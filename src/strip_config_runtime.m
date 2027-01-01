@@ -300,7 +300,14 @@ static void hwm_apply_rule(struct window *w,bool full,bool late)
     }
     if(full && !rule) w->strip_ruled=!by_title;
     bool tiled=view_find_window_node(view,w->id)!=NULL;
-    if(tiled && !w->strip_placed) { hwm_place_new(view,w,rule); hwm_arrangement_window_opened(); }
+    if(tiled && !w->strip_placed) {
+        // A delayed 2D layout match owns the first placement. Letting ordinary
+        // admission run first moves the camera to a point we immediately discard.
+        bool saved_place=[hwm_arrangement_pending[@"version"] intValue]==2;
+        if(saved_place) hwm_arrangement_window_opened(view,w);
+        if(!w->strip_placed) hwm_place_new(view,w,rule);
+        if(!saved_place) hwm_arrangement_window_opened(view,w);
+    }
     else if(changed && full) hwm_layout(view,true);
 }
 static void hwm_apply_app_rule_now(struct window *w) { hwm_apply_rule(w,true,false); }

@@ -45,6 +45,8 @@ test:
 	./build/plane_values_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -fno-objc-arc -fsanitize=address,undefined tests/plane_state_writer_test.m -framework Cocoa -o build/plane_state_writer_test
 	./build/plane_state_writer_test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Wno-unused-function -fno-objc-arc -fsanitize=address,undefined tests/plane_arrangement_test.m -framework Cocoa -o build/plane_arrangement_test
+	./build/plane_arrangement_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -Wno-unused-function -fsanitize=address,undefined tests/plane_history_test.c -o build/plane_history_test
 	./build/plane_history_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -Wno-unused-function -fsanitize=address,undefined tests/plane_spatial_test.c -o build/plane_spatial_test
