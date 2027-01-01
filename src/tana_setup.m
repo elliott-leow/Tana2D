@@ -509,12 +509,16 @@ static BOOL tana_prepare_configuration(NSString *path, NSError **error)
 @property(nonatomic,retain) NSWindow *window;
 @property(nonatomic,retain) WKWebView *web;
 @property(nonatomic,copy) NSURL *pageURL;
+@property(nonatomic,retain) WKNavigation *pageLoad;
+@property(nonatomic,retain) NSStackView *loadFailure;
+@property(nonatomic) NSTimeInterval loadDeadline;
 @property(nonatomic,retain) NSTimer *timer;
 @property(nonatomic,retain) NSDictionary *lastState, *saveResult, *choiceResult;
 @property(nonatomic,copy) NSString *message;
 @property(nonatomic) BOOL startup,accepted,busy,preview,loaded,reinstallHelper,gathering,refreshAgain,recording;
 + (instancetype)shared;
 - (void)showForStartup:(BOOL)startup preview:(BOOL)preview;
+- (void)loadPage:(id)sender;
 - (NSDictionary *)state;
 - (void)close:(id)sender;
 - (BOOL)setLogin:(BOOL)enabled;
@@ -559,6 +563,49 @@ static NSDictionary *tana_tour_shortcuts(NSDictionary *config)
 
 @implementation TanaSetup
 + (instancetype)shared { static TanaSetup *instance; if(!instance) instance=[TanaSetup new]; return instance; }
+/* A failed page cannot release the shortcut recorder or offer its own
+ * recovery controls. Keep both the error and the retry action in AppKit. */
+- (void)pageFailed
+{
+    self.loaded=self.recording=NO; self.pageURL=nil; self.pageLoad=nil; self.loadDeadline=0;
+    self.web.hidden=YES;
+    if(self.loadFailure) return;
+    NSTextField *title=[NSTextField labelWithString:@"Tana2D couldn’t load Setup & Settings"];
+    title.font=[NSFont boldSystemFontOfSize:20]; title.textColor=NSColor.whiteColor;
+    NSTextField *hint=[NSTextField labelWithString:@"If trying again doesn’t help, reinstall Tana2D and reopen it."];
+    hint.textColor=NSColor.whiteColor;
+    NSButton *retry=[NSButton buttonWithTitle:@"Try Again" target:self action:@selector(loadPage:)];
+    retry.keyEquivalent=@"\r";
+    NSView *content=self.window.contentView;
+    self.loadFailure=[NSStackView stackViewWithViews:@[title,hint,retry]];
+    self.loadFailure.orientation=NSUserInterfaceLayoutOrientationVertical;
+    self.loadFailure.alignment=NSLayoutAttributeCenterX; self.loadFailure.spacing=14;
+    self.loadFailure.translatesAutoresizingMaskIntoConstraints=NO;
+    [content addSubview:self.loadFailure];
+    [NSLayoutConstraint activateConstraints:@[
+        [self.loadFailure.centerXAnchor constraintEqualToAnchor:content.centerXAnchor],
+        [self.loadFailure.centerYAnchor constraintEqualToAnchor:content.centerYAnchor]]];
+    [self.window makeFirstResponder:retry];
+}
+- (void)loadPage:(id)sender
+{
+    (void)sender;
+    self.loaded=self.recording=NO; self.lastState=nil;
+    [self.loadFailure removeFromSuperview]; self.loadFailure=nil;
+    NSURL *page=self.pageURL=tana_setup_page_url();
+    if(!page) { [self pageFailed]; return; }
+    NSURL *folder=page.URLByDeletingLastPathComponent;
+    for(NSString *resource in @[@"settings.js",@"settings.css"]) {
+        if(![NSFileManager.defaultManager isReadableFileAtPath:[folder URLByAppendingPathComponent:resource].path]) {
+            [self pageFailed]; return;
+        }
+    }
+    self.web.hidden=NO;
+    self.loadDeadline=NSProcessInfo.processInfo.systemUptime+15;
+    self.pageLoad=[self.web loadFileURL:page allowingReadAccessToURL:folder];
+    if(!self.pageLoad) [self pageFailed];
+    else [self.window makeFirstResponder:self.web];
+}
 - (void)build
 {
     self.window=[[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,920,640) styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable|NSWindowStyleMaskResizable|NSWindowStyleMaskFullSizeContentView backing:NSBackingStoreBuffered defer:NO] autorelease];
@@ -575,9 +622,7 @@ static NSDictionary *tana_tour_shortcuts(NSDictionary *config)
     [content addSubview:self.web];
     TanaSetupDragStrip *strip=[[[TanaSetupDragStrip alloc] initWithFrame:NSMakeRect(80,content.bounds.size.height-30,content.bounds.size.width-160,30)] autorelease];
     strip.autoresizingMask=NSViewWidthSizable|NSViewMinYMargin; [content addSubview:strip positioned:NSWindowAbove relativeTo:self.web];
-    NSURL *page=self.pageURL=tana_setup_page_url();
-    if(page) [self.web loadFileURL:page allowingReadAccessToURL:page.URLByDeletingLastPathComponent];
-    else [self.web loadHTMLString:@"<body style='font:16px system-ui;color:#fff;padding:64px'><h1>Setup files are missing</h1><p>Reinstall Tana2D, then open it again.</p></body>" baseURL:nil];
+    [self loadPage:nil];
     [self.window center];
     /* A menu equivalent such as Command-W would close the window before
      * WebKit saw it. Capture it only while our recorder owns the keyboard. */
@@ -637,7 +682,10 @@ static NSString *tana_other_manager_name(NSDictionary *s)
  * it off the main thread so the page never hitches while someone waits on it. */
 - (void)refresh:(id)sender
 {
-    if(!self.loaded) return;
+    if(!self.loaded) {
+        if(self.loadDeadline && NSProcessInfo.processInfo.systemUptime>=self.loadDeadline) [self pageFailed];
+        return;
+    }
     BOOL force=sender==self;
     if(self.gathering) { if(force) self.refreshAgain=YES; return; }
     self.gathering=YES;
@@ -668,6 +716,7 @@ static NSString *tana_other_manager_name(NSDictionary *s)
     self.startup=startup; self.preview=preview; self.accepted=NO; self.lastState=nil; self.message=nil;
     tana_setup_menu();
     if(!self.window) [self build];
+    else if(reopen && !self.loaded) [self loadPage:nil];
     else if(reopen) [self.web evaluateJavaScript:@"window.tanaReset&&window.tanaReset()" completionHandler:nil];
     [self refresh:self]; [self.timer invalidate];
     self.timer=[NSTimer scheduledTimerWithTimeInterval:1 target:self selector:@selector(refresh:) userInfo:nil repeats:YES];
@@ -726,7 +775,7 @@ static NSString *tana_other_manager_name(NSDictionary *s)
     if((([action isEqual:@"recording"] || [action isEqual:@"desktopPreferences"] || [action isEqual:@"login"]) &&
         !tana_dp_bool(value)) ||
        ([action isEqual:@"style"] && ![value isEqual:@"keyboard"] && ![value isEqual:@"trackpad"])) return;
-    if([action isEqual:@"ready"]) { self.loaded=YES; [self refresh:self]; return; }
+    if([action isEqual:@"ready"]) { self.loaded=YES; self.loadDeadline=0; [self refresh:self]; return; }
     if([action isEqual:@"guide"]) { [self guide]; return; }
     if([action isEqual:@"print"]) { [self print]; return; }
     if([action isEqual:@"close"]) { [self close:nil]; return; }
@@ -781,13 +830,29 @@ static NSString *tana_other_manager_name(NSDictionary *s)
 - (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)action decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler
 {
     NSURL *url=action.request.URL;
-    if(webView==self.web && (tana_setup_page_matches(self.pageURL,url,action.targetFrame.mainFrame) ||
-       (!self.pageURL && [url.absoluteString isEqual:@"about:blank"]))) {
+    if(webView==self.web && tana_setup_page_matches(self.pageURL,url,action.targetFrame.mainFrame)) {
         decisionHandler(WKNavigationActionPolicyAllow); return;
     }
     decisionHandler(WKNavigationActionPolicyCancel);
 }
-- (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView { self.loaded=self.recording=NO; [webView reload]; }
+- (void)webView:(WKWebView *)webView didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error
+{
+    (void)error;
+    if(webView==self.web && navigation && navigation==self.pageLoad) [self pageFailed];
+}
+- (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error
+{
+    [self webView:webView didFailNavigation:navigation withError:error];
+}
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView
+{
+    if(webView!=self.web || self.loadFailure) return;
+    BOOL retry=self.loaded;
+    self.loaded=self.recording=NO; self.pageURL=nil; self.pageLoad=nil; self.loadDeadline=0;
+    if(!self.window.visible) return;
+    if(retry) [self loadPage:nil];
+    else [self pageFailed];
+}
 
 #pragma mark Actions
 

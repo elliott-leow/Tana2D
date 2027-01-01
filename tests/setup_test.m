@@ -304,16 +304,48 @@ int main(void)
         assert([state[@"preview"] boolValue] && ![state[@"startup"] boolValue] && [state[@"missing"] isKindOfClass:NSArray.class]);
         /* Preview never performs an action, even one sent by the page. */
         __block BOOL evaluated=NO;
-        [setup.web evaluateJavaScript:@"send('installHelper'); send('start'); 1" completionHandler:^(id r,NSError *e){ (void)r; (void)e; evaluated=YES; }];
-        while(!evaluated) [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.05]];
+        [setup.web evaluateJavaScript:@"send('installHelper'); send('start'); send('recording',true); send('recording',0); send('recording',{}); 1"
+            completionHandler:^(id r,NSError *e){ assert(!e && [r intValue]==1); evaluated=YES; }];
+        while(!evaluated && deadline.timeIntervalSinceNow>0) [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.05]];
         [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.3]];
-        assert(!setup.busy && !setup.accepted && [setup.message hasPrefix:@"Preview only"]);
+        assert(evaluated && setup.recording && !setup.busy && !setup.accepted && [setup.message hasPrefix:@"Preview only"]);
         [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1.5]];
         __block BOOL shot=NO;
         [setup.web takeSnapshotWithConfiguration:nil completionHandler:^(NSImage *image,NSError *e){
             (void)e; NSBitmapImageRep *rep=[NSBitmapImageRep imageRepWithData:image.TIFFRepresentation];
             [[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:@"build/setup-preview.png" atomically:YES]; shot=YES; }];
-        while(!shot) [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.05]];
+        while(!shot && deadline.timeIntervalSinceNow>0) [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.05]];
+        assert(shot);
+        // A real failed main-page load must release the shortcut recorder.
+        NSURL *missing=[expectedPage.URLByDeletingLastPathComponent URLByAppendingPathComponent:NSUUID.UUID.UUIDString];
+        setup.pageURL=missing;
+        setup.pageLoad=[setup.web loadFileURL:missing allowingReadAccessToURL:missing.URLByDeletingLastPathComponent];
+        WKNavigation *failed=[[setup.pageLoad retain] autorelease];
+        deadline=[NSDate dateWithTimeIntervalSinceNow:3];
+        while(!setup.web.hidden && deadline.timeIntervalSinceNow>0)
+            [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.05]];
+        assert(setup.web.hidden && !setup.recording && !setup.loaded && !setup.pageURL);
+        NSButton *retry=(NSButton *)setup.loadFailure.arrangedSubviews.lastObject;
+        assert([retry isKindOfClass:NSButton.class] && [retry.title isEqual:@"Try Again"]);
+        NSView *content=setup.window.contentView;
+        [content layoutSubtreeIfNeeded];
+        assert(!CGRectIsEmpty(setup.loadFailure.frame) && CGRectContainsRect(content.bounds,setup.loadFailure.frame));
+        for(NSView *child in setup.loadFailure.arrangedSubviews)
+            assert(!CGRectIsEmpty(child.frame) && CGRectContainsRect(content.bounds,[child convertRect:child.bounds toView:content]));
+        NSBitmapImageRep *fallback=[content bitmapImageRepForCachingDisplayInRect:content.bounds];
+        [content cacheDisplayInRect:content.bounds toBitmapImageRep:fallback];
+        [[fallback representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:@"build/setup-retry.png" atomically:YES];
+        [retry performClick:nil];
+        assert(setup.pageLoad && setup.pageLoad!=failed);
+        [setup webView:setup.web didFailNavigation:failed withError:[NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorCancelled userInfo:nil]];
+        deadline=[NSDate dateWithTimeIntervalSinceNow:10];
+        while(!setup.loaded && deadline.timeIntervalSinceNow>0)
+            [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.05]];
+        assert(setup.loaded && !setup.web.hidden && !setup.loadFailure && !setup.recording && [setup.pageURL isEqual:expectedPage]);
+        // A document that never reaches the script bridge also has a way out.
+        setup.loaded=NO; setup.loadDeadline=NSProcessInfo.processInfo.systemUptime-1;
+        [setup refresh:nil];
+        assert(setup.loadFailure && setup.web.hidden && !setup.pageURL);
         [setup close:nil];
         (void)tana_installed_desktop_preferences;
         (void)tana_prepare_startup;
