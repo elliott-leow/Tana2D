@@ -1761,10 +1761,15 @@ static void hwm_run_command(NSString *command,bool terminal,uint64_t token)
 static void hwm_spawn(NSString *command) { hwm_run_command(command,false,0); }
 static void hwm_launch_terminal(uint64_t space)
 {
-    NSString *command=hwm_terminal_command ?: @"open -na Ghostty";
+    NSString *command=hwm_terminal_command;
+    if(!command)
+        command=hwm_terminal_default([NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:@"com.mitchellh.ghostty"]!=nil);
     uint64_t token=0;
-    if(hwm_planes.count>1 && [command localizedCaseInsensitiveContainsString:@"ghostty"])
-        token=hwm_terminal_expect(space,hwm_planes_display_of(space),hwm_now());
+    if(hwm_planes.count>1) {
+        HWMTerminalApp app=[command localizedCaseInsensitiveContainsString:@"ghostty"] ? HWM_TERM_GHOSTTY :
+            [command localizedCaseInsensitiveContainsString:@"com.apple.Terminal"] ? HWM_TERM_APPLE : HWM_TERM_UNKNOWN;
+        token=hwm_terminal_expect(space,hwm_planes_display_of(space),hwm_now(),app);
+    }
     hwm_run_command(command,true,token);
 }
 #include "overview_runtime.m"

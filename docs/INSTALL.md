@@ -89,8 +89,8 @@ are never imported automatically. Tana2D requires its own Accessibility grant.
 - **Quit Tana2D** stops managing windows and restores surviving tracked windows.
   The optional legacy migration helper below has a separate recovery journal.
 
-Terminal and the default web browser are used unless launch commands are
-customized. Set `settings.showMenuBar` to `false` to use the hidden-menu-bar
+The default launchers use Ghostty when installed, macOS Terminal otherwise,
+and the default web browser. Set `settings.showMenuBar` to `false` to use the hidden-menu-bar
 workflow. Set `settings.autofocus` to `off` to disable hover focus independently.
 
 ## Diagnose without moving windows

@@ -277,8 +277,9 @@ without a macOS drag image stays in the app. The default hold is 0.18 seconds
 **Command + Shift + Return** fills the screen with the focused window.
 Press it again to restore the arrangement. **Command + Return** opens a
 terminal over empty desktop space and in apps where the shortcut is free.
-Both work with keypad Enter. Ghostty opens on the display under the pointer
-at key-down, even if you move the mouse while it starts.
+Both work with keypad Enter. Tana2D opens Ghostty if installed and uses
+macOS Terminal otherwise. Both terminal shortcuts target the display under
+the pointer at key-down, even if you move the mouse while the app starts.
 
 In **Firefox**, Command + Return opens a terminal once Tana2D knows the
 focused tab’s title. When the title identifies Google Docs, the shortcut
@@ -319,7 +320,7 @@ existing app through AppleScript may request Automation access on first use.
 | Four-finger swipe down | Center the active window at 100% without resizing it |
 | Four-finger swipe up | Open the same click-to-center mode |
 | Command + Return or Command + keypad Enter | Open a terminal over empty desktop or when the focused app leaves the shortcut free |
-| Control + Option + Command + T | Open a terminal anywhere (Ghostty by default) |
+| Control + Option + Command + T | Open a terminal anywhere (Ghostty or macOS Terminal) |
 | Control + Option + Command + O | Open your default browser (`commands.browser` in the config runs something else instead) |
 | Control + Option + Command + arrow | Focus the nearest window in that direction |
 | Control + Shift + Option + Command + arrow | Move the focused window one grid step |
