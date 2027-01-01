@@ -452,6 +452,8 @@ static bool hwm_focus_after_scroll;
 static volatile sig_atomic_t hwm_stop_requested;
 static void hwm_shutdown(void);
 static void hwm_save_state(void);
+static NSString *hwm_state_path(void);
+#include "plane_state_writer.m"
 static bool hwm_state_pending;
 static bool hwm_resume_load_state;
 static void hwm_hold_focus(void);
@@ -3075,7 +3077,7 @@ static void horizontal_command(FILE *rsp, char *message)
     }
     if (token_equals(command,"status")) {
         CGRect viewport=view?hwm_bounds(view):CGRectZero;
-        fprintf(rsp,"{\"version\":\"" TANA2D_VERSION "\",\"zoom_mode\":\"%s\",\"plane\":true,\"ready\":%s,\"paused\":%s,\"backend\":%s,\"space\":%llu,\"camera\":{\"x\":%.3f,\"y\":%.3f,\"scale\":%.5f},\"viewport\":{\"x\":%.2f,\"y\":%.2f,\"width\":%.2f,\"height\":%.2f},\"autofocus\":%s,\"frames\":%llu,\"frames_over_8ms\":%llu,\"max_frame_ms\":%.3f,\"move_failures\":%llu,\"resize_operations\":%llu,\"drag_takeovers\":%llu,\"housekeeping\":{\"adopt_asks\":%llu,\"adopted_in_place\":%llu,\"alpha_repairs\":%llu,\"reveal_repairs\":%llu,\"alpha_resyncs\":%llu,\"tidy_runs\":%llu,\"find_jumps\":%llu},\"windows\":[",hwm_zoom_workspace?"workspace":hwm_plane_selecting?"preparing":"native",hwm_ready?"true":"false",hwm_paused?"true":"false",hwm_backend_ok?"true":"false",(unsigned long long)hwm_space,view?view->strip_target_offset:0,hwm_plane_y_target,hwm_plane_scale,viewport.origin.x,viewport.origin.y,viewport.size.width,viewport.size.height,g_window_manager.ffm_mode==FFM_AUTOFOCUS?"true":"false",(unsigned long long)hwm_frames,(unsigned long long)hwm_slow_frames,hwm_max_frame_ms,(unsigned long long)hwm_move_failures,(unsigned long long)hwm_resize_operations,(unsigned long long)hwm_drag_takeovers,
+        fprintf(rsp,"{\"version\":\"" TANA2D_VERSION "\",\"zoom_mode\":\"%s\",\"plane\":true,\"ready\":%s,\"paused\":%s,\"backend\":%s,\"layout_save_failed\":%s,\"space\":%llu,\"camera\":{\"x\":%.3f,\"y\":%.3f,\"scale\":%.5f},\"viewport\":{\"x\":%.2f,\"y\":%.2f,\"width\":%.2f,\"height\":%.2f},\"autofocus\":%s,\"frames\":%llu,\"frames_over_8ms\":%llu,\"max_frame_ms\":%.3f,\"move_failures\":%llu,\"resize_operations\":%llu,\"drag_takeovers\":%llu,\"housekeeping\":{\"adopt_asks\":%llu,\"adopted_in_place\":%llu,\"alpha_repairs\":%llu,\"reveal_repairs\":%llu,\"alpha_resyncs\":%llu,\"tidy_runs\":%llu,\"find_jumps\":%llu},\"windows\":[",hwm_zoom_workspace?"workspace":hwm_plane_selecting?"preparing":"native",hwm_ready?"true":"false",hwm_paused?"true":"false",hwm_backend_ok?"true":"false",atomic_load(&hwm_save_failed)?"true":"false",(unsigned long long)hwm_space,view?view->strip_target_offset:0,hwm_plane_y_target,hwm_plane_scale,viewport.origin.x,viewport.origin.y,viewport.size.width,viewport.size.height,g_window_manager.ffm_mode==FFM_AUTOFOCUS?"true":"false",(unsigned long long)hwm_frames,(unsigned long long)hwm_slow_frames,hwm_max_frame_ms,(unsigned long long)hwm_move_failures,(unsigned long long)hwm_resize_operations,(unsigned long long)hwm_drag_takeovers,
                 (unsigned long long)hwm_adopt_asks,(unsigned long long)hwm_adopt_late_placed,(unsigned long long)hwm_alpha_repairs,(unsigned long long)hwm_reveal_repairs,
                 (unsigned long long)hwm_alpha_resyncs,(unsigned long long)hwm_tidy_runs,(unsigned long long)hwm_find_jumps);
         bool comma = false;
@@ -3267,7 +3269,8 @@ static long long hwm_boot_time(void)
 #include "plane_saved_display.m"
 static void hwm_save_state_now(bool wait)
 {
-    struct view *view = hwm_view(); if (!view || hwm_resume_load_state) return;
+    struct view *view=hwm_view();
+    if(!view || hwm_resume_load_state) { if(wait) hwm_save_submit(nil,true); return; }
     NSMutableArray *order = [NSMutableArray array];
     for (struct window_node *n=window_node_find_first_leaf(view->root);n;n=window_node_find_next_leaf(n))
         for (int i=0;i<n->window_count;++i) [order addObject:@(n->window_list[i])];
@@ -3302,8 +3305,7 @@ static void hwm_save_state_now(bool wait)
             if(!window_manager_find_window(&g_window_manager,wid.unsignedIntValue))
                 [windows addObject:hwm_late_tiles[wid]];
     }
-    NSMutableArray *offsets=[NSMutableArray array]; NSMutableDictionary *marks=[NSMutableDictionary dictionary];
-    for(int i=0;i<HWM_SHELVES;i++) [offsets addObject:@(i==hwm_shelf ? view->strip_target_offset : hwm_shelf_offsets[i])];
+    NSMutableDictionary *marks=[NSMutableDictionary dictionary];
     for(int i=0;i<128;i++) if(hwm_workflow_live(hwm_marks[i])) marks[@(i).stringValue]=@{@"id":@(hwm_marks[i].id),@"pid":@(hwm_marks[i].pid)};
     /* Each display's plane keeps its own camera, by display; "camera" is the
      * live plane's, as before. */
@@ -3317,22 +3319,8 @@ static void hwm_save_state_now(bool wait)
     }
     hwm_saved_cameras_append(planes);
     NSDictionary *state=@{@"version":@3,@"boot":@(hwm_boot_time()),@"camera":@{@"x":@(view->strip_target_offset),@"y":@(hwm_plane_y_target),@"scale":@(hwm_plane_scale)},@"planes":planes,@"order":order,@"windows":windows,@"marks":marks,@"groups":hwm_group_export()};
-    NSString *path=hwm_state_path();
-    NSData *data=hwm_encode_json(state);
-    if(!data) { warn("Tana2D: layout could not be saved.\n"); return; }
     hwm_state_pending=false;
-    // The snapshot is taken here; the disk is touched on its own queue, in
-    // order, so a save after every settled animation never costs a frame.
-    static dispatch_queue_t queue; static dispatch_once_t once;
-    dispatch_once(&once,^{ queue=dispatch_queue_create("tana2d.state",dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,QOS_CLASS_UTILITY,0)); });
-    void (^write)(void)=^{
-        NSError *error=nil;
-        [[NSFileManager defaultManager] createDirectoryAtPath:path.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions:@0700} error:&error];
-        if ([data writeToFile:path options:NSDataWritingAtomic error:&error])
-            [[NSFileManager defaultManager] setAttributes:@{NSFilePosixPermissions:@0600} ofItemAtPath:path error:nil];
-        else warn("Tana2D: layout could not be saved: %s\n",error.localizedDescription.UTF8String);
-    };
-    if(wait) dispatch_sync(queue,write); else dispatch_async(queue,write);
+    hwm_save_submit(state,wait);
 }
 static void hwm_save_state(void) { hwm_save_state_now(false); }
 /* True when the saved layout was this boot's and was applied. */

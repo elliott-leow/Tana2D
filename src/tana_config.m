@@ -301,6 +301,23 @@ static TanaConfigSnapshot *tana_snapshot(NSDictionary *document, NSDictionary *d
 
 /* NSDataWritingAtomic does not let us set the temporary file's mode before it
  * is visible in the directory.  mkstemp creates 0600, then rename is atomic. */
+static BOOL tana_atomic_replace(NSString *path, NSData *data, NSError **error)
+{
+    NSFileManager *manager=[NSFileManager defaultManager]; NSString *parent=[path stringByDeletingLastPathComponent];
+    if (![manager createDirectoryAtPath:parent withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions:@0700} error:error]) return NO;
+    NSString *templatePath=[parent stringByAppendingPathComponent:@".tana2d.XXXXXX"]; char *temporary=strdup([templatePath fileSystemRepresentation]);
+    if (!temporary) { if (error) *error=[NSError errorWithDomain:NSPOSIXErrorDomain code:ENOMEM userInfo:nil]; return NO; }
+    int fd=mkstemp(temporary); if (fd<0) { int saved=errno; free(temporary); if (error) *error=[NSError errorWithDomain:NSPOSIXErrorDomain code:saved userInfo:nil]; return NO; }
+    BOOL ok=fchmod(fd,0600)==0; const uint8_t *bytes=[data bytes]; NSUInteger remaining=[data length];
+    while (ok && remaining) { ssize_t written=write(fd,bytes,remaining); if (written<0 && errno==EINTR) continue; if (written<=0) { ok=NO; break; } bytes+=written; remaining-=(NSUInteger)written; }
+    if (ok && fsync(fd)!=0) ok=NO; int saved=errno; if (close(fd)!=0 && ok) { ok=NO; saved=errno; }
+    if (ok && rename(temporary,[path fileSystemRepresentation])!=0) { ok=NO; saved=errno; }
+    if (!ok) { unlink(temporary); if (error) *error=[NSError errorWithDomain:NSPOSIXErrorDomain code:saved userInfo:nil]; }
+    free(temporary); return ok;
+}
+
+/* A user can deliberately share their configuration through a symlink.
+ * Generated layouts instead replace the entry in the app's directory. */
 static BOOL tana_private_atomic_write(NSString *path, NSData *data, NSError **error)
 {
     struct stat st;
@@ -313,17 +330,7 @@ static BOOL tana_private_atomic_write(NSString *path, NSData *data, NSError **er
         if (error) *error=[NSError errorWithDomain:NSPOSIXErrorDomain code:errno userInfo:nil];
         return NO;
     }
-    NSFileManager *manager=[NSFileManager defaultManager]; NSString *parent=[path stringByDeletingLastPathComponent];
-    if (![manager createDirectoryAtPath:parent withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions:@0700} error:error]) return NO;
-    NSString *templatePath=[parent stringByAppendingPathComponent:@".config.json.XXXXXX"]; char *temporary=strdup([templatePath fileSystemRepresentation]);
-    if (!temporary) { if (error) *error=[NSError errorWithDomain:NSPOSIXErrorDomain code:ENOMEM userInfo:nil]; return NO; }
-    int fd=mkstemp(temporary); if (fd<0) { int saved=errno; free(temporary); if (error) *error=[NSError errorWithDomain:NSPOSIXErrorDomain code:saved userInfo:nil]; return NO; }
-    BOOL ok=fchmod(fd,0600)==0; const uint8_t *bytes=[data bytes]; NSUInteger remaining=[data length];
-    while (ok && remaining) { ssize_t written=write(fd,bytes,remaining); if (written<=0) { ok=NO; break; } bytes+=written; remaining-=(NSUInteger)written; }
-    if (ok && fsync(fd)!=0) ok=NO; int saved=errno; if (close(fd)!=0 && ok) { ok=NO; saved=errno; }
-    if (ok && rename(temporary,[path fileSystemRepresentation])!=0) { ok=NO; saved=errno; }
-    if (!ok) { unlink(temporary); if (error) *error=[NSError errorWithDomain:NSPOSIXErrorDomain code:saved userInfo:nil]; }
-    free(temporary); return ok;
+    return tana_atomic_replace(path,data,error);
 }
 
 /* A failed read is an absent file only when lstat confirms absence. In
