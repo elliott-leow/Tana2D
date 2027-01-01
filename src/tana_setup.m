@@ -510,13 +510,15 @@ static BOOL tana_prepare_configuration(NSString *path, NSError **error)
 @property(nonatomic,retain) WKWebView *web;
 @property(nonatomic,copy) NSURL *pageURL;
 @property(nonatomic,retain) NSTimer *timer;
-@property(nonatomic,retain) NSDictionary *lastState, *saveResult;
+@property(nonatomic,retain) NSDictionary *lastState, *saveResult, *choiceResult;
 @property(nonatomic,copy) NSString *message;
 @property(nonatomic) BOOL startup,accepted,busy,preview,loaded,reinstallHelper,gathering,refreshAgain,recording;
 + (instancetype)shared;
 - (void)showForStartup:(BOOL)startup preview:(BOOL)preview;
 - (NSDictionary *)state;
 - (void)close:(id)sender;
+- (BOOL)setLogin:(BOOL)enabled;
+- (BOOL)applyStyle:(BOOL)keyboard path:(NSString *)path;
 @end
 
 /* Arrow and function-key events carry Function even without a separate Fn
@@ -605,7 +607,7 @@ static NSDictionary *tana_tour_shortcuts(NSDictionary *config)
         @"resumed":@([defaults boolForKey:TanaSetupStartedKey]),@"completed":@([defaults boolForKey:TanaSetupCompletedKey]),
         @"screens":self.startup ? @[] : tana_screens(),
         @"keyboardMode":@(tana_keyboard_mode(config)), @"saveResult":self.saveResult ?: @{},
-        @"tourShortcuts":tana_tour_shortcuts(config),
+        @"tourShortcuts":tana_tour_shortcuts(config), @"choiceResult":self.choiceResult ?: @{},
         @"keyboardSettings":tana_accessible_settings(), @"keyboardShortcuts":tana_accessible_shortcuts(),
         @"configuration":tana_setup_controls(config), @"shortcutDefaults":hwm_default_shortcuts(), @"pinchDefaults":hwm_pinch_default_apps(),
         @"configPath":[tana_settings_path() stringByAbbreviatingWithTildeInPath],
@@ -742,8 +744,12 @@ static NSString *tana_other_manager_name(NSDictionary *s)
     else if([action isEqual:@"openSpaces"]) [self openSettings:@"x-apple.systempreferences:com.apple.Desktop-Settings.extension"];
     else if([action isEqual:@"logOut"]) [self power:@"rlgo" resume:YES];
     else if([action isEqual:@"quitOther"]) [self quitOtherManager:value];
-    else if([action isEqual:@"login"]) [self setLogin:[value boolValue]];
-    else if([action isEqual:@"style"]) [self applyStyle:[value isEqual:@"keyboard"]];
+    else if([action isEqual:@"login"] || [action isEqual:@"style"]) {
+        BOOL ok=[action isEqual:@"login"] ? [self setLogin:[value boolValue]] :
+            [self applyStyle:[value isEqual:@"keyboard"] path:tana_settings_path()];
+        if([body[@"request"] isKindOfClass:NSNumber.class])
+            self.choiceResult=@{@"id":body[@"request"],@"action":action,@"ok":@(ok)};
+    }
     else if([action isEqual:@"openConfig"]) [self configuration];
     else if([action isEqual:@"openDisplays"]) [self openSettings:@"x-apple.systempreferences:com.apple.Displays-Settings.extension"];
     else if([action isEqual:@"identifyDisplays"]) { tana_identify_screens(); return; }
@@ -953,14 +959,21 @@ static BOOL tana_install_running(NSString *path)
         if(tana_other_manager()==pid) [self say:@"It is still running. Quit it from its own menu, or turn off its Open at Login setting and restart."];
     });
 }
-- (void)setLogin:(BOOL)enabled
+- (BOOL)setLogin:(BOOL)enabled
 {
-    [NSUserDefaults.standardUserDefaults removeObjectForKey:TanaSetupResumeLoginKey];
     SMAppService *service=SMAppService.mainAppService; NSError *error=nil;
-    BOOL already=service.status==SMAppServiceStatusEnabled;
-    BOOL ok=enabled ? (already || [service registerAndReturnError:&error]) : (!already || [service unregisterAndReturnError:&error]);
-    if(!ok) self.message=error.localizedDescription ?: @"Could not change login startup.";
-    else if(service.status==SMAppServiceStatusRequiresApproval) { [SMAppService openSystemSettingsLoginItems]; self.message=@"Turn on Tana2D in Login Items to finish."; }
+    SMAppServiceStatus status=service.status;
+    BOOL registered=status==SMAppServiceStatusEnabled || status==SMAppServiceStatusRequiresApproval;
+    BOOL ok=enabled ? (registered || [service registerAndReturnError:&error]) :
+        (!registered || [service unregisterAndReturnError:&error]);
+    if(!ok) { self.message=error.localizedDescription ?: @"Could not change login startup."; return NO; }
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:TanaSetupResumeLoginKey];
+    if(enabled && service.status==SMAppServiceStatusRequiresApproval) {
+        [SMAppService openSystemSettingsLoginItems];
+        self.message=@"Turn on Tana2D in Login Items, then continue. You can also choose Not Now.";
+        return NO;
+    }
+    return YES;
 }
 - (void)configuration
 {
@@ -1129,7 +1142,6 @@ static BOOL tana_install_running(NSString *path)
     if(!self.startup && [path isEqual:tana_settings_path()]) [NSNotificationCenter.defaultCenter postNotificationName:@"TanaSettingsSaved" object:self];
     return YES;
 }
-- (void)applyStyle:(BOOL)keyboard { [self applyStyle:keyboard path:tana_settings_path()]; }
 - (void)startTana
 {
     if(self.startup && !tana_setup_can_start(tana_setup_status())) { self.message=@"Something changed. Tana2D needs one more step first."; return; }

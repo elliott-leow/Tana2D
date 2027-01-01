@@ -1,7 +1,7 @@
 // In an offscreen WebKit view at the minimum native size. Only render
 // setup steps. No privilege, power, login or preference actions are sent.
 (() => {
-  const saved=st, panel=$("panel"), details=$("details");
+  const saved=st, savedStyle=style, oldAction=mock.act, panel=$("panel"), details=$("details");
   const check=(condition,why) => { if (!condition) throw Error(st.arch+" "+screen+": "+why); };
   const transition=panel.style.transition;
   panel.style.transition="none";
@@ -48,9 +48,34 @@
         recIndex=0;
       }
     }
+    const requests=[];
+    mock.act=(action,value,id)=>requests.push({action,value,id});
+    const respond=(request,ok)=>window.tanaUpdate({...st,choiceResult:{...request,ok},message:ok ? "" : "Cannot save this choice."});
+    st={...saved,step:"ready",startup:true,preview:false,busy:false,missing:[],message:"",choiceResult:{}};
+    style="trackpad";
+    show("style",{soft:true});
+    const pick=()=>document.querySelector('[data-style="keyboard"]').click();
+    pick(); pick();
+    check(screen==="style" && requests.length===1 && style==="trackpad","double click or optimistic style change");
+    respond({...requests[0],id:requests[0].id-1},true);
+    check(screen==="style" && pendingChoice,"an older reply completed a newer request");
+    respond(requests[0],false);
+    check(screen==="style" && !pendingChoice && $("msg").textContent.includes("Cannot save") &&
+      $("actions").textContent.includes("Keep Current"),"failed choice advanced or hid the error");
+    pick(); respond(requests[1],true);
+    check(screen==="login" && style==="keyboard","did not continue after successful retry");
+    show("login",{soft:true});
+    $("actions").querySelector(".primary").click();
+    check(screen==="login" && requests[2].value===true,"login advanced without confirmation");
+    respond(requests[2],false);
+    check(screen==="login" && $("msg").textContent.includes("Cannot save"),"login failure hidden");
+    $("actions").querySelector(".secondary").click();
+    check(requests[3].value===false && screen==="login","login skip sent the wrong choice");
+    respond(requests[3],true);
+    check(screen==="tour1" && !pendingChoice,"login response did not advance");
     return true;
   } finally {
-    st=saved; recIndex=0;
+    st=saved; recIndex=0; mock.act=oldAction; pendingChoice=null; style=savedStyle;
     panel.style.transition=transition;
     show("settings",{soft:true});
   }
