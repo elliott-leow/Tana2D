@@ -197,15 +197,9 @@ static bool hwm_title_is_pip(NSString *title)
 }
 /* What the rules say about a window. The title is only asked for when a rule
  * could turn on it: that question is a round trip to the application. */
-static NSDictionary *hwm_rule_for(struct window *w,TanaConfigSnapshot *snapshot)
+static NSDictionary *hwm_rule_for(struct window *w,TanaConfigSnapshot *snapshot,bool by_title,bool late)
 {
-    NSString *title=nil;
-    if(snapshot.hasTitleRules || hwm_auto_pip) {
-        // A title fetched off this thread when it changed; read here only when none is known.
-        bool stale=false; NSString *fetched=hwm_ax_title_peek_window(w->id,w->ref,&stale);
-        if(fetched && !stale) title=fetched;
-        else { char *raw=window_title_ts(w); title=raw ? @(raw) : nil; }
-    }
+    NSString *title=by_title ? hwm_rule_title(w,late) : nil;
     NSDictionary *rule=[snapshot propertiesForBundleIdentifier:hwm_bundle(w) title:title];
     if(hwm_auto_pip && !rule[@"titleMatched"] && hwm_title_is_pip(title)) {
         NSMutableDictionary *pip=[NSMutableDictionary dictionaryWithDictionary:rule ?: @{}];
@@ -259,17 +253,17 @@ static void hwm_apply_rule(struct window *w,bool full,bool late)
     if(!late) hwm_satellite_refresh_parent(w,window_parent(w->id));
     if(window_manager_is_secondary_window(w)) { hwm_satellite_adopt(w); return; }
     TanaConfigSnapshot *snapshot=[hwm_config copySnapshot];
-    NSDictionary *rule=hwm_rule_for(w,snapshot);
     bool by_title=snapshot.hasTitleRules || hwm_auto_pip;
+    NSDictionary *rule=hwm_rule_for(w,snapshot,by_title,late);
     [snapshot release];
     // A title that arrived late only matters if a rule was waiting for it.
-    if(late && (w->strip_ruled || !rule[@"titleMatched"])) return;
+    if(late && (!hwm_rule_can_refresh(w) || !rule[@"titleMatched"])) return;
     CGRect bounds=hwm_bounds(view);
     bool wants_float=rule[@"floating"] && [rule[@"floating"] boolValue];
     if(!full && wants_float) return;
     bool first=!w->strip_ruled || late, changed=false;
     if(rule && first) {
-        if(rule[@"titleMatched"] || full) w->strip_ruled=true;
+        if(rule[@"titleMatched"] || full) hwm_rule_applied(w,by_title,[rule[@"titleMatched"] boolValue]);
         if([rule[@"autoWidth"] boolValue]) w->strip_width=fmax(240,fmin(bounds.size.width,w->frame.size.width));
         else if(rule[@"width"]) { double width=[rule[@"width"] doubleValue]; w->strip_width=fmax(160,width<=1 ? width*bounds.size.width : width); }
         if(rule[@"opacity"]) { w->strip_rule_alpha=[rule[@"opacity"] floatValue]; hwm_alpha_apply(w,false); }
@@ -326,15 +320,10 @@ static void horizontal_title_changed(struct window *w)
 {
     if(!hwm_ready || !w || !w->is_root) return;
     hwm_plane_labels_title_changed(w);
-    if(w->id==atomic_load(&hwm_return_browser_window))
+    if(hwm_rule_can_refresh(w)) {
+        if(hwm_rule_title(w,false)) hwm_rule_title_ready(w->id);
+    } else if(w->id==atomic_load(&hwm_return_browser_window))
         (void)hwm_ax_title(w->id,w->ref,nil,hwm_now(),nil);
-    /* A rule that turns on the title may have had no title to go on when the
-     * window opened. The new title is fetched off this thread: read here, a
-     * busy application held up every frame on each change in a new window's
-     * first seconds, which is when it retitles most. */
-    if(!w->strip_ruled && w->strip_added>0 && hwm_now()-w->strip_added<4)
-        (void)hwm_ax_title(w->id,w->ref,nil,hwm_now(),^(uint32_t id,NSString *title) { (void)title;
-            event_loop_post(&g_event_loop,HORIZONTAL_INPUT,(void *)(uintptr_t)id,HWM_APPLY_RULE_LATE); });
     if(!(hwm_attention_mode&2) || w->id==g_window_manager.focused_window_id || w->strip_attention || hwm_now()-w->strip_added<4) return;
     // Only a window that cannot be seen needs pointing out.
     struct view *view=hwm_view();

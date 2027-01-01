@@ -287,6 +287,7 @@ static NSString *hwm_ax_title_request(uint32_t wid,AXUIElementRef window,NSStrin
     }
     if(entry && [entry[0] length]) result=[[entry[0] retain] autorelease];
     bool fetching=entry && [entry[2] boolValue];
+    bool first_read=!entry;
     bool was_expired=entry && [entry[1] doubleValue]==-INFINITY;
     bool fetch=!entry || (!fetching && now>=identity->retry_after && now-[entry[1] doubleValue]>2);
     double delay=0; uint64_t deferred_revision=0;
@@ -317,7 +318,7 @@ static NSString *hwm_ax_title_request(uint32_t wid,AXUIElementRef window,NSStrin
             identity->window=CFRetain(window);
         }
         ++identity->revision;
-        identity->fetch_was_expired=was_expired; identity->retry_scheduled=NO;
+        identity->fetch_was_expired=first_read || was_expired; identity->retry_scheduled=NO;
         hwm_ax_titles[@(wid)]=@[entry ? entry[0] : @"",@(now),@YES,identity];
     }
     /* Every caller that asked while the fetch is in flight is told when it
@@ -368,7 +369,7 @@ static NSString *hwm_ax_title_request(uint32_t wid,AXUIElementRef window,NSStrin
             }
             uint64_t retry_revision=identity->revision;
             os_unfair_lock_unlock(&hwm_ax_lock);
-            if(valid && !expired && (changed || was_expired)) for(void (^done)(uint32_t,NSString *) in waiters) done(wid,saved);
+            if(valid && !expired && (changed || was_expired || first_read)) for(void (^done)(uint32_t,NSString *) in waiters) done(wid,saved);
             if(refresh) hwm_ax_title_schedule(wid,identity,retry_revision,now,valid ? .05 : 2);
             [waiters release];
             [saved release];

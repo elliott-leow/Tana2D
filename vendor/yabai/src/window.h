@@ -175,7 +175,7 @@ struct window
     pid_t strip_launch_opener_pid;
     double strip_launch_opener_added;
     float strip_rule_alpha;   /* opacity fixed by a rule; 0 means none */
-    bool strip_no_border, strip_sticky, strip_attention, strip_ruled;
+    bool strip_no_border, strip_sticky, strip_attention, strip_ruled, strip_rule_waiting;
     CGRect strip_float_home;  /* resting place of a float carried off with its strip */
     bool strip_float_homed;
     double strip_native_verified_at;

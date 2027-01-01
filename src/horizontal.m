@@ -1073,6 +1073,7 @@ static void hwm_pinch_present(struct view *view,double time)
 }
 
 #include "strip_ax_async.m"
+#include "plane_rule_title.m"
 #include "plane_return_menu.m"
 
 /* Keep page breaks in Docs even if the pointer drifts onto wallpaper.
@@ -2407,7 +2408,7 @@ static void horizontal_input(void *context, int action)
     if(action==HWM_APPLY_RULE) { hwm_apply_app_rule_now(window_manager_find_window(&g_window_manager,(uint32_t)(uintptr_t)context)); return; }
     if(action==HWM_APPLY_RULE_LATE) {
         struct window *w=window_manager_find_window(&g_window_manager,(uint32_t)(uintptr_t)context);
-        if(w && !w->strip_ruled && w->strip_added>0 && hwm_now()-w->strip_added<4) hwm_apply_rule(w,true,true);
+        if(hwm_rule_can_refresh(w)) hwm_apply_rule(w,true,true);
         return;
     }
     if(action==HWM_NAMED_ACTION && context && !strcmp(context,"decline-tiling")) {

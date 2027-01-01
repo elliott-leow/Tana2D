@@ -20,6 +20,20 @@ static const CFStringRef kAXEnhancedUserInterface=CFSTR("AXEnhancedUserInterface
 static dispatch_semaphore_t old_started,old_continue,new_completed;
 static _Atomic bool block_old, block_new, fail_read;
 static _Atomic unsigned old_calls,new_calls,reads,retry_calls;
+struct window {
+    uint32_t id;
+    AXUIElementRef ref;
+    CFStringRef title;
+    bool title_stale,strip_ruled,strip_rule_waiting;
+    double strip_added;
+};
+static double rule_time=100;
+static _Atomic unsigned rule_posts;
+#define hwm_now() rule_time
+#define event_loop_post(loop,type,context,param) do { assert((uintptr_t)(context)==71); ++rule_posts; } while(0)
+#include "../src/plane_rule_title.m"
+#undef event_loop_post
+#undef hwm_now
 static dispatch_block_t retry_work;
 static dispatch_semaphore_t retry_scheduled;
 static void capture_retry(dispatch_block_t retry) {
@@ -203,6 +217,31 @@ int main(void)
         dispatch_barrier_sync(hwm_ax_queue(),^{});
         assert(reads==before+2 && !retry_work);
         hwm_ax_test_title_retry=nil;
-        puts("AX title identity and failure tests passed");
+        // A rule must never wait for a busy app or use an old AX title.
+        atomic_store(&fail_read,false);
+        struct window w={.id=71,.ref=fresh,.title=CFSTR("Original"),.strip_added=99};
+        before=reads;
+        assert([hwm_rule_title(&w,false) isEqual:@"Original"] && reads==before);
+        w.title_stale=true;
+        atomic_store(&block_new,true);
+        assert(!hwm_rule_title(&w,false));
+        wait_signal(old_started);
+        assert(!hwm_rule_title(&w,false) && !hwm_rule_title(&w,true));
+        assert(reads==before+1 && !rule_posts);
+        hwm_rule_applied(&w,true,false);
+        assert(w.strip_ruled && hwm_rule_can_refresh(&w));
+        dispatch_semaphore_signal(old_continue);
+        dispatch_barrier_sync(hwm_ax_queue(),^{});
+        assert(rule_posts==1 && [hwm_rule_title(&w,true) isEqual:@"New title"]);
+        w.ref=old;
+        assert(!hwm_rule_title(&w,true));
+        w.ref=fresh;
+        rule_time=103;
+        assert(!hwm_rule_can_refresh(&w));
+        rule_time=100;
+        hwm_rule_applied(&w,true,true);
+        assert(!hwm_rule_can_refresh(&w));
+        hwm_ax_retire(71,fresh);
+        puts("AX title identity, rule admission and failure tests passed");
     }
 }
