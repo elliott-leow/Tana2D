@@ -75,15 +75,17 @@ static uint64_t window_display_space(uint32_t wid)
     return sid;
 }
 
-uint64_t window_space(uint32_t wid)
+static uint64_t window_space_and_sticky(uint32_t wid, bool *sticky)
 {
     uint64_t sid = 0;
+    if (sticky) *sticky = false;
 
     CFArrayRef window_list_ref = cfarray_of_cfnumbers(&wid, sizeof(uint32_t), 1, kCFNumberSInt32Type);
     CFArrayRef space_list_ref = SLSCopySpacesForWindows(g_connection, 0x7, window_list_ref);
     if (!space_list_ref) goto err;
 
     int count = CFArrayGetCount(space_list_ref);
+    if (sticky) *sticky = count > 1;
     if (!count) goto free;
 
     CFNumberRef id_ref = CFArrayGetValueAtIndex(space_list_ref, 0);
@@ -95,6 +97,11 @@ err:
     CFRelease(window_list_ref);
 
     return sid ? sid : window_display_space(wid);
+}
+
+uint64_t window_space(uint32_t wid)
+{
+    return window_space_and_sticky(wid, NULL);
 }
 
 uint64_t *window_space_list(uint32_t wid, int *count)
@@ -129,28 +136,32 @@ static inline const char *window_layer(int level)
     return "unknown";
 }
 
-void window_nonax_serialize(FILE *rsp, uint32_t wid, uint64_t flags)
+#include "window_query.h"
+
+static void window_nonax_serialize(FILE *rsp, uint32_t wid, uint64_t flags, struct window_query *query)
 {
     TIME_FUNCTION;
 
     if (flags == 0x0) flags |= ~flags;
 
-    int connection;
-    pid_t pid;
-    uint64_t sid;
+    int connection = 0;
+    pid_t pid = 0;
+    uint64_t sid = 0;
+    bool sticky = false;
     int level;
     int sub_level;
 
     if ((flags & WINDOW_PROPERTY_PID) ||
         (flags & WINDOW_PROPERTY_APP)) {
-        SLSGetWindowOwner(g_connection, wid, &connection);
-        SLSConnectionGetPID(connection, &pid);
+        if (SLSGetWindowOwner(g_connection, wid, &connection) == kCGErrorSuccess) SLSConnectionGetPID(connection, &pid);
     }
 
     if ((flags & WINDOW_PROPERTY_DISPLAY) ||
         (flags & WINDOW_PROPERTY_SPACE) ||
         (flags & WINDOW_PROPERTY_IS_FULLSCREEN)) {
-        sid = window_space(wid);
+        sid = window_space_and_sticky(wid, &sticky);
+    } else if (flags & WINDOW_PROPERTY_IS_STICKY) {
+        sticky = window_is_sticky(wid);
     }
 
     if ((flags & WINDOW_PROPERTY_LEVEL) ||
@@ -167,7 +178,7 @@ void window_nonax_serialize(FILE *rsp, uint32_t wid, uint64_t flags)
     fprintf(rsp, "{\n");
 
     if (flags & WINDOW_PROPERTY_ID) {
-        fprintf(rsp, "\t\"id\":%d", wid);
+        fprintf(rsp, "\t\"id\":%u", wid);
         did_output = true;
     }
 
@@ -243,7 +254,7 @@ void window_nonax_serialize(FILE *rsp, uint32_t wid, uint64_t flags)
     if (flags & WINDOW_PROPERTY_DISPLAY) {
         if (did_output) fprintf(rsp, ",\n");
 
-        int display = display_manager_display_id_arrangement(space_display_id(sid));
+        int display = window_query_display(query, sid);
         fprintf(rsp, "\t\"display\":%d", display);
         did_output = true;
     }
@@ -251,7 +262,7 @@ void window_nonax_serialize(FILE *rsp, uint32_t wid, uint64_t flags)
     if (flags & WINDOW_PROPERTY_SPACE) {
         if (did_output) fprintf(rsp, ",\n");
 
-        int space = space_manager_mission_control_index(sid);
+        int space = window_query_index(query, sid);
         fprintf(rsp, "\t\"space\":%d", space);
         did_output = true;
     }
@@ -403,8 +414,7 @@ void window_nonax_serialize(FILE *rsp, uint32_t wid, uint64_t flags)
     if (flags & WINDOW_PROPERTY_IS_STICKY) {
         if (did_output) fprintf(rsp, ",\n");
 
-        bool is_sticky = window_is_sticky(wid);
-        fprintf(rsp, "\t\"is-sticky\":%s", json_bool(is_sticky));
+        fprintf(rsp, "\t\"is-sticky\":%s", json_bool(sticky));
         did_output = true;
     }
 
@@ -417,7 +427,7 @@ void window_nonax_serialize(FILE *rsp, uint32_t wid, uint64_t flags)
     fprintf(rsp, "\n}");
 }
 
-void window_serialize(FILE *rsp, struct window *window, uint64_t flags)
+static void window_serialize_with_query(FILE *rsp, struct window *window, uint64_t flags, struct window_query *query)
 {
     TIME_FUNCTION;
 
@@ -429,12 +439,14 @@ void window_serialize(FILE *rsp, struct window *window, uint64_t flags)
     struct view *view;
     struct window_node *node;
     bool is_minimized;
-    bool is_sticky;
+    bool is_sticky = false;
 
     if ((flags & WINDOW_PROPERTY_DISPLAY) ||
         (flags & WINDOW_PROPERTY_SPACE) ||
         (flags & WINDOW_PROPERTY_IS_VISIBLE)) {
-        sid = window_space(window->id);
+        sid = window_space_and_sticky(window->id, &is_sticky);
+    } else if ((flags & WINDOW_PROPERTY_IS_STICKY) && !window_check_flag(window, WINDOW_STICKY)) {
+        is_sticky = window_is_sticky(window->id);
     }
 
     if ((flags & WINDOW_PROPERTY_LEVEL) ||
@@ -463,14 +475,14 @@ void window_serialize(FILE *rsp, struct window *window, uint64_t flags)
 
     if ((flags & WINDOW_PROPERTY_IS_VISIBLE) ||
         (flags & WINDOW_PROPERTY_IS_STICKY)) {
-        is_sticky = window_check_flag(window, WINDOW_STICKY) || window_is_sticky(window->id);
+        is_sticky = is_sticky || window_check_flag(window, WINDOW_STICKY);
     }
 
     bool did_output = false;
     fprintf(rsp, "{\n");
 
     if (flags & WINDOW_PROPERTY_ID) {
-        fprintf(rsp, "\t\"id\":%d", window->id);
+        fprintf(rsp, "\t\"id\":%u", window->id);
         did_output = true;
     }
 
@@ -545,7 +557,7 @@ void window_serialize(FILE *rsp, struct window *window, uint64_t flags)
     if (flags & WINDOW_PROPERTY_DISPLAY) {
         if (did_output) fprintf(rsp, ",\n");
 
-        int display = display_manager_display_id_arrangement(space_display_id(sid));
+        int display = window_query_display(query, sid);
         fprintf(rsp, "\t\"display\":%d", display);
         did_output = true;
     }
@@ -553,7 +565,7 @@ void window_serialize(FILE *rsp, struct window *window, uint64_t flags)
     if (flags & WINDOW_PROPERTY_SPACE) {
         if (did_output) fprintf(rsp, ",\n");
 
-        int space = space_manager_mission_control_index(sid);
+        int space = window_query_index(query, sid);
         fprintf(rsp, "\t\"space\":%d", space);
         did_output = true;
     }
@@ -682,7 +694,7 @@ void window_serialize(FILE *rsp, struct window *window, uint64_t flags)
         uint8_t ordered_in = 0;
         SLSWindowIsOrderedIn(g_connection, window->id, &ordered_in);
 
-        bool visible = ordered_in && !is_minimized && !window->application->is_hidden && (is_sticky || space_is_visible(sid));
+        bool visible = ordered_in && !is_minimized && !window->application->is_hidden && (is_sticky || window_query_visible(query, sid));
         fprintf(rsp, "\t\"is-visible\":%s", json_bool(visible));
         did_output = true;
     }
@@ -723,6 +735,12 @@ void window_serialize(FILE *rsp, struct window *window, uint64_t flags)
     }
 
     fprintf(rsp, "\n}");
+}
+
+void window_serialize(FILE *rsp, struct window *window, uint64_t flags)
+{
+    struct window_query query = {0};
+    window_serialize_with_query(rsp, window, flags, &query);
 }
 
 char *window_property_title_ts(uint32_t wid)

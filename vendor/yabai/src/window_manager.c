@@ -35,13 +35,15 @@ void window_manager_query_windows_for_spaces(FILE *rsp, uint64_t *space_list, in
 {
     TIME_FUNCTION;
 
+    struct window_query query = {0};
     int window_count = 0;
     uint32_t *window_list = space_window_list_for_connection(space_list, space_count, 0, &window_count, true);
 
     fprintf(rsp, "[");
     for (int i = 0; i < window_count; ++i) {
         struct window *window = window_manager_find_window(&g_window_manager, window_list[i]);
-        if (window) window_serialize(rsp, window, flags); else window_nonax_serialize(rsp, window_list[i], flags);
+        if (window) window_serialize_with_query(rsp, window, flags, &query);
+        else window_nonax_serialize(rsp, window_list[i], flags, &query);
         if (i < window_count - 1) fprintf(rsp, ",");
     }
     fprintf(rsp, "]\n");

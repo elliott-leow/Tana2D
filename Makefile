@@ -43,6 +43,8 @@ test:
 	./build/plane_late_restore_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -fno-objc-arc -fsanitize=address,undefined tests/plane_values_test.m -framework Cocoa -o build/plane_values_test
 	./build/plane_values_test
+	$(CC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined tests/window_query_test.c -o build/window_query_test
+	./build/window_query_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -fno-objc-arc -fsanitize=address,undefined tests/plane_state_writer_test.m -framework Cocoa -o build/plane_state_writer_test
 	./build/plane_state_writer_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -Wno-unused-function -fno-objc-arc -fsanitize=address,undefined tests/plane_arrangement_test.m -framework Cocoa -o build/plane_arrangement_test
