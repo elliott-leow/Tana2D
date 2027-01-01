@@ -637,8 +637,8 @@ function screens() {
         primary:{label:"Get Started", go:"next"}};
     },
     move: () => ({scene:"move", eyebrow:"Install",
-      title:"Put Tana2D in Applications", body:"That way your Mac remembers the permissions you give it, and you can always find it in Launchpad.",
-      primary:{label: waitingBtn("Move to Applications"), act:"move"}}),
+      title:"Copy Tana2D to Applications", body:"Setup verifies the copy and opens it from Applications. If Tana2D is already there, quit that copy first.",
+      primary:{label: waitingBtn("Copy to Applications"), act:"move"}}),
     accessibility: () => ({scene:"accessibility", eyebrow:"Permission",
       title:"Let Tana2D arrange your windows", body:"Click the button, then switch on <b>Tana2D</b> in the list. You may need to enter your password. This page moves on by itself.",
       primary:{label:"Open Settings", act:"accessibility"}, wait:"Waiting for the switch"}),

@@ -14,6 +14,10 @@ The engine retains its MIT-licensed yabai foundation and attribution.
    helper, then a choice of trackpad or keyboard, login startup, and a short
    interactive tour. Click **Start Tana2D** at the end.
 
+The **Copy to Applications** button verifies the staged copy before replacing a
+previous installation. Quit the installed copy first. If the new one fails to
+open, setup restores the previous bundle. macOS still checks downloads at launch.
+
 Nothing is tiled until the checks pass. Setup resumes where it left off after
 the Recovery restart: choosing **Shut Down** or **Restart** in setup registers
 Tana2D to reopen at login, and the later login question keeps or removes that.

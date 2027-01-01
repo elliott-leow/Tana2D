@@ -7,6 +7,7 @@
 #import "tana_config.h"
 #import "tana_display_settings.h"
 #import "tana_desktop_preferences.h"
+#import "tana_install.h"
 static TanaShortcutBinding *tana_parse_binding(NSString *, NSString *, NSUInteger);
 static TanaConfigSnapshot *tana_snapshot(NSDictionary *, NSDictionary *);
 static NSUInteger tana_parse_modifiers(NSString *);
@@ -773,29 +774,51 @@ static NSString *tana_other_manager_name(NSDictionary *s)
     operation.view.frame=self.web.bounds;
     [operation runOperationModalForWindow:self.window delegate:nil didRunSelector:NULL contextInfo:NULL];
 }
+static BOOL tana_install_running(NSString *path)
+{
+    NSString *target=path.stringByResolvingSymlinksInPath;
+    for(NSRunningApplication *app in [NSRunningApplication runningApplicationsWithBundleIdentifier:@"dev.tana2d.manager"])
+        if(!app.terminated && [app.bundleURL.path.stringByResolvingSymlinksInPath isEqual:target]) return YES;
+    return NO;
+}
 - (void)moveToApplications
 {
-    NSFileManager *fm=NSFileManager.defaultManager; NSString *source=NSBundle.mainBundle.bundlePath;
-    NSString *destination=@"/Applications/Tana2D.app";
-    if(![fm isWritableFileAtPath:@"/Applications"]) destination=[NSHomeDirectory() stringByAppendingPathComponent:@"Applications/Tana2D.app"];
-    [fm createDirectoryAtPath:destination.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:NULL];
-    if([fm fileExistsAtPath:destination]) {
-        NSString *identifier=[NSBundle bundleWithPath:destination].bundleIdentifier;
-        if(![identifier isEqual:NSBundle.mainBundle.bundleIdentifier]) { [self say:[NSString stringWithFormat:@"Another app is already at %@. Move it away, then try again.",destination]]; return; }
-        NSError *error=nil;
-        if(![fm trashItemAtURL:[NSURL fileURLWithPath:destination] resultingItemURL:NULL error:&error]) { [self say:@"The older Tana2D in Applications could not be replaced. Drag it to the Trash, then try again."]; return; }
-    }
-    NSError *error=nil;
-    if(![fm copyItemAtPath:source toPath:destination error:&error]) { [self say:@"Tana2D could not copy itself. Drag Tana2D into your Applications folder in Finder instead."]; return; }
-    /* Moving by hand clears quarantine; this copy needs the same so it is not translocated again. */
-    tana_run(@"/usr/bin/xattr",@[@"-dr",@"com.apple.quarantine",destination]);
-    NSWorkspaceOpenConfiguration *configuration=[NSWorkspaceOpenConfiguration configuration]; configuration.createsNewApplicationInstance=YES;
-    [[NSWorkspace sharedWorkspace] openApplicationAtURL:[NSURL fileURLWithPath:destination] configuration:configuration completionHandler:^(NSRunningApplication *app,NSError *openError) {
-        dispatch_async(dispatch_get_main_queue(),^{
-            if(app && !openError) [NSApp terminate:nil];
-            else [self say:@"Tana2D is now in Applications. Open it from there to continue."];
-        });
-    }];
+    NSString *source=NSBundle.mainBundle.bundlePath;
+    NSString *destination=[NSFileManager.defaultManager isWritableFileAtPath:@"/Applications"] ? @"/Applications/Tana2D.app" :
+        [NSHomeDirectory() stringByAppendingPathComponent:@"Applications/Tana2D.app"];
+    self.busy=YES;
+    [self.window standardWindowButton:NSWindowCloseButton].enabled=NO;
+    [self say:@"Copying and verifying Tana2D…"];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+        @autoreleasepool {
+            NSString *problem=nil;
+            NSDictionary *plan=tana_install_stage(NSFileManager.defaultManager,source,destination,^BOOL(NSString *stage) {
+                return tana_run(@"/usr/bin/codesign",@[@"--verify",@"--deep",@"--strict",@"--all-architectures",stage])==0;
+            },^BOOL(NSString *path){ return tana_install_running(path); },&problem);
+            dispatch_async(dispatch_get_main_queue(),^{
+                if(!plan) { [self.window standardWindowButton:NSWindowCloseButton].enabled=YES; self.busy=NO; [self say:problem]; return; }
+                NSWorkspaceOpenConfiguration *configuration=[NSWorkspaceOpenConfiguration configuration];
+                configuration.createsNewApplicationInstance=YES;
+                [[NSWorkspace sharedWorkspace] openApplicationAtURL:[NSURL fileURLWithPath:destination] configuration:configuration
+                    completionHandler:^(NSRunningApplication *app,NSError *openError) {
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,600*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+                        [self.window standardWindowButton:NSWindowCloseButton].enabled=YES;
+                        BOOL launched=app && !openError && !app.terminated &&
+                            [app.bundleURL.path.stringByResolvingSymlinksInPath isEqual:destination.stringByResolvingSymlinksInPath];
+                        if(!launched && tana_install_running(destination)) {
+                            self.busy=NO;
+                            [self say:[NSString stringWithFormat:@"Could not confirm the new copy. Check %@ before retrying.",destination]];
+                            return;
+                        }
+                        NSString *notice=tana_install_finish(NSFileManager.defaultManager,plan,launched);
+                        self.busy=NO;
+                        if(notice) [self say:notice];
+                        else [NSApp terminate:nil];
+                    });
+                }];
+            });
+        }
+    });
 }
 /* Setup reopens after the restart only because the person asked to continue. */
 - (void)registerResume

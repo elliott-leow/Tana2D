@@ -197,6 +197,8 @@ test:
 	./build/accessibility_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -Wno-unused-function -fno-objc-arc tests/desktop_preferences_test.m -framework Foundation -o build/desktop_preferences_test
 	./build/desktop_preferences_test
+	$(CC) -std=c11 -Wall -Wextra -Werror -fno-objc-arc -fblocks -fsanitize=address,undefined tests/tana_install_test.m -framework Foundation -o build/tana_install_test
+	./build/tana_install_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -fno-objc-arc -fblocks tests/setup_test.m -framework Cocoa -framework ServiceManagement -framework UniformTypeIdentifiers -framework QuartzCore -framework WebKit -o build/setup_test
 	./build/setup_test
 	$(CC) -fobjc-arc -Wall -Wextra -Werror tests/settings_ui_test.m -framework Cocoa -framework WebKit -o build/settings_ui_test
