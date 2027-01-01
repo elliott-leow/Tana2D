@@ -2783,6 +2783,7 @@ static bool hwm_number(struct token token, double *out)
     return end==text+token.length && hwm_position_valid(*out);
 }
 #include "plane_fixture_input.m"
+#include "plane_inventory.m"
 static void horizontal_command(FILE *rsp, char *message)
 {
     struct token command = get_token(&message);
@@ -2795,6 +2796,11 @@ static void horizontal_command(FILE *rsp, char *message)
         return;
     }
     if(token_equals(command,"windows")) { hwm_agent_list(rsp); return; }
+    if(token_equals(command,"planes")) {
+        NSData *json=hwm_encode_json(hwm_planes_snapshot());
+        if(!json) { daemon_fail(rsp,"plane geometry unavailable\n"); return; }
+        fwrite(json.bytes,1,json.length,rsp); fputc('\n',rsp); return;
+    }
     if(token_equals(command,"reveal")) {
         double id;
         if(!hwm_number(get_token(&message),&id) || !hwm_id_valid(id)) { daemon_fail(rsp,"expected window id\n"); return; }
@@ -2974,6 +2980,7 @@ static void horizontal_command(FILE *rsp, char *message)
         bool borderValid=borderVisible && hwm_plane_border_check_space(false) && hwm_plane_displayed_frame(hwm_plane_border_id,&border);
         if(borderValid) border=hwm_plane_border_frame; // The ring is several strips; report the whole.
         struct view *view=window_manager_find_managed_window(&g_window_manager,w);
+        HWMPlaneCamera camera=hwm_report_camera(view);
         displayedValid=hwm_report_frame(&displayed,displayedValid);
         borderValid=hwm_report_frame(&border,borderValid);
         CGRect preview=hwm_preview_target;
@@ -2982,7 +2989,7 @@ static void horizontal_command(FILE *rsp, char *message)
             @"displayedX":@(displayed.origin.x),@"displayedY":@(displayed.origin.y),@"displayedWidth":@(displayed.size.width),@"displayedHeight":@(displayed.size.height),
             @"borderX":@(border.origin.x),@"borderY":@(border.origin.y),@"borderWidth":@(border.size.width),@"borderHeight":@(border.size.height),
             @"borderWindow":@(hwm_plane_border_id),
-            @"borderPad":@(fmax(2,hwm_border_width)),@"cameraX":@(view?hwm_offset(view,hwm_now()):0),@"cameraY":@(hwm_plane_camera_y(hwm_now())),@"cameraScale":@(hwm_plane_scale),
+            @"borderPad":@(fmax(2,hwm_border_width)),@"cameraX":@(camera.x),@"cameraY":@(camera.y),@"cameraScale":@(camera.scale),
             @"navigationPending":@(hwm_nav_pending),@"navigationWindow":@(hwm_nav_window),@"focusedWindow":@(g_window_manager.focused_window_id),
             @"nativeValid":@(nativeValid),@"cachedValid":@(cachedValid),
             @"nativeX":@(actual.origin.x),@"nativeY":@(actual.origin.y),@"nativeWidth":@(actual.size.width),@"nativeHeight":@(actual.size.height),
@@ -3123,7 +3130,7 @@ static void horizontal_command(FILE *rsp, char *message)
     char *names[] = {"left","right","move-left","move-right","float","full","center","home","pause","reflow"};
     int actions[] = {HWM_LEFT,HWM_RIGHT,HWM_MOVE_LEFT,HWM_MOVE_RIGHT,HWM_FLOAT,HWM_FULL,HWM_CENTER,HWM_HOME,HWM_PAUSE,HWM_REFLOW};
     for (int i=0;i<10;++i) if (token_equals(command,names[i])) { hwm_action(actions[i]); return; }
-    daemon_fail(rsp,"strip commands: status, config-status, subscribe, left, right, move-left, move-right, move-first, move-last, float, sticky, full, center, home, scroll <offset>, width <points>, fit-visible, equalize, strip-up, strip-down, strip-<1-9>, send-strip-up, send-strip-down, send-strip-<1-9>, mark [key], jump-mark [key], jump <bundle id> [launch command], layout-save <name>, layout-load <name>, layout-list, overview, commands, reload-config, pause, reflow, quit\n");
+    daemon_fail(rsp,"strip commands: status, planes, windows, config-status, subscribe, left, right, move-left, move-right, move-first, move-last, float, sticky, full, center, home, scroll <offset>, width <points>, fit-visible, equalize, strip-up, strip-down, strip-<1-9>, send-strip-up, send-strip-down, send-strip-<1-9>, mark [key], jump-mark [key], jump <bundle id> [launch command], layout-save <name>, layout-load <name>, layout-list, overview, commands, reload-config, pause, reflow, quit\n");
 }
 
 void horizontal_plane_action(const char *name)

@@ -2,7 +2,7 @@
 
 Run on the active desktop, with normal Firefox windows and no deliberate
 floats. Default mode never moves the camera. --switch also exercises visual
-agent navigation on two tiles and restores the original focus and camera.
+agent navigation between two tiles on the active plane and restores focus and camera.
 Do not interact with the desktop during that optional check.
 """
 import argparse
@@ -11,13 +11,15 @@ from pathlib import Path
 import subprocess
 import time
 
+from live_health import inventory
+
 APP = Path('/Applications/Tana2D.app/Contents')
 WM = APP / 'MacOS/tana2d'
 AGENT = APP / 'Resources/tana2d-agent.py'
 
 
 def strip(*args):
-    return subprocess.check_output([WM, '-m', 'strip', *map(str, args)], text=True)
+    return subprocess.check_output([WM, '-m', 'strip', *map(str, args)], text=True, timeout=5)
 
 
 def read(command):
@@ -48,6 +50,12 @@ def candidates():
     return set(map(int, subprocess.check_output(['swift', '-e', source], text=True).split()))
 
 
+def unmatched(ids, rows, snapshot):
+    owners = inventory(snapshot)
+    return {wid for wid in ids if wid not in rows or wid not in owners or
+            (rows[wid]['display'], rows[wid]['pid']) != (owners[wid][0], owners[wid][2])}
+
+
 def test(switch):
     # A session restore may swap a temporary startup surface for its
     # documents while the two inventories are being read.
@@ -56,7 +64,7 @@ def test(switch):
         state = read('windows')
         rows = {w['id']: w for w in state['windows'] if w['app'] == 'Firefox'}
         camera, initial = geometry()
-        missing = ids - (rows.keys() & initial.keys())
+        missing = unmatched(ids, rows, read('planes'))
         if ids and not missing and not state['moving']:
             break
         time.sleep(.6)
@@ -66,10 +74,11 @@ def test(switch):
     print(f'{len(ids)} visible Firefox documents matched the layout')
     if not switch:
         return
-    assert len(ids) >= 2 and camera['scale'] == 1
-    first, second = sorted(ids)[:2]
+    local = ids.intersection(initial)
+    assert len(local) >= 2 and camera['scale'] == 1, 'Switch check requires two Firefox tiles on the active plane at 100%'
+    first, second = sorted(local)[:2]
     restore = next((w for w in state['windows'] if w['focused']), None)
-    assert restore, 'No initial focus to restore'
+    assert restore and restore['id'] in initial, 'Focus must be on the active plane for this check'
     try:
         for wid in (first, second, first):
             reply = subprocess.check_output(['python3', AGENT, 'reveal', str(wid)], text=True)
