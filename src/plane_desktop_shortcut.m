@@ -33,14 +33,16 @@ static bool hwm_return_available(void)
            !atomic_load(&hwm_plane_hidden) && !mission_control_is_active() && !hwm_pinch_button_down();
 }
 
-static bool hwm_return_in_docs(void)
+static bool hwm_return_in_docs(bool *knownPage)
 {
+    *knownPage=false;
     uint32_t wid=atomic_load(&hwm_return_browser_window);
     if(!wid || wid!=atomic_load(&hwm_click_published_focus)) return false;
     // Tab changes invalidate the old title before AX can fetch the new one.
     bool stale=false;
     NSString *title=hwm_ax_title_peek(wid,&stale);
-    return stale || !title.length || [title localizedCaseInsensitiveContainsString:@"Google Docs"];
+    *knownPage=!stale && title.length;
+    return !*knownPage || [title localizedCaseInsensitiveContainsString:@"Google Docs"];
 }
 
 /* The action bound to a key press, if any. */
@@ -67,10 +69,10 @@ static NSString *hwm_shortcut_at(CGEventRef event,int code,uint64_t *desktop)
         CGEventFlags mods=flags&TanaShortcutModifiers;
         if(mods==kCGEventFlagMaskCommand && (!name || [name isEqual:@"terminal"] || [name isEqual:@"terminal-keypad"])) {
             name=nil;
-            if(hwm_return_available() && !hwm_return_in_docs()) {
-                bool overWindow;
+            bool knownPage,overWindow;
+            if(hwm_return_available() && !hwm_return_in_docs(&knownPage)) {
                 uint64_t space=hwm_return_space(&overWindow);
-                if(space && (overWindow ? hwm_focused_app_terminal(snapshot) :
+                if(space && (overWindow ? hwm_focused_app_terminal(snapshot,knownPage) :
                              [snapshot boolAt:@"desktopTerminal" fallback:snapshot.shortcuts[@"terminal"]!=nil])) {
                     if(desktop) *desktop=space;
                     name=@"terminal";

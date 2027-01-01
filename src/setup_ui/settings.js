@@ -59,6 +59,7 @@ const preferences = (() => {
       "Mouse & trackpad": [
         ["gestureActivation", "Workspace gestures", "Outside the workspace view, activate gestures directly or hold Fn.", "unmodified", {unmodified:"Always", fn:"Hold Fn / Globe"}],
         ["wheelZoomDirection", "Wheel zoom direction", "Automatic zooms in when you roll forward. App scrolling stays unchanged.", "device", {device:"Automatic", follow:"Follow scrolling", reverse:"Reverse scrolling"}],
+        ["invertCommandWheel", "Reverse ⌘ + wheel only", "Use the opposite zoom direction when you hold Command. The browsing wheel stays unchanged.", false],
         ["wheelGain", "Wheel zoom speed", "Applies to ⌘ + wheel and to the wheel while browsing.", 1, [.4,3,.05]],
         ["swipeGain", "Trackpad pan speed", "", 1.15, [.4,3,.05]],
         ["pinchGain", "Pinch zoom speed", "", 1.35, [.4,3,.05]],
@@ -90,7 +91,7 @@ const preferences = (() => {
       "Return and keypad Enter": [
         ["maximizeReturn", "⌘ ⇧ Return to fill the screen", "Press again to restore the focused window and its neighbors.", true],
         ["desktopTerminal", "⌘ Return over empty space", "Open a terminal on the display under the pointer.", true],
-        ["autoTerminal", "⌘ Return in apps", "Open a terminal when the focused app has no matching menu shortcut. Browsers and common editors keep their commands. Set exceptions in App controls.", true]]
+        ["autoTerminal", "⌘ Return in apps", "Open a terminal when the focused app has no matching menu shortcut. Firefox opens a terminal except in Google Docs. Set exceptions in App controls.", true]]
     },
     apps: {
       "Two-finger pinch": [["pinchApps", "Two-finger pinch", "Pinch to zoom inside specific applications.", []]],

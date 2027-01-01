@@ -230,10 +230,12 @@ over them while browsing. Trackpad scrolling keeps its normal behavior.
 Under **Settings → Navigation → Wheel zoom direction**, **Automatic** makes
 rolling forward zoom in, independent of Natural Scrolling. If a mouse driver
 rewrites the direction, choose **Follow scrolling** or **Reverse scrolling**.
-These choices affect both ⌘ + wheel and the browsing wheel. They leave the
-system scroll preference, app scrolling, trackpad gestures and dragging alone.
-The corresponding `settings.wheelZoomDirection` values are `device`, `follow`
-and `reverse`.
+The direction applies to both ⌘ + wheel and the browsing wheel. Turn on
+**Reverse ⌘ + wheel only** to flip the direction while holding Command
+and keep the browsing wheel as it is. Neither setting changes app scrolling,
+trackpad gestures or dragging. In the config, set `settings.wheelZoomDirection`
+to `device`, `follow` or `reverse` and `settings.invertCommandWheel` to
+`true` to reverse just the Command gesture (off by default).
 
 With **Settings → Navigation → Auto-center windows** on, zooming in to 100% centers the window or split group
 under the pointer. One more zoom-in notch at 100% also centers it. Zooming
@@ -278,12 +280,16 @@ terminal over empty desktop space and in apps where the shortcut is free.
 Both work with keypad Enter. Ghostty opens on the display under the pointer
 at key-down, even if you move the mouse while it starts.
 
-Over a window, the **focused app** gets first use of Command + Return.
-Tana2D checks the app’s menu shortcuts in the background. During a first
-check or an incomplete read, the key stays in the app. Common browsers,
-editors and messaging apps also keep it for commands missing from their
-menus. In Google Docs the key inserts a page break. When the focused browser
-title identifies Google Docs, this also works with the pointer on wallpaper.
+In **Firefox**, Command + Return opens a terminal once Tana2D knows the
+focused tab’s title. When the title identifies Google Docs, the shortcut
+still inserts a page break, even with the pointer on wallpaper. To keep
+Firefox’s own shortcuts on all pages, add Firefox to **Keep ⌘ Return in
+the app** under **Settings → App controls**.
+
+Over other windows, Tana2D checks the **focused app**’s menu shortcuts in
+the background. During a first check or an incomplete read, the key stays
+in the app. Other common browsers, editors and messaging apps also keep it
+for commands missing from their menus.
 **Control + Option + Command + T** opens a terminal even in those apps.
 
 Use **Settings → Shortcuts** to switch the maximize, desktop terminal and

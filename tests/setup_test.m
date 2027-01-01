@@ -107,13 +107,14 @@ int main(void)
         NSString *zoom=[NSString stringWithFormat:@"displays.%@.wheelGain",first];
         NSString *delay=[NSString stringWithFormat:@"displays.%@.edgePanDelay",second];
         NSString *highlight=[NSString stringWithFormat:@"displays.%@.pointerHighlight",first];
-        NSDictionary *patch=@{@"settings":@{zoom:@1.8,delay:@0.7,highlight:@"off",@"wheelGain":@1.2,@"wheelZoomDirection":@"reverse",@"motionStrength":@.8,
+        NSDictionary *patch=@{@"settings":@{zoom:@1.8,delay:@0.7,highlight:@"off",@"wheelGain":@1.2,@"wheelZoomDirection":@"reverse",@"invertCommandWheel":@YES,@"motionStrength":@.8,
                                              @"autofocus":@"after-scroll",@"border.enabled":@NO,@"border.radius":@40},@"shortcuts":@{}};
         assert([editor savePreferences:patch path:testPath]);
         TanaConfig *configReader=[[[TanaConfig alloc] initWithPath:testPath defaultShortcuts:hwm_default_shortcuts()] autorelease];
         assert([configReader reload:NULL]);
         TanaConfigSnapshot *live=[configReader copySnapshot];
         assert([[live valueAt:@"wheelZoomDirection"] isEqual:@"reverse"]);
+        assert([live boolAt:@"invertCommandWheel" fallback:NO]);
         assert(tana_display_number(live,first,@"wheelGain",1)==1.8 && tana_display_number(live,second,@"wheelGain",1)==1.2);
         assert(tana_display_number(live,first,@"edgePanDelay",.18)==.18 && tana_display_number(live,second,@"edgePanDelay",.18)==.7);
         assert(tana_display_indicator(live,first)==TanaLocatorOff && tana_display_indicator(live,second)==TanaLocatorEntry);
@@ -124,7 +125,7 @@ int main(void)
         (void)tana_locator_configure; (void)tana_locator_sample;
         [live release];
         before=[NSData dataWithContentsOfFile:testPath];
-        for(NSDictionary *bad in @[@{@"wheelZoomDirection":@"bad"},@{@"wheelZoomDirection":@1},@{@"mouseApps":@[@"bad id"]},@{@"mouseApps":@[@1]},@{@"mouseApps":@"bad"},@{zoom:@4},@{delay:@YES},@{highlight:@1},@{@"displays.unknown.wheelGain":@1},@{@"border.radius":@41}]) {
+        for(NSDictionary *bad in @[@{@"invertCommandWheel":@1},@{@"wheelZoomDirection":@"bad"},@{@"wheelZoomDirection":@1},@{@"mouseApps":@[@"bad id"]},@{@"mouseApps":@[@1]},@{@"mouseApps":@"bad"},@{zoom:@4},@{delay:@YES},@{highlight:@1},@{@"displays.unknown.wheelGain":@1},@{@"border.radius":@41}]) {
             assert(![editor savePreferences:(@{@"settings":bad,@"shortcuts":@{}}) path:testPath]);
             assert([before isEqual:[NSData dataWithContentsOfFile:testPath]]);
         }

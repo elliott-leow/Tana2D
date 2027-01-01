@@ -67,6 +67,7 @@ static double hwm_mouse_wheel_steps(CGEventRef event)
  * allow the signed scroll direction to be chosen explicitly as well. */
 typedef enum { HWM_WHEEL_DEVICE, HWM_WHEEL_FOLLOW, HWM_WHEEL_REVERSE } HWMWheelDirection;
 static HWMWheelDirection hwm_wheel_direction;
+static bool hwm_invert_command_wheel;
 static double hwm_wheel_directed(double steps,HWMWheelDirection direction,bool inverted)
 {
     bool reverse=direction==HWM_WHEEL_DEVICE ? inverted : direction==HWM_WHEEL_REVERSE;
@@ -78,7 +79,8 @@ static double hwm_mouse_zoom_steps(CGEventRef event)
     double steps=hwm_mouse_wheel_steps(event);
     if(!steps) return 0;
     bool inverted=hwm_wheel_direction==HWM_WHEEL_DEVICE && [NSEvent eventWithCGEvent:event].isDirectionInvertedFromDevice;
-    return hwm_wheel_directed(steps,hwm_wheel_direction,inverted);
+    steps=hwm_wheel_directed(steps,hwm_wheel_direction,inverted);
+    return hwm_invert_command_wheel && (CGEventGetFlags(event)&kCGEventFlagMaskCommand) ? -steps : steps;
 }
 
 static double hwm_mouse_wheel_scale(double scale,double steps,double floor_scale)

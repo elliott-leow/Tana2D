@@ -192,19 +192,23 @@ static void hwm_return_menu_begin(void)
     hwm_return_menu_refresh();
 }
 
-static bool hwm_return_opens_terminal(TanaConfigSnapshot *snapshot,NSString *bundle,HWMReturnMenu menu)
+static bool hwm_return_opens_terminal(TanaConfigSnapshot *snapshot,NSString *bundle,HWMReturnMenu menu,bool knownPage)
 {
     if(!bundle.length || hwm_return_listed(snapshot,@"appReturnApps",bundle)) return false;
     if(hwm_return_listed(snapshot,@"terminalApps",bundle)) return true;
-    return hwm_auto_terminal(snapshot) &&
-           !hwm_app_reserves_return(bundle) && menu==HWM_RETURN_FREE;
+    if(!hwm_auto_terminal(snapshot)) return false;
+    // Firefox skips the menu scan like other browsers. Only use its shortcut
+    // after the focused tab has a fresh title and has passed the Docs check.
+    if([bundle caseInsensitiveCompare:@"org.mozilla.firefox"]==NSOrderedSame)
+        return knownPage && menu!=HWM_RETURN_CLAIMED;
+    return !hwm_app_reserves_return(bundle) && menu==HWM_RETURN_FREE;
 }
 
-static bool hwm_focused_app_terminal(TanaConfigSnapshot *snapshot)
+static bool hwm_focused_app_terminal(TanaConfigSnapshot *snapshot,bool knownPage)
 {
     NSRunningApplication *app=NSWorkspace.sharedWorkspace.frontmostApplication;
     if(!app || app.terminated || app.processIdentifier==getpid() ||
        app.activationPolicy!=NSApplicationActivationPolicyRegular) return false;
     NSArray *cached=[hwm_return_menus() objectForKey:app];
-    return hwm_return_opens_terminal(snapshot,app.bundleIdentifier,hwm_return_cached(cached,NSProcessInfo.processInfo.systemUptime));
+    return hwm_return_opens_terminal(snapshot,app.bundleIdentifier,hwm_return_cached(cached,NSProcessInfo.processInfo.systemUptime),knownPage);
 }

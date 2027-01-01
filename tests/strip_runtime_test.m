@@ -1582,7 +1582,10 @@ static void test_mouse_wheel(void)
     }
     hwm_wheel_direction=HWM_WHEEL_REVERSE;
     assert(hwm_mouse_zoom_steps(wheel)==-1);
+    hwm_invert_command_wheel=true;
+    assert(hwm_mouse_zoom_steps(wheel)==1);
     CGEventSetFlags(wheel,0);
+    assert(hwm_mouse_zoom_steps(wheel)==0);
     assert(hwm_mouse_wheel_steps(wheel)==0);
     atomic_store(&hwm_workspace_browsing,true);
     assert(hwm_mouse_history_direction(3,wheel)==-1 && hwm_mouse_history_direction(4,wheel)==1);
@@ -1604,6 +1607,9 @@ static void test_mouse_wheel(void)
     assert(hwm_mouse_zoom_steps(wheel)==-1);
     hwm_wheel_direction=HWM_WHEEL_FOLLOW;
     assert(hwm_mouse_zoom_steps(wheel)==1);
+    CGEventSetFlags(wheel,kCGEventFlagMaskCommand);
+    assert(hwm_mouse_zoom_steps(wheel)==-1);
+    hwm_invert_command_wheel=false;
     hwm_wheel_direction=HWM_WHEEL_REVERSE;
     CGEventFlags flags[]={kCGEventFlagMaskShift,kCGEventFlagMaskCommand|kCGEventFlagMaskShift,kCGEventFlagMaskControl,
                           kCGEventFlagMaskAlternate,kCGEventFlagMaskSecondaryFn};

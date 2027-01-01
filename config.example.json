@@ -16,6 +16,7 @@
     "mouseApps": [],
     "wheelGain": 1,
     "wheelZoomDirection": "device",
+    "invertCommandWheel": false,
     "edgePanDelay": 0.18,
     "edgePanSensitivity": 1,
     "zoomClickThreshold": 0.5,

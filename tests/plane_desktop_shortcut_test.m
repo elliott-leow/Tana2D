@@ -103,7 +103,7 @@ static bool titleStale;
 static _Atomic uint32_t hwm_return_browser_window;
 #define hwm_ax_title_peek(wid,stale) (*(stale)=titleStale,focusedTitle)
 static HWMReturnMenu focusedMenu;
-#define hwm_focused_app_terminal(snapshot) hwm_return_opens_terminal(snapshot,focusedBundle,focusedMenu)
+#define hwm_focused_app_terminal(snapshot,page) hwm_return_opens_terminal(snapshot,focusedBundle,focusedMenu,page)
 static bool hwm_paused,hwm_suspended,hwm_overview_active,hwm_plane_select_click;
 static bool mission,pressed,cursor_error,lookup_error,level_error,overlay;
 static int g_connection=1,hitOwner=2,hitLevel;
@@ -210,8 +210,21 @@ static void test_focused_shortcuts(void)
     load(@"{\"settings\":{\"appReturnApps\":[\"com.openai.codex\"],\"terminalApps\":[\"com.openai.codex\"]}}");
     assert(!resolve(36,cmd));
     focusedBundle=@"org.mozilla.firefox"; hwm_return_browser_window=91;
-    load(@"{\"settings\":{\"terminalApps\":[\"org.mozilla.firefox\"]}}");
+    load(@"{}");
+    focusedMenu=HWM_RETURN_UNKNOWN; // Browser menus are intentionally not scanned.
     focusedTitle=@"An ordinary page";
+    assert([resolve(36,cmd) isEqual:@"terminal"] && resolvedSpace==28);
+    assert([resolve(76,cmd|kCGEventFlagMaskNumericPad) isEqual:@"terminal"] && resolvedSpace==28);
+    focusedTitle=nil; assert(!resolve(36,cmd));
+    focusedTitle=@"Untitled document - Google Docs — Mozilla Firefox";
+    assert(!resolve(36,cmd) && !resolve(76,cmd));
+    focusedTitle=@"An ordinary page";
+    titleStale=true; assert(!resolve(36,cmd)); titleStale=false;
+    load(@"{\"settings\":{\"autoTerminal\":false}}");
+    assert(!resolve(36,cmd));
+    load(@"{\"settings\":{\"appReturnApps\":[\"org.mozilla.firefox\"]}}");
+    assert(!resolve(36,cmd));
+    load(@"{\"settings\":{\"terminalApps\":[\"org.mozilla.firefox\"]}}");
     assert([resolve(36,cmd) isEqual:@"terminal"]);
     titleStale=true; assert(!resolve(36,cmd)); titleStale=false;
     focusedTitle=@"Untitled document - Google Docs — Mozilla Firefox";

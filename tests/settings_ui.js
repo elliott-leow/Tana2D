@@ -54,9 +54,11 @@
   verify(el("[data-switch=panMomentum]").getAttribute("aria-checked")==="true" && change("gestureActivation").value==="fn" && Number(change("wheelGain").value)===1,"invalid values display runtime fallbacks");
   delete mock.s.configuration.settings.panMomentum; delete mock.s.configuration.settings.gestureActivation; delete mock.s.configuration.settings.wheelGain; mock.push();
   verify(change("wheelZoomDirection").value==="device","physical wheel default");
+  verify(el("[data-switch=invertCommandWheel]").getAttribute("aria-checked")==="false","Command wheel follows wheel direction by default");
+  click("[data-switch=invertCommandWheel]");
   set("[data-field=wheelZoomDirection]","reverse","change");
   save();
-  verify(st.configuration.settings.wheelZoomDirection==="reverse","save reversed wheel zoom");
+  verify(st.configuration.settings.wheelZoomDirection==="reverse" && st.configuration.settings.invertCommandWheel===true,"save independent Command wheel reversal");
   verify(el("[data-switch=autoCenter]").getAttribute("aria-checked")==="true","centering default");
   click("[data-switch=autoCenter]");
   set("[data-field=autoCenterDistance]",135);

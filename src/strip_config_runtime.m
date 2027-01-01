@@ -61,6 +61,7 @@ static bool hwm_config_reload(bool announce)
     hwm_magnetic_centering=[snapshot boolAt:@"magneticCentering" fallback:NO];
     hwm_auto_center=[snapshot boolAt:@"autoCenter" fallback:YES];
     hwm_pan_momentum=[snapshot boolAt:@"panMomentum" fallback:YES];
+    hwm_invert_command_wheel=[snapshot boolAt:@"invertCommandWheel" fallback:NO];
     id direction=[snapshot valueAt:@"wheelZoomDirection"] ?: @"device";
     if(![@[@"device",@"follow",@"reverse"] containsObject:direction])
         [problems addObject:@"settings.wheelZoomDirection must be device, follow or reverse"];
