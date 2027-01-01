@@ -29,10 +29,13 @@
 
 static os_unfair_lock hwm_ax_lock=OS_UNFAIR_LOCK_INIT;
 static NSMutableDictionary *hwm_ax_jobs;   /* window id -> TanaAXJob */
+// Command-Return's event tap reads only the focused browser's cached
+// title. Keep that one entry until focus changes, even on a crowded plane.
+static _Atomic uint32_t hwm_return_browser_window;
 static NSMutableDictionary *hwm_ax_titles; /* window id -> @[title, @(time), @(fetching), identity]; -INFINITY: expired */
 static NSMutableDictionary *hwm_ax_title_waiters; /* window id -> callers to tell when the fetch in flight lands */
 /* Window ids can be reused while an AX request is still in flight. */
-@interface TanaAXTitleIdentity : NSObject { @public AXUIElementRef window; double retry_after; uint64_t revision; BOOL fetch_was_expired; }
+@interface TanaAXTitleIdentity : NSObject { @public AXUIElementRef window; double retry_after; uint64_t revision; BOOL fetch_was_expired, retry_scheduled; }
 @end
 @implementation TanaAXTitleIdentity
 - (void)dealloc { if(window) CFRelease(window); [super dealloc]; }
@@ -162,7 +165,10 @@ static void hwm_ax_resize(uint32_t wid,AXUIElementRef window,AXUIElementRef app,
     os_unfair_lock_lock(&hwm_ax_lock);
     if(!hwm_ax_jobs) hwm_ax_jobs=[NSMutableDictionary new];
     TanaAXJob *job=hwm_ax_jobs[@(wid)];
-    if(job && !CFEqual(job->window,window)) { job=nil; } // The id was reused by a new window.
+    if(job && !CFEqual(job->window,window)) {
+        // A queued or claimed resize still belongs to the previous window.
+        job->cancel_through=job->epoch; job->pending=NO; job=nil;
+    }
     if(!job) {
         if(hwm_ax_jobs.count>128) {
             for(NSNumber *key in hwm_ax_jobs.allKeys) if(!((TanaAXJob *)hwm_ax_jobs[key])->running) [hwm_ax_jobs removeObjectForKey:key];
@@ -205,6 +211,26 @@ static bool hwm_ax_resize_busy(uint32_t wid)
     return busy;
 }
 
+/* Only a confirmed destroy retires a window. A refused close, minimize or
+ * hide still needs its title. Workers own their AX elements until completion. */
+static void hwm_ax_retire(uint32_t wid,AXUIElementRef window)
+{
+    if(!wid) return;
+    os_unfair_lock_lock(&hwm_ax_lock);
+    TanaAXJob *job=hwm_ax_jobs[@(wid)];
+    if(job && (!window || CFEqual(job->window,window))) {
+        job->cancel_through=job->epoch;
+        job->pending=NO;
+        [hwm_ax_jobs removeObjectForKey:@(wid)];
+    }
+    NSArray *entry=hwm_ax_titles[@(wid)];
+    if(entry && (!window || CFEqual(((TanaAXTitleIdentity *)entry[3])->window,window))) {
+        [hwm_ax_titles removeObjectForKey:@(wid)];
+        [hwm_ax_title_waiters removeObjectForKey:@(wid)];
+    }
+    os_unfair_lock_unlock(&hwm_ax_lock);
+}
+
 /* Press a window's close button. AXPress can wait on a save sheet or a busy
  * app for a long time; nothing in the strip waits with it. */
 static void hwm_ax_close(AXUIElementRef window)
@@ -217,6 +243,22 @@ static void hwm_ax_close(AXUIElementRef window)
         if(button) { AXUIElementPerformAction(button,kAXPressAction); CFRelease(button); }
         CFRelease(window);
     });
+}
+
+static NSString *hwm_ax_title_request(uint32_t,AXUIElementRef,NSString *,double,
+                                      void (^)(uint32_t,NSString *),TanaAXTitleIdentity *,uint64_t);
+
+/* A title invalidated during an AX call needs another read as soon as tabs
+ * settle. Only failed AX calls need the longer two-second backoff. */
+static void hwm_ax_title_schedule(uint32_t wid,TanaAXTitleIdentity *identity,uint64_t revision,double now,double delay)
+{
+    dispatch_block_t refresh=^{
+        hwm_ax_title_request(wid,identity->window,nil,now+delay+.001,nil,identity,revision);
+    };
+#ifdef HWM_AX_TESTING
+    if(hwm_ax_test_title_retry) { hwm_ax_test_title_retry(refresh); return; }
+#endif
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(delay*NSEC_PER_SEC)),hwm_ax_queue(),refresh);
 }
 
 /* A window's title without waiting for its app. The first request returns the
@@ -247,29 +289,53 @@ static NSString *hwm_ax_title_request(uint32_t wid,AXUIElementRef window,NSStrin
     bool fetching=entry && [entry[2] boolValue];
     bool was_expired=entry && [entry[1] doubleValue]==-INFINITY;
     bool fetch=!entry || (!fetching && now>=identity->retry_after && now-[entry[1] doubleValue]>2);
+    double delay=0; uint64_t deferred_revision=0;
+    if(was_expired && !fetch && !fetching && !identity->retry_scheduled && now<identity->retry_after) {
+        delay=identity->retry_after-now;
+        deferred_revision=identity->revision;
+        identity->retry_scheduled=YES;
+    }
     if(!hwm_ax_title_waiters) hwm_ax_title_waiters=[NSMutableDictionary new];
     if(fetch) {
         /* Eviction can remove the dictionary's last retain on this entry. */
         entry=[[entry retain] autorelease];
-        if(hwm_ax_titles.count>256) { [hwm_ax_titles removeAllObjects]; [hwm_ax_title_waiters removeAllObjects]; }
+        if(!entry && hwm_ax_titles.count>=256) {
+            // Evict one completed read. A cache miss must not cancel every
+            // in-flight request or invalidate an unrelated browser's title.
+            NSNumber *oldest=nil; double time=INFINITY;
+            uint32_t focused=atomic_load(&hwm_return_browser_window);
+            for(NSNumber *key in hwm_ax_titles) {
+                NSArray *item=hwm_ax_titles[key];
+                if(key.unsignedIntValue==focused || [item[2] boolValue] || ((TanaAXTitleIdentity *)item[3])->retry_scheduled) continue;
+                double stamp=[item[1] doubleValue];
+                if(stamp<time) { oldest=key; time=stamp; }
+            }
+            if(oldest) { [hwm_ax_titles removeObjectForKey:oldest]; [hwm_ax_title_waiters removeObjectForKey:oldest]; }
+        }
         if(!identity) {
             identity=[[[TanaAXTitleIdentity alloc] init] autorelease];
             identity->window=CFRetain(window);
         }
         ++identity->revision;
-        identity->fetch_was_expired=was_expired;
+        identity->fetch_was_expired=was_expired; identity->retry_scheduled=NO;
         hwm_ax_titles[@(wid)]=@[entry ? entry[0] : @"",@(now),@YES,identity];
     }
     /* Every caller that asked while the fetch is in flight is told when it
      * lands, not only the one that started it. */
-    if((fetch || fetching) && ready) {
+    if(ready && (fetch || fetching || identity->retry_scheduled)) {
         NSMutableArray *waiters=hwm_ax_title_waiters[@(wid)];
         if(!waiters) { waiters=[NSMutableArray array]; hwm_ax_title_waiters[@(wid)]=waiters; }
         void (^copied)(uint32_t,NSString *)=[ready copy];
-        [waiters addObject:copied];
+        // Label and feedback redraws reuse the same non-capturing blocks.
+        if(![waiters containsObject:copied]) [waiters addObject:copied];
         [copied release];
     }
+    if(delay>0) [identity retain];
     os_unfair_lock_unlock(&hwm_ax_lock);
+    if(delay>0) {
+        hwm_ax_title_schedule(wid,identity,deferred_revision,now,delay);
+        [identity release];
+    }
     if(fetch) {
         CFRetain(window);
         dispatch_async(hwm_ax_queue(),^{
@@ -290,25 +356,21 @@ static NSString *hwm_ax_title_request(uint32_t wid,AXUIElementRef window,NSStrin
             identity->retry_after=valid ? 0 : now+2;
             identity->fetch_was_expired=NO;
             hwm_ax_titles[@(wid)]=@[saved,expired ? @(-INFINITY) : @(now),@NO,identity];
-            NSArray *waiters=[[hwm_ax_title_waiters[@(wid)] retain] autorelease];
-            [hwm_ax_title_waiters removeObjectForKey:@(wid)];
+            // A valid but already superseded result is not an AX failure.
+            // Coalesce new notifications into a single delayed read and carry
+            // the original callbacks without nesting another block each time.
+            bool refresh=expired && (valid || !retry);
+            identity->retry_scheduled=refresh;
+            NSArray *waiters=nil;
+            if(!refresh) {
+                waiters=[hwm_ax_title_waiters[@(wid)] retain];
+                [hwm_ax_title_waiters removeObjectForKey:@(wid)];
+            }
             uint64_t retry_revision=identity->revision;
             os_unfair_lock_unlock(&hwm_ax_lock);
             if(valid && !expired && (changed || was_expired)) for(void (^done)(uint32_t,NSString *) in waiters) done(wid,saved);
-            else if(expired && !retry) {
-                // Cache-only requests (including focused browser titles)
-                // also need a fresh value if a tab changed during the read.
-                // Retry at most once, even for a permanently closed window.
-                dispatch_block_t refresh=^{
-                    hwm_ax_title_request(wid,identity->window,nil,now+2.001,^(uint32_t fresh_id,NSString *fresh) {
-                        for(void (^done)(uint32_t,NSString *) in waiters) done(fresh_id,fresh);
-                    },identity,retry_revision);
-                };
-#ifdef HWM_AX_TESTING
-                if(hwm_ax_test_title_retry) hwm_ax_test_title_retry(refresh); else
-#endif
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW,2*NSEC_PER_SEC),hwm_ax_queue(),refresh);
-            }
+            if(refresh) hwm_ax_title_schedule(wid,identity,retry_revision,now,valid ? .05 : 2);
+            [waiters release];
             [saved release];
         });
     }
@@ -343,7 +405,12 @@ static void hwm_ax_title_expire(uint32_t wid)
     NSArray *entry=hwm_ax_titles[@(wid)];
     // Also while a fetch is in flight: it may have read the old title.
     if(entry) {
-        ++((TanaAXTitleIdentity *)entry[3])->revision;
+        TanaAXTitleIdentity *identity=entry[3];
+        ++identity->revision;
+        if(identity->retry_scheduled) {
+            identity->retry_scheduled=NO;
+            [hwm_ax_title_waiters removeObjectForKey:@(wid)];
+        }
         hwm_ax_titles[@(wid)]=@[entry[0],@(-INFINITY),entry[2],entry[3]];
     }
     os_unfair_lock_unlock(&hwm_ax_lock);

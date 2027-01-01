@@ -100,7 +100,10 @@ int main(void)
         dummy->window=CFRetain(fresh);
         for(unsigned i=1000;i<1260;i++) hwm_ax_titles[@(i)]=@[@"x",@0,@NO,dummy];
         os_unfair_lock_unlock(&hwm_ax_lock);
+        hwm_return_browser_window=42;
         hwm_ax_title(44,fresh,@"",10,nil);
+        assert([hwm_ax_title_peek(42,NULL) isEqual:@"New title"]);
+        hwm_return_browser_window=0;
         hwm_ax_title(43,fresh,@"",10,nil); idle(43);
         dispatch_semaphore_signal(old_continue); dispatch_barrier_sync(hwm_ax_queue(),^{});
         assert([hwm_ax_title_peek_window(43,fresh,NULL) isEqual:@"New title"] && old_calls==0);
@@ -147,6 +150,52 @@ int main(void)
         (void)hwm_ax_title_peek(55,&stale); assert(stale);
         run_retry(); idle(55);
         assert([hwm_ax_title_peek(55,&stale) isEqual:@"New title"] && !stale);
+        // Rapid switches may also invalidate the retry. An ordinary page
+        // must eventually stop looking like an unavailable Docs title.
+        atomic_store(&block_new,true);
+        hwm_ax_title(56,fresh,nil,56,nil);
+        for(int i=0;i<3;i++) {
+            wait_signal(old_started);
+            hwm_ax_title_expire(56);
+            hwm_ax_title(56,fresh,nil,56+i*.02,nil);
+            dispatch_semaphore_signal(old_continue);
+            wait_signal(retry_scheduled);
+            if(i==2) atomic_store(&block_new,false);
+            run_retry();
+        }
+        idle(56);
+        assert([hwm_ax_title_peek(56,&stale) isEqual:@"New title"] && !stale);
+
+        // A title change while a failed read is backing off supersedes
+        // its callbacks. It must not discard the next request as well.
+        atomic_store(&fail_read,true);
+        hwm_ax_title(57,fresh,nil,60,nil);
+        wait_signal(retry_scheduled); idle(57);
+        hwm_ax_title_expire(57);
+        run_retry(); dispatch_barrier_sync(hwm_ax_queue(),^{});
+        before=reads;
+        hwm_ax_title(57,fresh,nil,60.1,^(uint32_t wid,NSString *title) {
+            assert(wid==57 && [title isEqual:@"New title"]); dispatch_semaphore_signal(recovered);
+        });
+        wait_signal(retry_scheduled);
+        assert(reads==before);
+        atomic_store(&fail_read,false);
+        run_retry(); wait_signal(recovered); idle(57);
+        assert([hwm_ax_title_peek(57,&stale) isEqual:@"New title"] && !stale);
+        // Closing and reusing an ID while its title is pending must
+        // neither notify the old caller nor evict the replacement title.
+        atomic_store(&block_old,true);
+        hwm_ax_title(58,old,nil,64,^(uint32_t wid,NSString *title) { (void)wid; (void)title; ++old_calls; });
+        wait_signal(old_started);
+        hwm_ax_retire(58,old);
+        hwm_ax_title(58,fresh,nil,65,nil); idle(58);
+        hwm_ax_retire(58,old);
+        dispatch_semaphore_signal(old_continue);
+        dispatch_barrier_sync(hwm_ax_queue(),^{});
+        assert(!old_calls && [hwm_ax_title_peek(58,&stale) isEqual:@"New title"] && !stale);
+        hwm_ax_retire(58,fresh);
+        assert(!hwm_ax_title_peek(58,NULL));
+
         // A permanently inaccessible window cannot queue retries forever.
         atomic_store(&fail_read,true); before=reads;
         hwm_ax_title(54,fresh,@"fallback",60,^(uint32_t wid,NSString *title) { (void)wid; (void)title; assert(false); });

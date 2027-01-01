@@ -131,6 +131,34 @@ static void test_dequeued_cancel(void)
     assert(atomic_load(&size_calls)==0);
 }
 
+static void test_retire_while_claimed(void)
+{
+    reset_ax();
+    AXUIElementRef old=AXUIElementCreateApplication(getpid());
+    AXUIElementRef replacement=AXUIElementCreateApplication(getpid()+1);
+    hwm_ax_test_before_issue=^(uint64_t epoch) {
+        (void)epoch; dispatch_semaphore_signal(claimed);
+        dispatch_semaphore_wait(allow_claim,DISPATCH_TIME_FOREVER);
+    };
+    hwm_ax_resize(1001,old,NULL,CGSizeMake(420,300));
+    expect_signal(claimed);
+    hwm_ax_retire(1001,replacement);
+    assert(hwm_ax_resize_busy(1001)); // A mismatched destroy is stale.
+    hwm_ax_retire(1001,old);
+    assert(!hwm_ax_resize_busy(1001));
+    dispatch_semaphore_signal(allow_claim);
+    dispatch_barrier_sync(hwm_ax_queue(),^{});
+    assert(!atomic_load(&size_calls));
+    hwm_ax_test_before_issue=nil;
+    hwm_ax_resize(1001,replacement,NULL,CGSizeMake(700,480));
+    expect_signal(issued);
+    hwm_ax_retire(1001,old);
+    assert(hwm_ax_resize_busy(1001));
+    dispatch_semaphore_signal(allow_issue); wait_idle(1001);
+    assert(atomic_load(&size_calls)==1);
+    CFRelease(replacement); CFRelease(old);
+}
+
 static void test_new_resize_after_cancel(void)
 {
     reset_ax();
@@ -258,6 +286,7 @@ int main(void)
     @autoreleasepool {
         test_pending_cancel();
         test_dequeued_cancel();
+        test_retire_while_claimed();
         test_new_resize_after_cancel();
         test_issued_resize_is_not_cancellable();
         test_new_request_waits_for_enhanced_ui_restore();

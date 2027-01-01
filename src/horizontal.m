@@ -1074,7 +1074,6 @@ static void hwm_pinch_present(struct view *view,double time)
 
 /* Keep page breaks in Docs even if the pointer drifts onto wallpaper.
  * Only prime a focused browser's existing asynchronous title cache. */
-static _Atomic uint32_t hwm_return_browser_window;
 static void hwm_return_focus(struct window *window)
 {
     uint32_t wid=0;
@@ -2712,6 +2711,7 @@ static void horizontal_destroying(struct window *window,bool whole_app)
     /* A window whose document tag Tana2D held is gone with it: left counted,
      * the housekeeping sweep kept scanning the window table at rest. */
     if(window->strip_undocumented) { window->strip_undocumented=false; if(hwm_underlap_count>0) --hwm_underlap_count; }
+    hwm_ax_retire(window->id,window->ref);
     hwm_group_forget(window->id);
     hwm_workflow_window_removed(window);
     horizontal_removing(window,whole_app);
