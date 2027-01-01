@@ -652,6 +652,19 @@ static inline bool hwm_focus_intent_sample(HWMFocusIntent *s,uint32_t window,dou
     if(s->window!=window) { s->window=window; s->entered=now; }
     return now-s->entered>=HWM_FOCUS_DWELL || hwm_focus_intent_speed(s,now)<=HWM_FOCUS_SETTLE_SPEED;
 }
+/* Always record speed, even while crossing the focused window. A delayed
+ * hit test is useful only if the pointer might hand focus to another window.
+ * Confirm a first sparse sample after rest before switching applications. */
+static inline double hwm_focus_intent_delay(HWMFocusIntent *s,uint32_t window,uint32_t focused,
+                                           double x,double y,double now,double last_focus)
+{
+    bool entered=s->window!=window;
+    bool settled=hwm_focus_intent_sample(s,window,x,y,now);
+    if(window==focused) return 0;
+    if(entered || !settled) return HWM_FOCUS_SETTLE+.004;
+    double wait=last_focus+HWM_FOCUS_INTERVAL-now;
+    return wait>0 ? wait+.002 : 0;
+}
 /* A check after the pointer went quiet: nothing new is noted. */
 static inline bool hwm_focus_intent_settled(const HWMFocusIntent *s,uint32_t window,double now)
 {

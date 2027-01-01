@@ -312,6 +312,18 @@ static void test_simultaneous_multi_neighbor_snap(void)
 /* A quick sweep focuses nothing on the way; slowing, stopping or staying does. */
 static void test_focus_intent(void)
 {
+    // Moving fast within the focused tile should never enqueue extra
+    // WindowServer lookups. Carry speed into a crossing, then confirm at rest.
+    HWMFocusIntent sweep={0};
+    for(int i=0;i<60;i++)
+        near(hwm_focus_intent_delay(&sweep,11,11,150+12*i,300,1+i*.008,1),0);
+    assert(hwm_focus_intent_speed(&sweep,1.472)>HWM_FOCUS_SETTLE_SPEED);
+    double delay=hwm_focus_intent_delay(&sweep,12,11,870,300,1.48,1);
+    assert(delay>=HWM_FOCUS_SETTLE);
+    near(hwm_focus_intent_delay(&sweep,12,11,870,300,1.48+delay,1),0);
+    // A recent handoff still enforces the rate limit on the next target.
+    assert(hwm_focus_intent_delay(&sweep,12,11,870,300,1.6,1.55)>.09);
+    near(hwm_focus_intent_delay(&sweep,12,12,870,300,1.61,1.55),0);
     HWMFocusIntent s={0}; double t=10,x=0;
     // 4800 points per second, a report every 8 ms, across windows 1..4.
     // The sweep starts in window 1, already focused; it crosses 2, 3 and 4.
