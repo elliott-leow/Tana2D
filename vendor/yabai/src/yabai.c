@@ -143,7 +143,10 @@ static inline bool configure_settings_and_acquire_lock(void)
 
     snprintf(g_sa_socket_file, sizeof(g_sa_socket_file), SA_SOCKET_PATH_FMT, user);
     snprintf(g_socket_file, sizeof(g_socket_file), SOCKET_PATH_FMT, user);
-    snprintf(g_lock_file, sizeof(g_lock_file), LCFILE_PATH_FMT, user);
+    // Match setup and the other managers using this login's shared lock.
+    struct passwd *account = getpwuid(getuid());
+    if (!account || !account->pw_name) return false;
+    snprintf(g_lock_file, sizeof(g_lock_file), LCFILE_PATH_FMT, account->pw_name);
 
     NSApplicationLoad();
     g_pid = getpid();
@@ -170,22 +173,8 @@ static inline bool configure_settings_and_acquire_lock(void)
     hook_autoreleasepool_release();
 #endif
 
-    int handle = open(g_lock_file, O_CREAT | O_WRONLY | O_CLOEXEC, 0600);
-    if (handle == -1) {
-        error("tana2d: could not create lock-file! abort..\n");
-    }
-
-    struct flock lockfd = {
-        .l_start  = 0,
-        .l_len    = 0,
-        .l_pid    = g_pid,
-        .l_type   = F_WRLCK,
-        .l_whence = SEEK_SET
-    };
-
-    if (fcntl(handle, F_SETLK, &lockfd) == -1) return false;
-    g_lock_fd = handle;
-    return true;
+    g_lock_fd = tana_manager_acquire(g_lock_file);
+    return g_lock_fd >= 0;
 }
 #pragma clang diagnostic pop
 

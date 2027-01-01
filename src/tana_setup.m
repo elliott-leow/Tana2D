@@ -8,6 +8,7 @@
 #import "tana_display_settings.h"
 #import "tana_desktop_preferences.h"
 #import "tana_install.h"
+#import "tana_manager_lock.h"
 static TanaShortcutBinding *tana_parse_binding(NSString *, NSString *, NSUInteger);
 static TanaConfigSnapshot *tana_snapshot(NSDictionary *, NSDictionary *);
 static NSUInteger tana_parse_modifiers(NSString *);
@@ -69,10 +70,7 @@ static pid_t tana_other_manager(void)
 {
     struct passwd *pw=getpwuid(getuid()); if(!pw) return 0;
     char path[1024]; snprintf(path,sizeof(path),"/tmp/yabai_%s.lock",pw->pw_name);
-    int fd=open(path,O_RDONLY|O_NOFOLLOW); if(fd<0) return 0;
-    struct flock lock={.l_type=F_WRLCK,.l_whence=SEEK_SET,.l_start=0,.l_len=0};
-    int result=fcntl(fd,F_GETLK,&lock); close(fd);
-    return result==0 && lock.l_type!=F_UNLCK ? lock.l_pid : 0;
+    return tana_manager_owner(path);
 }
 
 static int tana_run(NSString *path,NSArray *arguments)
