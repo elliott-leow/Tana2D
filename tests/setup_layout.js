@@ -32,6 +32,18 @@
             check(document.activeElement===button,"poll dropped keyboard focus");
           }
           if (name==="otherManager") check($("title").textContent.includes(st.otherManager),"app name shown incorrectly");
+          if (["recReady","restart","otherManager"].includes(name)) {
+            const action=panel.querySelector(".primary");
+            let fired=false;
+            action.onclick=()=>{ fired=true; };
+            $("title").focus();
+            window.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",cancelable:true}));
+            check(!fired,"Return on a heading triggered a power or quit action");
+            action.focus();
+            const repeat=new KeyboardEvent("keydown",{key:"Enter",repeat:true,cancelable:true,bubbles:true});
+            action.dispatchEvent(repeat);
+            check(!fired && repeat.defaultPrevented, "key repeat allowed to activate the focused button");
+          }
         }
         recIndex=0;
       }

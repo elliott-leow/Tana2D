@@ -69,6 +69,10 @@ def run(wm):
     status = strip('status')
     check(status['ready'] and status['backend'] and not status['paused'], 'Manager is paused or unavailable')
     check(not status['layout_save_failed'], 'Most recent layout save failed')
+    # Use a separate process. POSIX F_GETLK does not report our own locks.
+    setup = read(wm, '--setup-status')
+    check(status.get('pid', 0) > 1 and status['pid'] == setup['otherManagerPID'],
+          'Running Tana2D does not own the shared window manager lock')
     displays = read(wm, '-m', 'query', '--displays')
     snapshot = strip('planes')
     owners = inventory(snapshot)
@@ -78,7 +82,7 @@ def run(wm):
     perf = strip('pacing')
     return {'version': status['version'], 'backend': backend['version'], 'displays': len(planes),
             'tiles': len(owners), 'tiles_by_display': [len(p['windows']) for p in planes],
-            'tap_enabled': inputs['tap_enabled'], 'input_monitoring_in_cli': access['input_monitoring'],
+            'owns_lock': True, 'tap_enabled': inputs['tap_enabled'], 'input_monitoring_in_cli': access['input_monitoring'],
             'frames': perf['frames'], 'frames_dropped': perf['frames_dropped'],
             'frames_over_8ms': perf['frames_over_8ms'], 'frames_over_budget': perf.get('frames_over_budget'),
             'last_frame_budget_ms': perf.get('last_frame_budget_ms'),

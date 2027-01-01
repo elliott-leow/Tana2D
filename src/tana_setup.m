@@ -88,6 +88,12 @@ static pid_t tana_other_manager(void)
     char path[1024]; snprintf(path,sizeof(path),"/tmp/yabai_%s.lock",user);
     return tana_manager_owner(path);
 }
+static BOOL tana_manager_matches_request(id requested,NSDictionary *shown,pid_t current)
+{
+    return current>1 && current!=getpid() && [requested isKindOfClass:NSNumber.class] &&
+           !tana_dp_bool(requested) && [requested isEqual:@(current)] &&
+           [shown[@"step"] isEqual:@"otherManager"] && [shown[@"otherManagerPID"] isEqual:requested];
+}
 
 static int tana_run(NSString *path,NSArray *arguments)
 {
@@ -735,7 +741,7 @@ static NSString *tana_other_manager_name(NSDictionary *s)
     else if([action isEqual:@"installHelper"]) [self installHelper];
     else if([action isEqual:@"openSpaces"]) [self openSettings:@"x-apple.systempreferences:com.apple.Desktop-Settings.extension"];
     else if([action isEqual:@"logOut"]) [self power:@"rlgo" resume:YES];
-    else if([action isEqual:@"quitOther"]) [self quitOtherManager];
+    else if([action isEqual:@"quitOther"]) [self quitOtherManager:value];
     else if([action isEqual:@"login"]) [self setLogin:[value boolValue]];
     else if([action isEqual:@"style"]) [self applyStyle:[value isEqual:@"keyboard"]];
     else if([action isEqual:@"openConfig"]) [self configuration];
@@ -931,11 +937,18 @@ static BOOL tana_install_running(NSString *path)
         }
     }];
 }
-- (void)quitOtherManager
+- (void)quitOtherManager:(id)requested
 {
-    pid_t pid=[tana_setup_status()[@"otherManagerPID"] intValue]; if(!pid) return;
+    pid_t pid=tana_other_manager();
+    if(!tana_manager_matches_request(requested,self.lastState,pid)) {
+        self.message=@"The running window manager changed. Check which one is active and try again.";
+        return;
+    }
     NSRunningApplication *app=[NSRunningApplication runningApplicationWithProcessIdentifier:pid];
-    if(!(app && [app terminate])) kill(pid,SIGTERM);
+    if(!app || app.terminated || tana_other_manager()!=pid || ![app terminate]) {
+        self.message=@"Quit the other window manager from its menu or the service that started it.";
+        return;
+    }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(2*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
         if(tana_other_manager()==pid) [self say:@"It is still running. Quit it from its own menu, or turn off its Open at Login setting and restart."];
     });

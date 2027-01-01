@@ -91,6 +91,13 @@ int main(void)
         assert(controls.count==2 && [controls[@"settings"] isEqual:@{@"mouseMode":@YES}]);
         assert([controls[@"shortcuts"] isEqual:privateConfig[@"shortcuts"]]);
         assert([privateConfig[@"settings"][@"commands"][@"terminal"] isEqual:@"private"]);
+        pid_t shownPID=getpid()+1;
+        NSDictionary *shown=@{@"step":@"otherManager",@"otherManagerPID":@(shownPID)};
+        assert(tana_manager_matches_request(@(shownPID),shown,shownPID));
+        assert(!tana_manager_matches_request(@(shownPID),shown,shownPID+1));
+        assert(!tana_manager_matches_request(@(shownPID+1),shown,shownPID+1));
+        assert(!tana_manager_matches_request(@(shownPID),@{},shownPID));
+        assert(!tana_manager_matches_request(@YES,shown,1));
         NSString *testDir=[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
         NSString *testPath=[testDir stringByAppendingPathComponent:@"config.json"];
         [NSFileManager.defaultManager createDirectoryAtPath:testDir withIntermediateDirectories:YES attributes:nil error:NULL];

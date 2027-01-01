@@ -668,7 +668,7 @@ function screens() {
       primary:{label:"Open Settings", act:"openSpaces"}, secondary:{label:"Log Out", act:"logOut"}}),
     otherManager: () => ({scene:"otherManager", eyebrow:"One at a time",
       title:`Quit ${s.otherManager || "the other window manager"}`, body:"Only one app can arrange your windows at a time.",
-      primary:{label:"Quit Other Manager", act:"quitOther"}, wait:"Checking"}),
+      primary:{label:"Quit Other Manager", act:"quitOther", value:s.otherManagerPID}, wait:"Checking"}),
     fullscreen: () => ({scene:"fullscreen", eyebrow:"Desktop",
       title:"Show a desktop", body:"Switch to a regular desktop on any display. You can keep full-screen apps open on your other screens.",
       wait:"Checking automatically"}),
@@ -797,6 +797,7 @@ function show(id, {soft = false} = {}) {
       if (!b) continue;
       const label = typeof b.label === "object" ? b.label : {label: b.label};
       const btn = document.createElement("button"); btn.className = `btn ${kind}` + (b.pulse ? " pulse" : "");
+      if (["shutDownForRecovery","restart","logOut","quitOther"].includes(b.act)) btn.dataset.explicit="true";
       btn.innerHTML = (label.busy ? `<span class="spinner"></span>` : "") + esc(label.label); btn.disabled = !!label.busy;
       btn.onclick = () => { if (b.act) send(b.act, b.value); if (b.then) go(b.then); else if (b.go) go(b.go); };
       $("actions").appendChild(btn);
@@ -932,9 +933,13 @@ addEventListener("keydown", e => {
     }
   }
 
-  if (e.isComposing || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || e.repeat) return;
+  if (e.isComposing || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+  if (e.repeat) { if (e.key==="Enter") e.preventDefault(); return; }
   if (e.key === "Enter" && !(document.activeElement && document.activeElement.tagName === "BUTTON")) {
-    const p = document.querySelector("#actions .btn.primary"); if (p && !p.disabled) { e.preventDefault(); p.click(); }
+    // A status transition can replace the button that received Return.
+    // Ending a session or closing another app requires focusing that action.
+    const p = document.querySelector("#actions .btn.primary");
+    if (p && !p.disabled && !p.dataset.explicit && document.activeElement!==$("details")) { e.preventDefault(); p.click(); }
   }
   if (e.key === "Escape") { const s = [...document.querySelectorAll("#actions .btn.secondary")].find(b => /Back/.test(b.textContent)); if (s) s.click(); }
 });
