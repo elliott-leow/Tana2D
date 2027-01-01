@@ -43,7 +43,14 @@ static bool hwm_planes_place(struct window *w,struct view *d,HWMPlanePoint p) {
 }
 static void hwm_planes_load(int index) { assert(index==0); loads++; }
 static int hwm_planes_read(HWMDisplayNow *out) { out[0]=current; return 1; }
+static void hwm_planes_refresh(void);
 #include "../src/plane_displays.m"
+static int refreshes;
+static void hwm_planes_refresh(void) {
+    refreshes++;
+    hwm_topology_scanned(&current,1);
+    hwm_reconnect_restore(&current,1);
+}
 int main(void) { @autoreleasepool {
     hwm_planes.count=1; hwm_planes.plane[0]=(HWMDisplayPlane){.display=2,.space=2,.visible=true,.camera={8,9,1}};
     current=(HWMDisplayNow){.display=2,.space=2,.user=true,.spaces={2},.space_count=1};
@@ -104,6 +111,47 @@ int main(void) { @autoreleasepool {
     assert(r->uuid[0] && r->windows[0].id==1 && !r->windows[0].armed && hwm_reconnect_retry_due>now_clock);
     waiting_id=0; hwm_reconnect_restore(&current,1);
     assert(!r->uuid[0]);
+    // An incomplete scan of the other display cannot establish that the
+    // old Space vanished. Wait before restoring either camera or windows.
+    strlcpy(r->uuid,"monitor",sizeof(r->uuid)); r->plane.space=9; r->count=1;
+    r->windows[0]=(struct hwm_reconnect_window){.id=1,.identity=&windows[0],.pid=42,.armed=true,.fallback_space=1,.fallback_x=30,.fallback_y=20,.fallback_width=400,.fallback_height=300};
+    HWMDisplayNow incomplete[]={current,{.display=1,.space=1,.user=true}};
+    hwm_reconnect_retry_due=0; hwm_reconnect_restore(incomplete,2);
+    assert(r->uuid[0] && !r->camera_restored && attempts[0]==3 && hwm_reconnect_retry_due>now_clock);
+    // When the scan completes, the old Space is still on that display, so
+    // the saved placement must be discarded without relocating the window.
+    incomplete[1].spaces[0]=1; incomplete[1].spaces[1]=9; incomplete[1].space_count=2;
+    hwm_reconnect_restore(incomplete,2);
+    assert(!r->uuid[0] && attempts[0]==3 && owners[0]==&fallback);
+    // If the completed scan instead confirms absence, restoration proceeds.
+    strlcpy(r->uuid,"monitor",sizeof(r->uuid)); r->plane.space=9; r->count=1;
+    r->windows[0]=(struct hwm_reconnect_window){.id=1,.identity=&windows[0],.pid=42,.armed=true,.fallback_space=1,.fallback_x=30,.fallback_y=20,.fallback_width=400,.fallback_height=300,.x=90,.y=80,.width=500,.height=600};
+    incomplete[1].space_count=0;
+    hwm_reconnect_restore(incomplete,2);
+    assert(r->uuid[0] && attempts[0]==3);
+    incomplete[1].spaces[0]=1; incomplete[1].space_count=1;
+    hwm_reconnect_restore(incomplete,2);
+    assert(!r->uuid[0] && attempts[0]==4 && owners[0]==&dest);
+    // A blank scan may be the last notification. One idle sweep is
+    // sufficient once the metadata is available. No refresh work at rest.
+    now_clock=20;
+    current.space_count=0;
+    hwm_topology_scanned(NULL,0);
+    hwm_reconnect_retry();
+    assert(!refreshes && hwm_topology_retry_due==21);
+    now_clock=21; hwm_reconnect_retry();
+    assert(refreshes==1 && hwm_topology_retry_due==23);
+    now_clock=22; hwm_reconnect_retry();
+    assert(refreshes==1);
+    current.space_count=1;
+    now_clock=23; hwm_reconnect_retry();
+    assert(refreshes==2 && !hwm_topology_retry_due && !hwm_topology_retry_delay);
+    now_clock=30; hwm_reconnect_retry();
+    assert(refreshes==2);
+    for(int i=0;i<10;i++) { hwm_topology_scanned(NULL,0); now_clock=hwm_topology_retry_due; }
+    assert(hwm_topology_retry_delay==30);
+    hwm_topology_scanned(&current,1);
+    assert(!hwm_topology_retry_due && !hwm_topology_retry_delay);
     puts("reconnect retries only failed transfers without resetting camera");
     return 0;
 } }

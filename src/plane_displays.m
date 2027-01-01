@@ -122,7 +122,9 @@ static int hwm_planes_read(HWMDisplayNow *out)
         d.user=d.space && space_is_user(d.space);
         int spaces=0; uint64_t *sids=display_space_list(did,&spaces);
         for(int j=0;sids && j<spaces && d.space_count<HWM_DISPLAY_SPACES;j++) if(space_is_user(sids[j])) d.spaces[d.space_count++]=sids[j];
-        if(!(d.frame.width>0) || !(d.frame.height>0)) continue;
+        // A partially configured screen is still connected. Dropping only
+        // that entry would turn a transient mode change into a disconnect.
+        if(!(d.frame.width>0) || !(d.frame.height>0)) return 0;
         out[n++]=d;
     }
     return n;
@@ -696,6 +698,26 @@ static void hwm_reconnect_arm(void)
 }
 #endif
 
+static double hwm_topology_retry_due, hwm_topology_retry_delay;
+static bool hwm_topology_complete(const HWMDisplayNow *now,int count)
+{
+    for(int d=0;d<count;d++) if(now[d].space_count<=0) return false;
+    return count>0;
+}
+
+/* A change notification can arrive before the display scan is usable, with
+ * no follow-up notification. Retry on the idle sweep and back off if a
+ * display stays unavailable. A real notification still acts immediately. */
+static void hwm_topology_scanned(const HWMDisplayNow *now,int count)
+{
+    if(hwm_topology_complete(now,count)) {
+        hwm_topology_retry_due=hwm_topology_retry_delay=0;
+        return;
+    }
+    hwm_topology_retry_delay=fmin(30,fmax(1,hwm_topology_retry_delay*2));
+    hwm_topology_retry_due=hwm_now()+hwm_topology_retry_delay;
+}
+
 static void hwm_reconnect_restore(const HWMDisplayNow *now,int count)
 {
     for(int i=0;i<HWM_DISPLAY_PLANES;i++) {
@@ -708,6 +730,9 @@ static void hwm_reconnect_restore(const HWMDisplayNow *now,int count)
         bool connected=false;
         for(int d=0;d<count;d++) if(now[d].display==p->display) { connected=true; break; }
         if(!connected) continue;
+        // An empty desktop list can be a transient WindowServer read during
+        // reconfiguration. It cannot prove the old Space is absent elsewhere.
+        if(!hwm_topology_complete(now,count)) { hwm_reconnect_retry_due=hwm_now()+1; continue; }
         /* Fullscreen or a surviving old desktop on another display is not
          * safe to take over, even if this UUID has returned. */
         if(!p->visible) { hwm_reconnect_retry_due=hwm_now()+1; continue; }
@@ -761,11 +786,18 @@ static void hwm_reconnect_retry(void)
         hwm_rehome_retry(now_time);
         hwm_reconnect_arm();
     }
-    if(!hwm_reconnect_retry_due || hwm_now()<hwm_reconnect_retry_due) return;
+    if(hwm_topology_retry_due) {
+        if(now_time>=hwm_topology_retry_due) {
+            hwm_reconnect_retry_due=0;
+            hwm_planes_refresh(); // also processes pending reconnects
+        }
+        return;
+    }
+    if(!hwm_reconnect_retry_due || now_time<hwm_reconnect_retry_due) return;
     hwm_reconnect_retry_due=0;
     HWMDisplayNow now[HWM_DISPLAY_PLANES]; int count=hwm_planes_read(now);
-    if(!count) { hwm_reconnect_retry_due=hwm_now()+1; return; }
-    hwm_reconnect_restore(now,count);
+    hwm_topology_scanned(now,count);
+    if(count) hwm_reconnect_restore(now,count);
 }
 
 #ifndef HWM_PLANES_RECONNECT_TEST
@@ -775,6 +807,7 @@ static void hwm_planes_refresh(void)
 {
     HWMDisplayNow now[HWM_DISPLAY_PLANES];
     int count=hwm_planes_read(now);
+    hwm_topology_scanned(now,count);
     if(!count) return; // Asleep or reconfiguring: keep what there is.
     hwm_planes_hidden_checked=-10;
     hwm_planes_save_live();

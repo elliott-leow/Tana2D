@@ -68,6 +68,19 @@ int main(void)
     assert(set.plane[0].visible && !set.plane[1].visible);
     assert(set.count==2 && removed_count==0 && set.plane[1].space==21);
 
+    // An empty desktop list during reconfiguration is not evidence that
+    // the existing desktop was deleted, even if another desktop is current.
+    HWMDisplayNow incomplete[]={display(1,11,true,left,a_spaces,2),display(2,22,true,moved,NULL,0)};
+    hwm_display_planes_sync(&set,incomplete,2,removed,&removed_count);
+    assert(set.count==2 && removed_count==0 && set.plane[1].space==21 && set.plane[1].display==2);
+    hwm_display_planes_sync(&set,full,2,removed,&removed_count);
+    assert(set.count==2 && removed_count==0 && set.plane[1].space==21);
+    HWMDisplayPlanes partial_unplug={0};
+    hwm_display_planes_sync(&partial_unplug,two,2,NULL,NULL);
+    HWMDisplayNow survivor[]={display(1,11,true,left,NULL,0)};
+    hwm_display_planes_sync(&partial_unplug,survivor,1,removed,&removed_count);
+    assert(partial_unplug.count==1 && partial_unplug.plane[0].space==11 && removed_count==1 && removed[0]==21);
+
     // The plane's desktop is removed: the display's plane moves to the one it shows.
     const uint64_t b_left[]={22};
     HWMDisplayNow gone[]={display(1,11,true,left,a_spaces,2),display(2,22,true,moved,b_left,1)};

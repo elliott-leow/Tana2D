@@ -138,6 +138,11 @@ static inline void hwm_display_planes_sync(HWMDisplayPlanes *set,const HWMDispla
         HWMDisplayPlane p=set->plane[i];
         if(!p.space) continue;
         int found=-1;
+        // A connected display with no desktop list may be mid-reconfigure.
+        // Keep its plane until a complete scan can confirm removal; still
+        // process disconnected displays and other displays normally.
+        for(int d=0;d<count;d++)
+            if(now[d].display==p.display && now[d].space_count<=0) { found=d; break; }
         // Pass 0 places planes whose Space is the one their display shows,
         // so a desktop merged in from a disconnected display never displaces
         // the plane already there. Pass 1 places the rest.
