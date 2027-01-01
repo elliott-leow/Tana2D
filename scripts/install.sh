@@ -19,10 +19,14 @@ if [ -e "$destination" ]; then
     existing_identifier=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$info_plist" 2>/dev/null || true)
     case "$existing_identifier" in dev.tana2d.manager) ;; *) printf '%s\n' "install.sh: refusing to replace an unrelated app at $destination" >&2; exit 1 ;; esac
 fi
-stage_dir=$(mktemp -d "$parent_dir/.Tana2D.install.XXXXXX"); backup="$stage_dir/previous.app"; installed=0
+stage_dir=$(mktemp -d "$parent_dir/.Tana2D.install.XXXXXX"); backup="$stage_dir/previous.app"; installed=0; pids=
 cleanup() {
     if [ "$installed" -eq 0 ] && [ -e "$backup" ] && [ ! -e "$destination" ]; then
         if ! mv "$backup" "$destination"; then printf '%s\n' "install.sh: restore failed; previous app remains at $backup" >&2; return; fi
+        printf '%s\n' "install.sh: previous app restored at $destination" >&2
+        if [ -n "$pids" ] && [ "$no_open" -eq 0 ] && ! "$open_command" "$destination"; then
+            printf '%s\n' "install.sh: could not restart the previous app. Open $destination manually." >&2
+        fi
     fi
     if [ "$installed" -eq 0 ] && [ -e "$backup" ]; then
         printf '%s\n' "install.sh: previous app remains at $backup; destination is occupied." >&2; return
@@ -58,12 +62,20 @@ if [ -e "$destination" ]; then
     done
 fi
 if [ -e "$destination" ]; then mv "$destination" "$backup"; fi
-if ! mv "$stage_dir/Tana2D.app" "$destination"; then printf '%s\n' "install.sh: could not replace $destination; the previous app will be restored." >&2; exit 1; fi
+if ! mv "$stage_dir/Tana2D.app" "$destination"; then printf '%s\n' "install.sh: could not replace $destination." >&2; exit 1; fi
+if [ "$no_open" -eq 0 ] && ! "$open_command" "$destination"; then
+    printf '%s\n' "install.sh: could not open $destination." >&2
+    # On a first install keep the signed app available for manual launch.
+    # On upgrade the EXIT handler can now put the previous bundle back.
+    if [ -e "$backup" ]; then mv "$destination" "$stage_dir/failed.app"; fi
+    exit 1
+fi
 installed=1; rm -rf "$backup"; printf '%s\n' "installed $destination"
-case "$destination" in
-    /Applications/*.app|"$HOME"/Applications/*.app)
+# A normal launch applies these once during startup. Do not run two
+# preference writers concurrently on a clean install.
+case "$no_open:$destination" in
+    1:/Applications/*.app|1:"$HOME"/Applications/*.app)
         if ! "$destination/Contents/MacOS/tana2d" --apply-desktop-preferences; then
             printf '%s\n' "install.sh: could not update desktop preferences. Retry in Tana2D Settings." >&2
         fi ;;
 esac
-if [ "$no_open" -eq 0 ] && ! "$open_command" "$destination"; then printf '%s\n' "install.sh: installed Tana2D, but could not open it. Open $destination manually." >&2; exit 1; fi

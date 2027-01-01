@@ -109,6 +109,23 @@ class PackagingTests(unittest.TestCase):
             env = os.environ | {"TANA2D_APP_SOURCE": str(source), "TANA2D_PACKAGE_SCRIPT": str(stub), "TANA2D_TEST_FAIL_DEST": str(destination), "PATH": f"{tools}:{os.environ['PATH']}"}
             result = subprocess.run([str(INSTALL), "--destination", str(destination), "--no-open"], text=True, capture_output=True, env=env)
             self.assertNotEqual(result.returncode, 0); self.assertTrue((destination / "old").is_dir())
+    def test_installer_keeps_a_usable_bundle_when_launch_fails(self):
+        for upgrade in (False, True):
+            with self.subTest(upgrade=upgrade), tempfile.TemporaryDirectory() as raw:
+                directory = Path(raw)
+                source = self.fixture(directory)
+                destination = directory / "Tana2D.app"
+                if upgrade:
+                    self.write_identifier(destination, "dev.tana2d.manager")
+                    (destination / "old").touch()
+                env = os.environ | {"TANA2D_APP_SOURCE": str(source), "TANA2D_PACKAGE_SCRIPT": "/usr/bin/true",
+                                    "TANA2D_OPEN_COMMAND": "/usr/bin/false"}
+                result = subprocess.run([str(INSTALL), "--destination", str(destination)], text=True, capture_output=True, env=env)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertTrue((destination / ("old" if upgrade else "Contents/MacOS/tana2d")).exists())
+                self.assertIn("previous app restored" if upgrade else "could not open", result.stderr)
+                self.assertFalse(list(directory.glob(".Tana2D.install.*")))
+
     def test_installer_stops_only_destination_after_staging(self):
         with tempfile.TemporaryDirectory() as raw:
             directory = Path(raw); source = self.fixture(directory)
@@ -134,6 +151,20 @@ class PackagingTests(unittest.TestCase):
             env = os.environ | {"TANA2D_APP_SOURCE": str(source), "TANA2D_PACKAGE_SCRIPT": str(package), "TANA2D_TEST_PROCESS": str(destination / "Contents/MacOS/tana2d"), "TANA2D_KILL_COMMAND": str(kill), "PATH": f"{tools}:{os.environ['PATH']}"}
             result = subprocess.run([str(INSTALL), "--destination", str(destination), "--no-open"], text=True, capture_output=True, env=env)
             self.assertNotEqual(result.returncode, 0); self.assertIn("could not stop", result.stderr); self.assertTrue((destination / "old").is_dir())
+
+    def test_release_rejects_malformed_version_before_output(self):
+        with tempfile.TemporaryDirectory() as raw:
+            directory = Path(raw)
+            source = self.fixture(directory)
+            plist = source / "Contents/Info.plist"
+            plist.write_text(plist.read_text().replace("0.7.0", "0..7."))
+            output = directory / "out"
+            env = os.environ | {"TANA2D_APP_SOURCE": str(source), "TANA2D_PACKAGE_SCRIPT": "/usr/bin/true",
+                                "TANA2D_LIPO": "/usr/bin/true"}
+            result = subprocess.run([str(RELEASE), "--output", str(output)], text=True, capture_output=True, env=env)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("bundle version", result.stderr)
+            self.assertFalse(output.exists())
 
     def test_release_rejects_missing_architecture_before_output(self):
         with tempfile.TemporaryDirectory() as raw:

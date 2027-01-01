@@ -11,7 +11,7 @@ case "$format" in zip|dmg) ;; *) usage >&2; exit 64 ;; esac
 if [ "$no_build" -eq 1 ]; then "$package_script" --universal --no-build; else "$package_script" --universal; fi
 app="$app_source"; [ -d "$app" ] || { printf '%s\n' "release.sh: missing $app" >&2; exit 1; }
 version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist" 2>/dev/null || true)
-case "$version" in ''|*[!0-9.]*) printf '%s\n' 'release.sh: invalid or missing bundle version.' >&2; exit 1 ;; esac
+printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { printf '%s\n' 'release.sh: invalid or missing bundle version.' >&2; exit 1; }
 lipo_command=${TANA2D_LIPO:-/usr/bin/lipo}
 for executable in "$app/Contents/MacOS/tana2d" "$app/Contents/Helpers/tana2d-window-helper"; do
     if [ ! -x "$executable" ] || ! "$lipo_command" -verify_arch arm64 "$executable" || ! "$lipo_command" -verify_arch x86_64 "$executable"; then
