@@ -32,6 +32,10 @@ static bool hwm_drag_present_plane(struct view *v,struct window *w,CGPoint p,boo
 #include "../src/plane_groups.m"
 int main(void) { @autoreleasepool {
     struct view v={&node,10};
+    hwm_group_restore(@[@{@"id":@1.1,@"pid":@123,@"group":@8},
+                        @{@"id":@2,@"pid":@123,@"group":@YES},
+                        @{@"id":@3,@"pid":@123.2,@"group":@10}]);
+    assert(!hwm_group_count);
     assert(hwm_group_action(&v,"mark-window"));
     assert(hwm_group_toggle_window(&v,2));
     assert(hwm_group_is_marked(1) && hwm_group_is_marked(2));

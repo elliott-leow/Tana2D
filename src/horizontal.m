@@ -3,6 +3,7 @@
 #include <stdatomic.h>
 #include "strip_geometry.h"
 #include "plane_geometry.h"
+#include "plane_values.h"
 #include "plane_budget.h"
 #include "plane_order.h"
 #include "strip_columns.h"
@@ -2777,7 +2778,7 @@ static bool hwm_number(struct token token, double *out)
     if (token.length < 1 || token.length > 63) return false;
     char text[64]; memcpy(text,token.text,token.length); text[token.length] = 0;
     char *end = NULL; *out = strtod(text,&end);
-    return end && *end == 0 && isfinite(*out);
+    return end==text+token.length && hwm_position_valid(*out);
 }
 #include "plane_fixture_input.m"
 static void horizontal_command(FILE *rsp, char *message)
@@ -2794,7 +2795,7 @@ static void horizontal_command(FILE *rsp, char *message)
     if(token_equals(command,"windows")) { hwm_agent_list(rsp); return; }
     if(token_equals(command,"reveal")) {
         double id;
-        if(!hwm_number(get_token(&message),&id) || id<1 || id>UINT32_MAX || id!=floor(id)) { daemon_fail(rsp,"expected window id\n"); return; }
+        if(!hwm_number(get_token(&message),&id) || !hwm_id_valid(id)) { daemon_fail(rsp,"expected window id\n"); return; }
         struct window *w=window_manager_find_window(&g_window_manager,(uint32_t)id);
         if(!w || !w->application || !w->is_root || w->strip_close_ghost) { daemon_fail(rsp,"window unavailable\n"); return; }
         struct token owner=get_token(&message);
@@ -2837,7 +2838,7 @@ static void horizontal_command(FILE *rsp, char *message)
     }
     if(token_equals(command,"fixture-hover")) {
         double id,x,y;
-        if(!hwm_number(get_token(&message),&id) || !hwm_number(get_token(&message),&x) || !hwm_number(get_token(&message),&y) || id<1 || id>UINT32_MAX) { daemon_fail(rsp,"expected fixture id x y\n");return; }
+        if(!hwm_number(get_token(&message),&id) || !hwm_number(get_token(&message),&x) || !hwm_number(get_token(&message),&y) || !hwm_id_valid(id)) { daemon_fail(rsp,"expected fixture id x y\n");return; }
         struct window *w=window_manager_find_window(&g_window_manager,(uint32_t)id);
         if(!w || !w->application->name || strcmp(w->application->name,"Tana2DFixture")) { daemon_fail(rsp,"hover replay requires a managed Tana2DFixture window\n");return; }
         horizontal_native_hover(CGPointMake(x,y),(uint64_t)(hwm_now()*1e9));fprintf(rsp,"{}\n");return;
@@ -2889,6 +2890,7 @@ static void horizontal_command(FILE *rsp, char *message)
         struct view *view=hwm_view();
         if(!view) { daemon_fail(rsp,"plane unavailable\n"); return; }
         if(token_equals(command,"pan")) { x+=view->strip_target_offset; y+=hwm_plane_y_target; }
+        if(!hwm_position_valid(x) || !hwm_position_valid(y)) { daemon_fail(rsp,"camera out of range\n"); return; }
         hwm_plane_set_camera(view,x,y,true); return;
     }
     if(token_equals(command,"zoom")) {
@@ -2908,7 +2910,7 @@ static void horizontal_command(FILE *rsp, char *message)
     if(token_equals(command,"place")) {
         double id,x,y,width=NAN,height=NAN;
         if(!hwm_number(get_token(&message),&id) || !hwm_number(get_token(&message),&x) || !hwm_number(get_token(&message),&y)) { daemon_fail(rsp,"expected id x y [width height]\n"); return; }
-        if(id<1 || id>UINT32_MAX || floor(id)!=id) { daemon_fail(rsp,"invalid window ID\n"); return; }
+        if(!hwm_id_valid(id)) { daemon_fail(rsp,"invalid window ID\n"); return; }
         struct token maybe_width=get_token(&message);
         if(maybe_width.length && (!hwm_number(maybe_width,&width) || !hwm_number(get_token(&message),&height))) { daemon_fail(rsp,"width and height must be supplied together\n"); return; }
         if(maybe_width.length && (width<160 || height<100 || width>20000 || height>20000)) { daemon_fail(rsp,"window size out of range\n"); return; }
@@ -2952,33 +2954,39 @@ static void horizontal_command(FILE *rsp, char *message)
             @"menuSuppressed":@(menu_focus_suppressed()),@"popupSuppressed":@(popup_focus_suppressed()),
             @"hoverRechecks":@(hwm_hover_rechecks),@"hoverRechecksReached":@(hwm_hover_recheck_reached),@"hoverRechecksLost":@(hwm_hover_recheck_lost),
             @"hoverFocusPaths":@[@(hwm_hover_focus_paths[0]),@(hwm_hover_focus_paths[1]),@(hwm_hover_focus_paths[2]),@(hwm_hover_focus_paths[3])],@"frontSwitches":@(hwm_event_prof[APPLICATION_FRONT_SWITCHED].count)};
-        NSData *data=[NSJSONSerialization dataWithJSONObject:state options:0 error:NULL];
+        NSData *data=hwm_encode_json(state);
+        if(!data) { daemon_fail(rsp,"status unavailable\n"); return; }
         fwrite(data.bytes,1,data.length,rsp); fputc('\n',rsp); return;
     }
     if(token_equals(command,"presentation-status")) {
         double identifier;
-        if(!hwm_number(get_token(&message),&identifier) || identifier<1 || identifier>UINT32_MAX) { daemon_fail(rsp,"expected window id\n"); return; }
+        if(!hwm_number(get_token(&message),&identifier) || !hwm_id_valid(identifier)) { daemon_fail(rsp,"expected window id\n"); return; }
         struct window *w=window_manager_find_window(&g_window_manager,(uint32_t)identifier);
         if(!w) { daemon_fail(rsp,"window not found\n"); return; }
-        CGRect actual=CGRectNull; SLSGetWindowBounds(g_connection,w->id,&actual);
+        CGRect actual=CGRectZero,cached=w->strip_last_frame;
+        bool nativeValid=hwm_report_frame(&actual,SLSGetWindowBounds(g_connection,w->id,&actual)==kCGErrorSuccess);
+        bool cachedValid=hwm_report_frame(&cached,true);
         CGRect displayed=CGRectZero,border=CGRectZero;
         bool displayedValid=hwm_plane_displayed_frame(w->id,&displayed);
         bool borderVisible=hwm_plane_border_visible && hwm_plane_border_focus==w->id;
         bool borderValid=borderVisible && hwm_plane_border_check_space(false) && hwm_plane_displayed_frame(hwm_plane_border_id,&border);
         if(borderValid) border=hwm_plane_border_frame; // The ring is several strips; report the whole.
         struct view *view=window_manager_find_managed_window(&g_window_manager,w);
-        // Where the preview surface is shown; JSON has no infinity for a null rectangle.
-        CGRect preview=hwm_preview_visible && !CGRectIsNull(hwm_preview_target) ? hwm_preview_target : CGRectZero;
+        displayedValid=hwm_report_frame(&displayed,displayedValid);
+        borderValid=hwm_report_frame(&border,borderValid);
+        CGRect preview=hwm_preview_target;
+        hwm_report_frame(&preview,hwm_preview_visible);
         NSDictionary *state=@{@"id":@(w->id),@"displayedValid":@(displayedValid),@"borderValid":@(borderValid),@"borderVisible":@(borderVisible),
             @"displayedX":@(displayed.origin.x),@"displayedY":@(displayed.origin.y),@"displayedWidth":@(displayed.size.width),@"displayedHeight":@(displayed.size.height),
             @"borderX":@(border.origin.x),@"borderY":@(border.origin.y),@"borderWidth":@(border.size.width),@"borderHeight":@(border.size.height),
             @"borderWindow":@(hwm_plane_border_id),
             @"borderPad":@(fmax(2,hwm_border_width)),@"cameraX":@(view?hwm_offset(view,hwm_now()):0),@"cameraY":@(hwm_plane_camera_y(hwm_now())),@"cameraScale":@(hwm_plane_scale),
             @"navigationPending":@(hwm_nav_pending),@"navigationWindow":@(hwm_nav_window),@"focusedWindow":@(g_window_manager.focused_window_id),
+            @"nativeValid":@(nativeValid),@"cachedValid":@(cachedValid),
             @"nativeX":@(actual.origin.x),@"nativeY":@(actual.origin.y),@"nativeWidth":@(actual.size.width),@"nativeHeight":@(actual.size.height),
             @"tileReason":[NSString stringWithUTF8String:hwm_tile_reason],@"minimumWidthHint":@(w->strip_min_width),@"tileColumns":@(hwm_tile_offer.armed ? hwm_tile_offer.plan.count : 0),@"tileOffer":@(hwm_tile_offer.armed && hwm_tile_offer.moving==w->id),@"tileTarget":@(hwm_tile_offer.target&~HWM_TILE_GROUP_KEY),@"tileIndex":@(hwm_tile_offer.index),@"tileSplitColumns":@(hwm_tile_split.active ? hwm_tile_split.plan.count : 0),
             @"worldWidth":@(w->strip_width),@"worldHeight":@(w->strip_height),@"nativeResizeEvents":@(w->strip_native_resize_events),
-            @"worldX":@(w->strip_world_x),@"worldY":@(w->strip_world_y),@"cachedX":@(w->strip_last_frame.origin.x),@"cachedY":@(w->strip_last_frame.origin.y),
+            @"worldX":@(w->strip_world_x),@"worldY":@(w->strip_world_y),@"cachedX":@(cached.origin.x),@"cachedY":@(cached.origin.y),
             @"nativeResizePending":@(w->strip_native_resize_pending),@"nativeMovePending":@(w->strip_native_move_pending),@"sizePending":@(w->strip_size_pending),@"resizeBusy":@(hwm_resize_busy(w)),
             @"snapActive":@(hwm_snap_window==w->id && hwm_snap_neighbor!=0),@"snapNeighbor":@(hwm_snap_window==w->id?hwm_snap_neighbor:0),
             @"snapEdge":@(hwm_snap_axis*2+hwm_snap_side),@"snapX":@(hwm_snap_point.x),@"snapY":@(hwm_snap_point.y),@"snapContacts":@(hwm_snap_contact_count),
@@ -2987,7 +2995,8 @@ static void horizontal_command(FILE *rsp, char *message)
             @"snapSeams":@(hwm_preview_snap_mode?hwm_preview_seam_count:0),@"snapPreviewFrame":@[@(preview.origin.x),@(preview.origin.y),@(preview.size.width),@(preview.size.height)],@"snapFree":@(hwm_snap_free),@"previewDraws":@(hwm_preview_draws),@"previewMoves":@(hwm_preview_moves),
             @"transformDirty":@(w->strip_transform_dirty),@"scale":@(w->strip_last_plane_scale),@"edge":@(hwm_edge_window==w->id),
             @"drag":@(hwm_drag_window==w->id),@"nativeDrag":@(hwm_drag_window==w->id && hwm_drag_native),@"hiddenTab":@(hwm_workflow_tab_hidden(w)),@"layout":@(view?view->layout:0)};
-        NSData *data=[NSJSONSerialization dataWithJSONObject:state options:0 error:NULL];
+        NSData *data=hwm_encode_json(state);
+        if(!data) { daemon_fail(rsp,"status unavailable\n"); return; }
         fwrite(data.bytes,1,data.length,rsp); fputc('\n',rsp); return;
     }
     if(token_equals(command,"config-status")) {
@@ -3082,7 +3091,7 @@ static void horizontal_command(FILE *rsp, char *message)
     if(token_equals(command,"preview-off")) { hwm_preview_hide(); return; }
     if(token_equals(command,"place") || token_equals(command,"preview")) {
         double source,target; struct token position;
-        if(!hwm_number(get_token(&message),&source) || !hwm_number(get_token(&message),&target) || source<1 || source>UINT32_MAX || target<1 || target>UINT32_MAX) { daemon_fail(rsp,"expected source and target window IDs\n"); return; }
+        if(!hwm_number(get_token(&message),&source) || !hwm_number(get_token(&message),&target) || !hwm_id_valid(source) || !hwm_id_valid(target)) { daemon_fail(rsp,"expected source and target window IDs\n"); return; }
         position=get_token(&message); int placement=-1;
         if(token_equals(position,"left")) placement=HSTRIP_BEFORE_COLUMN;
         if(token_equals(position,"right")) placement=HSTRIP_AFTER_COLUMN;
@@ -3309,7 +3318,7 @@ static void hwm_save_state_now(bool wait)
     hwm_saved_cameras_append(planes);
     NSDictionary *state=@{@"version":@3,@"boot":@(hwm_boot_time()),@"camera":@{@"x":@(view->strip_target_offset),@"y":@(hwm_plane_y_target),@"scale":@(hwm_plane_scale)},@"planes":planes,@"order":order,@"windows":windows,@"marks":marks,@"groups":hwm_group_export()};
     NSString *path=hwm_state_path();
-    NSData *data=[NSJSONSerialization dataWithJSONObject:state options:0 error:NULL];
+    NSData *data=hwm_encode_json(state);
     if(!data) { warn("Tana2D: layout could not be saved.\n"); return; }
     hwm_state_pending=false;
     // The snapshot is taken here; the disk is touched on its own queue, in
@@ -3332,31 +3341,35 @@ static bool hwm_load_state(void)
     NSData *data=[NSData dataWithContentsOfFile:hwm_state_path()];
     if (!data) return false;
     id state=[NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-    if (![state isKindOfClass:[NSDictionary class]] || ![state[@"version"] isKindOfClass:[NSNumber class]] || ![state[@"boot"] isKindOfClass:[NSNumber class]] || ([state[@"version"] intValue]!=2 && [state[@"version"] intValue]!=3) || [state[@"boot"] longLongValue]!=hwm_boot_time()) return false;
+    if (![state isKindOfClass:NSDictionary.class]) return false;
+    double version=hwm_saved_number(state[@"version"]);
+    long long boot=hwm_boot_time();
+    if((version!=2 && version!=3) || !boot || hwm_saved_number(state[@"boot"])!=boot) return false;
     if (![state[@"windows"] isKindOfClass:[NSArray class]] || ![state[@"order"] isKindOfClass:[NSArray class]]) return false;
     hwm_late_reset(hwm_now());
     NSMutableSet *matched=[NSMutableSet set];
     NSMutableArray *homes=[NSMutableArray array]; // Validated entries saved on a plane.
     for (id entry in state[@"windows"]) {
-        if (![entry isKindOfClass:[NSDictionary class]] || ![entry[@"id"] isKindOfClass:[NSNumber class]] || ![entry[@"pid"] isKindOfClass:[NSNumber class]]) continue;
+        if(!hwm_saved_identity(entry) || [matched containsObject:entry[@"id"]] ||
+           (version==3 && !hwm_saved_geometry(entry))) continue;
         struct window *w=window_manager_find_window(&g_window_manager,[entry[@"id"] unsignedIntValue]);
-        if(!w && [state[@"version"] intValue]==3) {
+        if(!w && version==3) {
             int cid=0; pid_t owner=0;
             if(SLSGetWindowOwner(g_connection,[entry[@"id"] unsignedIntValue],&cid)==kCGErrorSuccess &&
                SLSConnectionGetPID(cid,&owner)==kCGErrorSuccess) hwm_late_remember(entry,owner);
         }
         if (!w || !w->application || w->application->pid != [entry[@"pid"] intValue] || !window_manager_is_plane_window(w)) continue;
         if ([entry[@"display"] isKindOfClass:[NSString class]]) [homes addObject:entry];
-        double width=[entry[@"width"] isKindOfClass:[NSNumber class]] ? [entry[@"width"] doubleValue] : 0;
-        if ([state[@"version"] intValue]>=3 && isfinite(width) && width>=160 && width<=20000) w->strip_width=width;
-        double height=[entry[@"height"] isKindOfClass:[NSNumber class]] ? [entry[@"height"] doubleValue] : 0;
-        if ([state[@"version"] intValue]>=3 && isfinite(height) && height>=100 && height<=20000) w->strip_height=height;
+        double width=hwm_saved_number(entry[@"width"]);
+        if (version>=3 && isfinite(width) && width>=160 && width<=20000) w->strip_width=width;
+        double height=hwm_saved_number(entry[@"height"]);
+        if (version>=3 && isfinite(height) && height>=100 && height<=20000) w->strip_height=height;
         if(!hwm_zoom_restore_sizes) hwm_zoom_restore_sizes=[NSMutableSet new];
         [hwm_zoom_restore_sizes addObject:@(w->id)];
-        double x=[entry[@"x"] isKindOfClass:[NSNumber class]] ? [entry[@"x"] doubleValue] : NAN;
-        double y=[entry[@"y"] isKindOfClass:[NSNumber class]] ? [entry[@"y"] doubleValue] : NAN;
+        double x=hwm_saved_number(entry[@"x"]);
+        double y=hwm_saved_number(entry[@"y"]);
         if(isfinite(x) && isfinite(y)) { w->strip_world_x=x; w->strip_world_y=y; w->strip_initialized=true; }
-        double saved=[entry[@"restore_width"] isKindOfClass:[NSNumber class]] ? [entry[@"restore_width"] doubleValue] : 0;
+        double saved=hwm_saved_number(entry[@"restore_width"]);
         w->strip_column=w->id;
         w->strip_saved_width=isfinite(saved) && saved>=240 && saved<=20000 ? saved : 800;
         w->strip_full_width=false; w->strip_weight=1; w->strip_shelf=0;
@@ -3369,7 +3382,7 @@ static bool hwm_load_state(void)
     if(!view) return false;
     struct window_node *slot=window_node_find_first_leaf(view->root);
     for (id identifier in state[@"order"]) {
-        if (![identifier isKindOfClass:[NSNumber class]] || ![matched containsObject:identifier] || !slot) continue;
+        if (!hwm_id_valid(hwm_saved_number(identifier)) || ![matched containsObject:identifier] || !slot) continue;
         struct window_node *found=view_find_window_node(view,[identifier unsignedIntValue]);
         if (!found) continue;
         // Bubble instead of swap to preserve the order of newly created windows.
@@ -3384,8 +3397,8 @@ static bool hwm_load_state(void)
         slot=window_node_find_next_leaf(slot);
     }
     if ([state[@"marks"] isKindOfClass:[NSDictionary class]]) for (NSString *key in state[@"marks"]) {
-        NSDictionary *mark=state[@"marks"][key]; int code=[key isKindOfClass:[NSString class]] ? key.intValue : -1;
-        if (code<0 || code>=128 || ![mark isKindOfClass:[NSDictionary class]] || ![mark[@"id"] isKindOfClass:[NSNumber class]] || ![mark[@"pid"] isKindOfClass:[NSNumber class]]) continue;
+        NSDictionary *mark=state[@"marks"][key]; int code=hwm_saved_mark(key);
+        if (code<0 || !hwm_saved_identity(mark)) continue;
         hwm_marks[code]=(HWMWorkflowIdentity){[mark[@"id"] unsignedIntValue],[mark[@"pid"] intValue]};
     }
     NSDictionary *camera=[state[@"camera"] isKindOfClass:[NSDictionary class]] ? state[@"camera"] : nil;
@@ -3395,12 +3408,9 @@ static bool hwm_load_state(void)
     // A live camera saved on another display is not a fallback for a new one.
     if(planes.count) camera=nil;
     for(NSDictionary *entry in planes) {
-        if(![entry isKindOfClass:[NSDictionary class]] || ![entry[@"display"] isKindOfClass:[NSString class]]) continue;
+        if(!hwm_saved_camera_valid(entry) || ![entry[@"display"] isKindOfClass:NSString.class]) continue;
         int index=hwm_planes_for_display_uuid(entry[@"display"]);
-        double px=[entry[@"x"] isKindOfClass:[NSNumber class]] ? [entry[@"x"] doubleValue] : NAN;
-        double py=[entry[@"y"] isKindOfClass:[NSNumber class]] ? [entry[@"y"] doubleValue] : NAN;
-        double ps=[entry[@"scale"] isKindOfClass:[NSNumber class]] ? [entry[@"scale"] doubleValue] : NAN;
-        if(!isfinite(px) || !isfinite(py) || !isfinite(ps) || ps<=0) continue;
+        double px=[entry[@"x"] doubleValue],py=[entry[@"y"] doubleValue],ps=[entry[@"scale"] doubleValue];
         if(index<0) {
             uint64_t space=[entry[@"space"] isKindOfClass:NSNumber.class] ? [entry[@"space"] unsignedLongLongValue] : 0;
             hwm_saved_camera(entry[@"display"],space,(HWMPlaneCamera){px,py,hwm_plane_zoom_clamp(ps)});
@@ -3414,13 +3424,13 @@ static bool hwm_load_state(void)
         if(other && other->layout==VIEW_STRIP)
             other->strip_offset=other->strip_target_offset=px;
     }
-    double x=[camera[@"x"] isKindOfClass:[NSNumber class]] ? [camera[@"x"] doubleValue] : 0;
-    double y=[camera[@"y"] isKindOfClass:[NSNumber class]] ? [camera[@"y"] doubleValue] : 0;
-    double scale=[camera[@"scale"] isKindOfClass:[NSNumber class]] ? [camera[@"scale"] doubleValue] : 1;
-    if(isfinite(scale) && scale>0) { hwm_plane_scale=hwm_plane_zoom_clamp(scale); hwm_plane_fit_active=fabs(hwm_plane_scale-1)>.001; }
+    if(!hwm_saved_camera_valid(camera)) camera=nil;
+    double x=[camera[@"x"] doubleValue],y=[camera[@"y"] doubleValue];
+    hwm_plane_scale=camera ? [camera[@"scale"] doubleValue] : 1;
+    hwm_plane_fit_active=fabs(hwm_plane_scale-1)>.001;
     if([state[@"groups"] isKindOfClass:[NSArray class]]) hwm_group_restore(state[@"groups"]);
     hwm_zoom_workspace=hwm_plane_scale<1; hwm_plane_selecting=false;
-    hwm_plane_set_camera(view,isfinite(x)?x:0,isfinite(y)?y:0,false);
+    hwm_plane_set_camera(view,x,y,false);
     /* Each window back on the plane it was saved on. Started from the desktop
      * that quitting gave back to it, a window could take another display's
      * plane with its own world position and be drawn far out of sight there

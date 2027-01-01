@@ -1,3 +1,4 @@
+#include "plane_values.h"
 #include "plane_fallback.h"
 
 /* A disconnected plane still owns its saved camera. Keep the window's
@@ -76,7 +77,7 @@ static bool hwm_saved_local_rect(NSDictionary *entry,struct view *view,HWMPlaneR
     int index=hwm_planes_for_display_uuid(local[@"display"]);
     if(index<0 || hwm_planes.plane[index].space!=view->sid) return false;
     for(NSString *key in @[@"x",@"y",@"width",@"height"])
-        if(![local[key] isKindOfClass:NSNumber.class]) return false;
+        if(!isfinite(hwm_saved_number(local[key]))) return false;
     HWMPlaneRect r={[local[@"x"] doubleValue],[local[@"y"] doubleValue],
         [local[@"width"] doubleValue],[local[@"height"] doubleValue]};
     if(!hwm_plane_rect_valid(r) || r.width<160 || r.width>20000 || r.height<100 || r.height>20000) return false;

@@ -26,6 +26,12 @@ int main(void) { @autoreleasepool {
     bad[@"x"]=@(NAN);
     hwm_late_remember(bad,24);
     assert(!hwm_late_take(8,24,96));
+    bad[@"x"]=@1e308;
+    hwm_late_remember(bad,24);
+    assert(!hwm_late_take(8,24,97));
+    bad[@"x"]=@123; bad[@"id"]=@YES;
+    hwm_late_remember(bad,24);
+    assert(!hwm_late_take(1,24,98));
     [bad release];
     [hwm_late_tiles release];
     puts("late tile identity, expiry, geometry and single-use tests passed");

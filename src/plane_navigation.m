@@ -247,9 +247,9 @@ static void hwm_agent_list(FILE *rsp)
             @"selected":@(hwm_group_is_marked(w->id)),@"native":@(!w->strip_plane_scaled && !w->strip_offscreen && !w->strip_native_move_pending)}];
     }
     free(windows);
-    NSData *json=[NSJSONSerialization dataWithJSONObject:@{@"windows":rows,@"zoom":@(hwm_plane_scale),
+    NSData *json=hwm_encode_json(@{@"windows":rows,@"zoom":@(hwm_plane_scale),
        @"moving":@(hwm_camera_animating || (view && view->strip_scrolling) || hwm_plane_y_scrolling || hwm_zoom_landing),
-       @"paused":@(hwm_paused),@"ready":@(hwm_ready && hwm_backend_ok && !hwm_suspended)} options:0 error:NULL];
+       @"paused":@(hwm_paused),@"ready":@(hwm_ready && hwm_backend_ok && !hwm_suspended)});
     if(!json) { daemon_fail(rsp,"could not serialize windows\n"); return; }
     fwrite(json.bytes,1,json.length,rsp); fputc('\n',rsp);
 }

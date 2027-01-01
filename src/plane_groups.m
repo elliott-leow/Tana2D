@@ -1,3 +1,4 @@
+#include "plane_values.h"
 /* Selection is explicit; saved groups survive selection changes for this WM session. */
 #include "plane_group_geometry.h"
 #define HWM_GROUP_LIMIT 256
@@ -50,7 +51,7 @@ static void hwm_group_restore(NSArray *entries)
     for(id item in entries) {
         if(![item isKindOfClass:[NSDictionary class]]) continue;
         id wid=item[@"id"],pid=item[@"pid"],group=item[@"group"];
-        if(![wid isKindOfClass:[NSNumber class]] || ![pid isKindOfClass:[NSNumber class]] || ![group isKindOfClass:[NSNumber class]]) continue;
+        if(!hwm_saved_identity(item) || !hwm_id_valid(hwm_saved_number(group))) continue;
         uint32_t id=[wid unsignedIntValue],g=[group unsignedIntValue];
         struct window *w=window_manager_find_window(&g_window_manager,id);
         if(!g || !w || !w->application || w->application->pid!=[pid intValue]) continue;

@@ -24,7 +24,7 @@ static int hwm_ipc_fds[HWM_IPC_MAX], hwm_ipc_count;
 static void hwm_ipc_send(NSDictionary *event)
 {
     if(!hwm_ipc_count || !event) return;
-    NSMutableData *line=[[[NSJSONSerialization dataWithJSONObject:event options:0 error:NULL] mutableCopy] autorelease];
+    NSMutableData *line=[[hwm_encode_json(event) mutableCopy] autorelease];
     if(!line) return;
     [line appendBytes:"\n" length:1];
     for(int i=0;i<hwm_ipc_count;) {

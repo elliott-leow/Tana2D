@@ -41,6 +41,8 @@ test:
 	./build/firefox_recovery_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -fno-objc-arc -fsanitize=address,undefined tests/plane_late_restore_test.m -framework Foundation -o build/plane_late_restore_test
 	./build/plane_late_restore_test
+	$(CC) -std=c11 -Wall -Wextra -Werror -fno-objc-arc -fsanitize=address,undefined tests/plane_values_test.m -framework Cocoa -o build/plane_values_test
+	./build/plane_values_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -Wno-unused-function -fsanitize=address,undefined tests/plane_history_test.c -o build/plane_history_test
 	./build/plane_history_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -Wno-unused-function -fsanitize=address,undefined tests/plane_spatial_test.c -o build/plane_spatial_test
