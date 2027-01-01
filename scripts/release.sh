@@ -24,6 +24,8 @@ mkdir -p "$output_dir"; stage_dir=$(mktemp -d "$output_dir/.Tana2D.release.XXXXX
 app="$stage_dir/Tana2D.app"
 if [ "${TANA2D_NOTARIZE:-0}" = 1 ]; then
     [ -n "${TANA2D_NOTARY_PROFILE:-}" ] || { printf '%s\n' 'release.sh: TANA2D_NOTARIZE=1 requires TANA2D_NOTARY_PROFILE.' >&2; exit 64; }
+    . "$script_dir/release-checks.sh"
+    check_distribution_signing "$app"
     # notarytool accepts an archive, not an .app directory. Staple the app
     # before producing the user-facing ZIP or DMG so either contains the ticket.
     submission_zip="$stage_dir/Tana2D-notarization.zip"

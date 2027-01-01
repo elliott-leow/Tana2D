@@ -32,6 +32,8 @@ done
 if [ -f "$root_dir/assets/Tana2D.icns" ]; then cp "$root_dir/assets/Tana2D.icns" "$stage_app/Contents/Resources/Tana2D.icns"; fi
 version=$(sed -n 's/^#define TANA2D_VERSION "\([0-9][0-9.]*\)"$/\1/p' "$root_dir/src/horizontal.h")
 printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo 'package.sh: missing application version' >&2; exit 1; }
+. "$script_dir/release-checks.sh"
+check_macho "$stage_app/Contents/MacOS/tana2d" "$version"
 cat > "$stage_app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -63,10 +65,10 @@ fi
 if ! "$codesign_command" $sign_flags --sign "$identity" "$stage_app/Contents/MacOS/tana2d"; then printf '%s\n' 'package.sh: codesign failed for executable' >&2; exit 1; fi
 # shellcheck disable=SC2086 -- the flag lists above are fixed literals.
 if ! "$codesign_command" $sign_flags --sign "$identity" "$stage_app"; then printf '%s\n' 'package.sh: codesign failed for app bundle' >&2; exit 1; fi
-"$codesign_command" --verify --deep --strict "$stage_app"
+"$codesign_command" --verify --deep --strict --all-architectures "$stage_app"
 # Verify the privileged helper in the same standalone form used by installation.
 cp "$stage_app/Contents/Helpers/tana2d-window-helper" "$stage_dir/window-helper"
-"$codesign_command" --verify --strict "$stage_dir/window-helper"
+"$codesign_command" --verify --strict --all-architectures "$stage_dir/window-helper"
 rm "$stage_dir/window-helper"
 # The previous bundle remains intact until a signed, verified replacement exists.
 # Renaming directories cannot replace an existing directory atomically on macOS,

@@ -1,4 +1,5 @@
 CC = xcrun clang
+TANA2D_VERSION := $(shell awk '/^\#define TANA2D_VERSION / {gsub(/"/, "", $$3); print $$3}' src/horizontal.h)
 CFLAGS = -std=c11 -Wall -Wextra -O2 -g -fno-objc-arc -fvisibility=hidden -mmacosx-version-min=14.0
 # Private frameworks are a link-time search path only: as a header path, the
 # headerless private Network.framework shadows the public one WebKit imports.
@@ -7,11 +8,14 @@ SOURCES = vendor/yabai/src/manifest.m vendor/yabai/src/osax/payload_bin.c vendor
 HEADERS = $(shell find src vendor/yabai/src -name '*.h' -o -name '*.c' -o -name '*.m')
 OSAX_DEPS = $(wildcard vendor/yabai/src/osax/*.m vendor/yabai/src/osax/*.h vendor/yabai/src/misc/*.h)
 
-.PHONY: all universal test test-input-shape test-live-input-shape-service test-plane-visibility-failure test-menu-focus-guard bench clean
+.PHONY: all universal verify-release test test-input-shape test-live-input-shape-service test-plane-visibility-failure test-menu-focus-guard bench clean
 all: build/tana2d
 universal: build/universal/tana2d
 	xcrun lipo $< -verify_arch arm64
 	xcrun lipo $< -verify_arch x86_64
+verify-release: universal
+	TANA2D_NOTARIZE=0 scripts/release.sh --no-build --output build/verification
+	scripts/verify-release.sh
 vendor/yabai/src/osax/payload_bin.c: $(OSAX_DEPS)
 	$(MAKE) -B -C vendor/yabai ./src/osax/payload_bin.c
 # The vendored generation step writes both files. This dependency prevents two
@@ -21,7 +25,7 @@ vendor/yabai/src/osax/loader_bin.c: vendor/yabai/src/osax/payload_bin.c
 build/universal/tana2d: ARCH_FLAGS = -arch arm64 -arch x86_64
 build/tana2d build/universal/tana2d: $(SOURCES) $(HEADERS) Makefile
 	mkdir -p $(@D)
-	$(CC) $(CFLAGS) $(ARCH_FLAGS) $(SOURCES) $(FRAMEWORKS) -o $@
+	$(CC) $(CFLAGS) $(ARCH_FLAGS) -Wl,-source_version,$(TANA2D_VERSION) $(SOURCES) $(FRAMEWORKS) -o $@
 build/tana2d-fixture-only: $(SOURCES) $(HEADERS)
 	mkdir -p build
 	$(CC) $(CFLAGS) -DHWM_TEST_FIXTURE_ONLY=1 $(SOURCES) $(FRAMEWORKS) -o $@

@@ -179,13 +179,26 @@ Tana2D.app and an Applications shortcut. ZIP is the default format. A release
 build runs `make universal` and requires arm64 and x86_64 in both the app
 executable and its nested helper. `scripts/release.sh --no-build` reuses
 `build/universal/tana2d` without building and applies the same architecture
-checks. Normal `make all`, `scripts/package.sh`, and source installs remain
-host-native; `scripts/package.sh --universal` explicitly builds a universal app.
+checks. The packaging script checks the source version and minimum OS recorded
+in every executable slice. Rebuild after changing versions or switching builds.
+Normal `make all`, `scripts/package.sh`, and source installs remain host-native.
+Use `scripts/package.sh --universal` to build a universal app.
+
+Run `make verify-release` for a local check. This creates a ZIP under
+`build/verification`, extracts it, and checks the app signature, both slices,
+bundle metadata, setup resources and the helper signature after extraction.
+It never submits the app or changes the installed copy.
+
 For a public release use a Developer ID and a keychain notary profile:
 
 ```sh
 TANA2D_SIGN_ID='Developer ID Application: …' TANA2D_NOTARIZE=1 TANA2D_NOTARY_PROFILE='…' scripts/release.sh --format dmg
 ```
+
+For ZIP distribution, run `scripts/verify-release.sh --public path/to/Tana2D-VERSION.zip`
+on the final archive. This adds checks for a timestamped Developer ID signature,
+hardened runtime, a stapled notarization ticket and Gatekeeper acceptance.
+Use a clean Mac for the separate first-launch check.
 
 Signing, notarization, installation on a clean Mac, real helper injection, login,
 and physical gesture/VoiceOver use are distinct acceptance checks. See

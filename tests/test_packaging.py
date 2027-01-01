@@ -58,9 +58,12 @@ class PackagingTests(unittest.TestCase):
             (root / "docs").mkdir(); (root / "docs/SETUP.html").write_text("offline guide")
             script = root / "scripts/package.sh"
             shutil.copy2(PACKAGE, script)
+            shutil.copy2(ROOT / "scripts/release-checks.sh", root / "scripts")
             shutil.copy2(ROOT / "scripts/tana2d-agent.py",root / "scripts")
-            shutil.copyfile("/usr/bin/true", root / "build/tana2d")
-            (root / "build/tana2d").chmod(0o755)
+            stub = root / "fixture.c"
+            stub.write_text("int main(void) { return 0; }")
+            subprocess.run(["xcrun", "clang", "-mmacosx-version-min=14.0", "-Wl,-source_version,2.3.17",
+                            str(stub), "-o", str(root / "build/tana2d")], check=True)
             env = os.environ | {"TANA2D_SIGN_ID": "-", "TANA2D_NOTARIZE": "0", "TANA2D_CODESIGN": "/usr/bin/codesign"}
             result = subprocess.run([str(script), "--no-build"], capture_output=True, text=True, env=env)
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -77,6 +80,12 @@ class PackagingTests(unittest.TestCase):
             check = subprocess.run(["/usr/bin/codesign", "--verify", "--strict", str(extracted)], capture_output=True, text=True)
             self.assertEqual(check.returncode, 0, check.stderr)
             self.assertEqual(helper.read_bytes(), extracted.read_bytes())
+            # A stale --no-build app would ship with a misleading version.
+            (root / "src/horizontal.h").write_text('#define TANA2D_VERSION "2.3.18"\n')
+            stale = subprocess.run([str(script), "--no-build"], capture_output=True, text=True, env=env)
+            self.assertNotEqual(stale.returncode, 0)
+            self.assertIn("source version 2.3.18", stale.stderr)
+            self.assertEqual(plistlib.loads((root / "build/Tana2D.app/Contents/Info.plist").read_bytes()), info)
     def test_installer_rejects_non_app_destination(self):
         result = subprocess.run([str(INSTALL), "--destination", "/tmp/Tana2D", "--no-open"], text=True, capture_output=True)
         self.assertEqual(result.returncode, 64); self.assertIn("must end in .app", result.stderr)
@@ -187,8 +196,20 @@ class PackagingTests(unittest.TestCase):
             ditto = tools / "ditto"; ditto.write_text('#!/bin/sh\nif [ "$#" -eq 2 ]; then exec /bin/cp -R "$1" "$2"; fi\nsource=\ndestination=\nfor argument in "$@"; do source="$destination"; destination="$argument"; done\nif [ -f "$source/Contents/Resources/notarized" ]; then printf stapled > "$destination"; else printf archive > "$destination"; fi\n'); ditto.chmod(0o755)
             xcrun = tools / "xcrun"; xcrun.write_text("#!/bin/sh\nif [ \"$1\" = notarytool ]; then test -f \"$3\" && printf %s \"$3\" > \"$TANA2D_TEST_SUBMISSION\" || exit 1; printf '{ \"status\": \"Accepted\" }\\n'; elif [ \"$1\" = stapler ] && [ \"$2\" = staple ]; then mkdir -p \"$3/Contents/Resources\"; : > \"$3/Contents/Resources/notarized\"; fi\n"); xcrun.chmod(0o755)
             lipo = tools / "lipo"; lipo.write_text('#!/bin/sh\nexit 0\n'); lipo.chmod(0o755)
+            codesign = tools / "codesign"
+            codesign.write_text("#!/bin/sh\necho 'Authority=Developer ID Application: Test'\necho 'CodeDirectory flags=0x10000(runtime)'\necho 'Timestamp=Test'\n")
+            codesign.chmod(0o755)
             submission = directory / "submission"
-            env = os.environ | {"TANA2D_APP_SOURCE": str(source), "TANA2D_PACKAGE_SCRIPT": str(package), "TANA2D_DITTO": str(ditto), "TANA2D_XCRUN": str(xcrun), "TANA2D_LIPO": str(lipo), "TANA2D_NOTARIZE": "1", "TANA2D_NOTARY_PROFILE": "test-profile", "TANA2D_TEST_SUBMISSION": str(submission)}
+            env = os.environ | {"TANA2D_APP_SOURCE": str(source), "TANA2D_PACKAGE_SCRIPT": str(package), "TANA2D_DITTO": str(ditto), "TANA2D_XCRUN": str(xcrun), "TANA2D_LIPO": str(lipo), "TANA2D_NOTARIZE": "1", "TANA2D_NOTARY_PROFILE": "test-profile", "TANA2D_TEST_SUBMISSION": str(submission), "TANA2D_CODESIGN": str(codesign)}
+            for broken in ("Authority", "CodeDirectory", "Timestamp"):
+                invalid = tools / "invalid-codesign"
+                invalid.write_text(codesign.read_text().replace(broken, "missing"))
+                invalid.chmod(0o755)
+                result = subprocess.run([str(RELEASE), "--no-build", "--output", str(output)], text=True,
+                                        capture_output=True, env=env | {"TANA2D_CODESIGN": str(invalid)})
+                self.assertNotEqual(result.returncode, 0, broken)
+                self.assertIn("Developer ID Application", result.stderr)
+                self.assertFalse(submission.exists())
             result = subprocess.run([str(RELEASE), "--no-build", "--output", str(output)], text=True, capture_output=True, env=env)
             self.assertEqual(result.returncode, 0, result.stderr); self.assertTrue(submission.read_text().endswith(".zip")); self.assertEqual((output / "Tana2D-0.7.0.zip").read_text(), "stapled")
 if __name__ == "__main__": unittest.main()
