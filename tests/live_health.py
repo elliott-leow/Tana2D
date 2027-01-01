@@ -80,6 +80,8 @@ def run(wm):
             'tiles': len(owners), 'tiles_by_display': [len(p['windows']) for p in planes],
             'tap_enabled': inputs['tap_enabled'], 'input_monitoring_in_cli': access['input_monitoring'],
             'frames': perf['frames'], 'frames_dropped': perf['frames_dropped'],
+            'frames_over_8ms': perf['frames_over_8ms'], 'frames_over_budget': perf.get('frames_over_budget'),
+            'last_frame_budget_ms': perf.get('last_frame_budget_ms'),
             'max_frame_ms': perf['max_frame_ms'], 'move_failures': status['move_failures']}
 
 
