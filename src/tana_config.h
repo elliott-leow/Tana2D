@@ -4,6 +4,20 @@
 #import <Foundation/Foundation.h>
 #include <os/lock.h>
 
+/* A malformed section must not become a fresh set of defaults on reload
+ * or be merged into a subsequent save. Individual bad settings still use
+ * their documented fallbacks. */
+static inline NSString *tana_config_shape_error(id document)
+{
+    if(![document isKindOfClass:NSDictionary.class]) return @"Config root must be an object.";
+    for(NSString *key in @[@"settings",@"shortcuts",@"appRules",@"exec",@"jump",@"commands"])
+        if(document[key] && ![document[key] isKindOfClass:NSDictionary.class])
+            return [NSString stringWithFormat:@"The “%@” section must be an object.",key];
+    if(document[@"windowRules"] && ![document[@"windowRules"] isKindOfClass:NSArray.class])
+        return @"The “windowRules” section must be an array.";
+    return nil;
+}
+
 /* This file intentionally has no yabai types.  A caller supplies defaults and
  * holds a copied snapshot while processing input on another thread. */
 typedef NS_ENUM(NSInteger, TanaAutofocusMode) {

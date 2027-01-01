@@ -129,6 +129,32 @@ static void test_plane_bindings(void) {
     [s release]; [[NSFileManager defaultManager] removeItemAtPath:[path stringByDeletingLastPathComponent] error:NULL];
 }
 
+static void test_section_validation(void) {
+    NSString *path=test_path();
+    write_text(path,@"{\"settings\":{\"wheelZoomDirection\":\"reverse\"},\"shortcuts\":{\"toggle-strip\":false}}");
+    TanaConfig *config=[[[TanaConfig alloc] initWithPath:path defaultShortcuts:defaults()] autorelease];
+    assert([config reload:NULL]);
+    for(NSString *key in @[@"settings",@"shortcuts",@"exec",@"jump",@"commands",@"appRules",@"windowRules"]) {
+        NSString *text=[NSString stringWithFormat:@"{\"%@\":false}",key];
+        write_text(path,text);
+        NSError *error=nil;
+        assert(![config reload:&error] && [error.localizedDescription containsString:key]);
+        TanaConfigSnapshot *snapshot=[config copySnapshot];
+        assert([[snapshot valueAt:@"wheelZoomDirection"] isEqual:@"reverse"] && !snapshot.shortcuts[@"toggle-strip"]);
+        [snapshot release];
+        assert(![config setSetting:@YES forKey:@"mouseMode" error:&error] && error);
+        assert([[NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:NULL] isEqual:text]);
+    }
+    write_text(path,@"{\"appRules\":{\"test.app\":{\"width\":1e300}},\"windowRules\":[{\"app\":\"test.app\",\"width\":20001}]}");
+    assert([config reload:NULL] && !config.lastError);
+    TanaConfigSnapshot *snapshot=[config copySnapshot];
+    assert(![snapshot propertiesForBundleIdentifier:@"test.app" title:nil][@"width"]);
+    assert([snapshot ruleForBundleIdentifier:@"test.app"].width==0 && snapshot.diagnostics.count==2);
+    [snapshot release];
+    assert(![config rememberRuleForBundleIdentifier:@"test.app" width:1e300 floating:NO openBesideCurrent:NO error:NULL]);
+    [NSFileManager.defaultManager removeItemAtPath:path.stringByDeletingLastPathComponent error:NULL];
+}
+
 static void test_regressions(void) {
     NSString *path=test_path();
     write_text(path,@"{\"settings\":{\"mod\":5},\"shortcuts\":{\"toggle-strip\":\"ctrl+typo+t\"},\"exec\":{\"alt+a\":\"true\",\"alt+b\":\"true\"},\"jump\":{\"alt+c\":\"com.a\",\"alt+d\":\"com.a\"}}");
@@ -264,4 +290,4 @@ static void test_reader_during_save(void)
     [[NSFileManager defaultManager] removeItemAtPath:path.stringByDeletingLastPathComponent error:NULL];
 }
 
-int main(void) { @autoreleasepool { test_reader_during_save(); test_invalid_and_duplicate_override_fallback(); test_implicit_function_collisions(); test_regressions(); test_plane_bindings(); test_rules_and_jump(); test_example_is_clean(); test_defaults(); test_malformed_is_atomic(); test_duplicates_and_invalid_numbers(); test_wrong_types_are_ignored(); test_persistence(); test_extended_settings(); puts("tana_config_test: OK"); } return 0; }
+int main(void) { @autoreleasepool { test_section_validation(); test_reader_during_save(); test_invalid_and_duplicate_override_fallback(); test_implicit_function_collisions(); test_regressions(); test_plane_bindings(); test_rules_and_jump(); test_example_is_clean(); test_defaults(); test_malformed_is_atomic(); test_duplicates_and_invalid_numbers(); test_wrong_types_are_ignored(); test_persistence(); test_extended_settings(); puts("tana_config_test: OK"); } return 0; }

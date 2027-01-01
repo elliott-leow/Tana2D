@@ -877,7 +877,8 @@ static NSString *tana_other_manager_name(NSDictionary *s)
     if (![patch isKindOfClass:NSDictionary.class]) { self.message=@"Invalid settings."; return NO; }
     NSData *data=[NSData dataWithContentsOfFile:path];
     id decoded=data ? [NSJSONSerialization JSONObjectWithData:data options:NSJSONReadingMutableContainers error:NULL] : (tana_file_absent(path) ? [NSMutableDictionary dictionary] : nil);
-    if (![decoded isKindOfClass:NSMutableDictionary.class] || (decoded[@"settings"] && ![decoded[@"settings"] isKindOfClass:NSDictionary.class]) || (decoded[@"shortcuts"] && ![decoded[@"shortcuts"] isKindOfClass:NSDictionary.class])) { self.message=@"Your settings file is invalid and was left unchanged. Open it to fix it first."; return NO; }
+    NSString *problem=tana_config_shape_error(decoded);
+    if(problem) { self.message=[problem stringByAppendingString:@" Edit the settings file to fix it."]; return NO; }
     NSDictionary *changes=patch[@"settings"], *bindings=patch[@"shortcuts"];
     if (![changes isKindOfClass:NSDictionary.class] || ![bindings isKindOfClass:NSDictionary.class]) { self.message=@"Invalid settings."; return NO; }
     // Compare only the keys being edited. Other edits to the file, including
@@ -1004,7 +1005,8 @@ static NSString *tana_other_manager_name(NSDictionary *s)
     NSError *error=nil;
     NSData *data=[NSData dataWithContentsOfFile:path options:0 error:&error];
     id decoded=data ? [NSJSONSerialization JSONObjectWithData:data options:NSJSONReadingMutableContainers error:NULL] : (tana_file_absent(path) ? [NSMutableDictionary dictionary] : nil);
-    if(![decoded isKindOfClass:NSMutableDictionary.class] || (decoded[@"settings"] && ![decoded[@"settings"] isKindOfClass:NSDictionary.class]) || (decoded[@"shortcuts"] && ![decoded[@"shortcuts"] isKindOfClass:NSDictionary.class])) { self.message=@"Your settings file has a mistake in it, so it was left unchanged. Fix it in Edit Settings File."; return NO; }
+    NSString *problem=tana_config_shape_error(decoded);
+    if(problem) { self.message=[problem stringByAppendingString:@" Edit the settings file to fix it."]; return NO; }
     decoded=keyboard ? tana_accessible_configuration(decoded) : tana_trackpad_configuration(decoded);
     error=nil; NSData *output=[NSJSONSerialization dataWithJSONObject:decoded options:NSJSONWritingPrettyPrinted error:&error];
     if(!output || !tana_private_atomic_write(path,output,&error)) { self.message=error.localizedDescription ?: @"Could not save preferences."; return NO; }

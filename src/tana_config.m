@@ -161,8 +161,8 @@ static NSDictionary *tana_rule_properties(NSDictionary *raw, NSString *label, NS
     NSMutableDictionary *out=[NSMutableDictionary dictionary]; double n;
     id width=[raw objectForKey:@"width"];
     if ([tana_lower(width) isEqual:@"auto"]) [out setObject:@YES forKey:@"autoWidth"];
-    else if (tana_number(width,&n) && n>0) [out setObject:@(n) forKey:@"width"];
-    else if (width) [diagnostics addObject:[NSString stringWithFormat:@"%@: width must be a positive number or \"auto\"",label]];
+    else if (tana_number(width,&n) && n>0 && n<=20000) [out setObject:@(n) forKey:@"width"];
+    else if (width) [diagnostics addObject:[NSString stringWithFormat:@"%@: width must be positive and at most 20000 points, or \"auto\"",label]];
     for (NSString *key in @[@"floating",@"openBesideCurrent",@"tabbed",@"noBorder",@"sticky"]) { id value=[raw objectForKey:key]; if (!value) continue;
         if ([value isKindOfClass:[NSNumber class]] && CFGetTypeID((CFTypeRef)value)==CFBooleanGetTypeID()) [out setObject:value forKey:key];
         else [diagnostics addObject:[NSString stringWithFormat:@"%@: %@ must be true or false",label,key]]; }
@@ -263,7 +263,7 @@ static TanaConfigSnapshot *tana_snapshot(NSDictionary *document, NSDictionary *d
         [used addObject:key]; tana_add_binding(bindings,binding,@"jump",text);
     }
     NSMutableDictionary *rules=[NSMutableDictionary dictionary]; NSDictionary *rawRules=tana_dictionary([document objectForKey:@"appRules"]);
-    for (NSString *bundle in rawRules) { NSDictionary *raw=tana_dictionary([rawRules objectForKey:bundle]); double width=0; if (![bundle isKindOfClass:[NSString class]] || ![bundle length] || ![raw count]) continue; id rawWidth=[raw objectForKey:@"width"]; if (rawWidth && (!tana_number(rawWidth,&width) || width<=0)) width=0; BOOL fraction=width>0 && width<=1; [rules setObject:[[[TanaAppRule alloc] initWithBundleIdentifier:bundle width:width widthIsFraction:fraction floating:tana_bool([raw objectForKey:@"floating"],NO) openBesideCurrent:tana_bool([raw objectForKey:@"openBesideCurrent"],YES)] autorelease] forKey:bundle]; }
+    for (NSString *bundle in rawRules) { NSDictionary *raw=tana_dictionary([rawRules objectForKey:bundle]); double width=0; if (![bundle isKindOfClass:[NSString class]] || ![bundle length] || ![raw count]) continue; id rawWidth=[raw objectForKey:@"width"]; if (rawWidth && (!tana_number(rawWidth,&width) || width<=0 || width>20000)) width=0; BOOL fraction=width>0 && width<=1; [rules setObject:[[[TanaAppRule alloc] initWithBundleIdentifier:bundle width:width widthIsFraction:fraction floating:tana_bool([raw objectForKey:@"floating"],NO) openBesideCurrent:tana_bool([raw objectForKey:@"openBesideCurrent"],YES)] autorelease] forKey:bundle]; }
     TanaConfigSnapshot *snapshot=[[[TanaConfigSnapshot alloc] initWithMotion:motion autofocus:autofocus showStripMap:showStripMap widths:widths shortcuts:bindings rules:rules conflicts:conflicts] autorelease];
     NSMutableDictionary *properties=[NSMutableDictionary dictionary];
     for (NSString *bundle in rawRules) { NSDictionary *raw=tana_dictionary([rawRules objectForKey:bundle]); if (![bundle isKindOfClass:[NSString class]] || ![bundle length] || ![raw count]) continue;
@@ -390,9 +390,10 @@ static BOOL tana_file_absent(NSString *path)
         id object=nil;
         if (data) object=[NSJSONSerialization JSONObjectWithData:data options:0 error:&issue];
         else if (tana_file_absent(_path)) object=@{};
-        if (![object isKindOfClass:[NSDictionary class]]) {
+        NSString *problem=tana_config_shape_error(object);
+        if (problem) {
             if (!issue) issue=[NSError errorWithDomain:TanaConfigErrorDomain code:1
-                userInfo:@{NSLocalizedDescriptionKey:@"Config root must be an object."}];
+                userInfo:@{NSLocalizedDescriptionKey:problem}];
             [_lastError release]; _lastError=[issue.localizedDescription copy];
             if (error) *error=issue;
             return NO;
@@ -408,7 +409,25 @@ static BOOL tana_file_absent(NSString *path)
  * half second), or one that does not parse, and rewriting the loaded copy
  * would silently drop it. Nil, with an error, when the file is there but
  * cannot be read or parsed: nothing is written then. */
-- (NSMutableDictionary *)copyDocumentOnDisk:(NSError **)error { NSError *readError=nil; NSData *data=[NSData dataWithContentsOfFile:_path options:0 error:&readError]; if (!data) { if (!tana_file_absent(_path)) { if (error) *error=readError ?: [NSError errorWithDomain:TanaConfigErrorDomain code:4 userInfo:@{NSLocalizedDescriptionKey:@"Could not read configuration file."}]; return nil; } return _document ? [_document mutableCopy] : [[NSMutableDictionary alloc] init]; } NSError *jsonError=nil; id object=[NSJSONSerialization JSONObjectWithData:data options:0 error:&jsonError]; if (![object isKindOfClass:[NSDictionary class]]) { if (error) *error=jsonError ?: [NSError errorWithDomain:TanaConfigErrorDomain code:1 userInfo:@{NSLocalizedDescriptionKey:@"Config root must be an object."}]; return nil; } return [object mutableCopy]; }
+- (NSMutableDictionary *)copyDocumentOnDisk:(NSError **)error
+{
+    NSError *issue=nil;
+    NSData *data=[NSData dataWithContentsOfFile:_path options:0 error:&issue];
+    if(!data) {
+        if(tana_file_absent(_path)) return _document ? [_document mutableCopy] : [[NSMutableDictionary alloc] init];
+        if(error) *error=issue ?: [NSError errorWithDomain:TanaConfigErrorDomain code:4
+            userInfo:@{NSLocalizedDescriptionKey:@"Could not read configuration file."}];
+        return nil;
+    }
+    id object=[NSJSONSerialization JSONObjectWithData:data options:0 error:&issue];
+    NSString *problem=tana_config_shape_error(object);
+    if(problem) {
+        if(error) *error=issue ?: [NSError errorWithDomain:TanaConfigErrorDomain code:1
+            userInfo:@{NSLocalizedDescriptionKey:problem}];
+        return nil;
+    }
+    return [object mutableCopy];
+}
 - (BOOL)setSetting:(id)value forKey:(NSString *)key error:(NSError **)error
 {
     if (![key isKindOfClass:[NSString class]] || ![key length] || !value || ![NSJSONSerialization isValidJSONObject:@{key:value}]) {
@@ -419,10 +438,6 @@ static BOOL tana_file_absent(NSString *path)
         NSMutableDictionary *next=[self copyDocumentOnDisk:error];
         if (!next) return NO;
         id existingSettings=[next objectForKey:@"settings"];
-        if (existingSettings && !tana_dictionary(existingSettings)) {
-            if (error) *error=[NSError errorWithDomain:TanaConfigErrorDomain code:3 userInfo:@{NSLocalizedDescriptionKey:@"Settings must be an object; the file was not changed."}];
-            [next release]; return NO;
-        }
         NSMutableDictionary *settings=[[tana_dictionary(existingSettings) mutableCopy] autorelease];
         if (!settings) settings=[NSMutableDictionary dictionary];
         [settings setObject:value forKey:key]; [next setObject:settings forKey:@"settings"];
@@ -440,18 +455,14 @@ static BOOL tana_file_absent(NSString *path)
 }
 - (BOOL)rememberRuleForBundleIdentifier:(NSString *)bundleIdentifier width:(double)width floating:(BOOL)floating openBesideCurrent:(BOOL)openBesideCurrent error:(NSError **)error
 {
-    if (![bundleIdentifier isKindOfClass:[NSString class]] || ![bundleIdentifier length] || !isfinite(width) || width<0) {
-        if (error) *error=[NSError errorWithDomain:TanaConfigErrorDomain code:2 userInfo:@{NSLocalizedDescriptionKey:@"Bundle identifier and non-negative width are required."}];
+    if (![bundleIdentifier isKindOfClass:[NSString class]] || ![bundleIdentifier length] || !isfinite(width) || width<0 || width>20000) {
+        if (error) *error=[NSError errorWithDomain:TanaConfigErrorDomain code:2 userInfo:@{NSLocalizedDescriptionKey:@"A bundle identifier and a width from 0 to 20000 points are required."}];
         return NO;
     }
     @synchronized(self) {
         NSMutableDictionary *next=[self copyDocumentOnDisk:error];
         if (!next) return NO;
         id existingRules=[next objectForKey:@"appRules"];
-        if (existingRules && !tana_dictionary(existingRules)) {
-            if (error) *error=[NSError errorWithDomain:TanaConfigErrorDomain code:3 userInfo:@{NSLocalizedDescriptionKey:@"App rules must be an object; the file was not changed."}];
-            [next release]; return NO;
-        }
         NSMutableDictionary *rules=[[tana_dictionary(existingRules) mutableCopy] autorelease];
         if (!rules) rules=[NSMutableDictionary dictionary];
         id existingRule=[rules objectForKey:bundleIdentifier];
