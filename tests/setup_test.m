@@ -71,6 +71,12 @@ int main(void)
         assert(([fnKeys isEqual:@[@"fn",@"cmd",@"a"]]));
         assert(([tana_recorded_keys(123,NSEventModifierFlagFunction|NSEventModifierFlagCommand) isEqual:@[@"cmd",@"left"]]));
         assert(([tana_recorded_keys(103,NSEventModifierFlagFunction|NSEventModifierFlagCommand) isEqual:@[@"cmd",@"f11"]]));
+        NSDictionary *tour=tana_tour_shortcuts(@{@"settings":@{@"mod":@"ctrl+cmd"},
+            @"shortcuts":@{@"commands":@"mod+p",@"right":@"keycode:124",@"up":@NO,@"down":@"invalid-key"}});
+        assert(tour.count==7 && [tour[@"commands"] isEqual:@"ctrl+cmd+p"]);
+        assert([tour[@"right"] isEqual:@"right"] && [tour[@"up"] isEqual:@"disabled"]);
+        assert([tour[@"down"] isEqual:@"ctrl+alt+cmd+down"]);
+        assert([tana_tour_shortcuts(tana_accessible_configuration(@{}))[@"commands"] isEqual:@"ctrl+cmd+p"]);
         NSString *testDir=[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
         NSString *testPath=[testDir stringByAppendingPathComponent:@"config.json"];
         [NSFileManager.defaultManager createDirectoryAtPath:testDir withIntermediateDirectories:YES attributes:nil error:NULL];

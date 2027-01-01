@@ -602,9 +602,20 @@ const recSteps = () => isAS() ? [
 let recIndex = 0;
 const cmdBlock = text => `<div class="cmd" aria-label="${text}">${text.split(" ").map(w => `<span style="white-space:nowrap">${w}</span>`).join(" ")}</div>`;
 
+function tourChord(action) {
+  return st?.tourShortcuts?.[action] ??
+    (action==="commands" && (style==="keyboard" || st?.keyboardMode) ? "ctrl+cmd+p" : shortcutDefaults[action]);
+}
+function tourKeys(...actions) {
+  const chord = actions.map(tourChord).find(c=>c && c!=="disabled");
+  return chord ? preferences.keyCaps(chord) : "";
+}
+function tourMoveKeys() { return tourKeys("right","left","down","up"); }
+function tourOverviewKeys() { return tourKeys("select-window","select-window-alt"); }
 function screens() {
   const s = st || {};
   const busy = !!s.busy;
+  const move=tourMoveKeys(), overview=tourOverviewKeys(), browse=tourKeys("select-window-alt","select-window");
   const waitingBtn = (label) => busy ? {label: "Waiting…", busy: true} : label;
   return {
     welcome: () => {
@@ -663,13 +674,15 @@ function screens() {
       title:"Open Tana2D when you log in?", body:"Your windows are arranged and ready the moment you sign in.",
       primary:{label:"Open at Login", act:"login", value:true, then:"tour1"}, secondary:{label:"Not Now", act:"login", value:false, then:"tour1"}}),
     tour1: () => ({scene:"tour", compact:true, eyebrow:"Quick tour · 1 of 3",
-      title:"Move around", body: style === "keyboard" ? "Press <kbd>⌃</kbd><kbd>⌥</kbd><kbd>⌘</kbd> and an arrow key to go to the next window. Try it here, or drag the background." : "Press <kbd>⌃</kbd><kbd>⌥</kbd><kbd>⌘</kbd><kbd>S</kbd> to browse the workspace. Then <b>scroll with two fingers</b> or drag the background to move. Try it in this preview.",
+      title:"Move around", body: style === "keyboard" && move ?
+        `Try ${move} to focus a nearby window, or drag the background to move around.` :
+        `${browse ? "Press " + browse + " to browse the workspace. " : ""}Scroll with two fingers or drag the background to move. Try it in this preview.`,
       primary:{label:"Next", go:"tour2", pulse:tourDone.pan}, secondary:{label:"Skip Tour", go:"done"}}),
     tour2: () => ({scene:"tour", compact:true, eyebrow:"Quick tour · 2 of 3",
-      title:"See everything at once", body:"In workspace mode, <b>pinch</b> with two fingers. Pinch also works directly outside workspace mode. Or press <kbd>⌃</kbd><kbd>⌥</kbd><kbd>⌘</kbd><kbd>↩</kbd> (Control + Option + Command + Return). Press it again to come back.",
+      title:"See everything at once", body:`Pinch with two fingers to see the whole workspace.${overview ? " Or press " + overview + ". Press it again to come back." : ""}`,
       primary:{label:"Next", go:"tour3", pulse:tourDone.overview}, secondary:{label:"Skip Tour", go:"done"}}),
     tour3: () => ({scene:"tour", compact:true, eyebrow:"Quick tour · 3 of 3",
-      title:"Jump to any window", body:style === "keyboard" ? "Hold <kbd>⌃</kbd><kbd>⌥</kbd><kbd>⌘</kbd> and press an arrow key to jump to a nearby window. Try it in the preview." : "In workspace mode, <b>click a window</b> to enter it. Your usual app gestures resume. Drag a window to arrange it, or right-click to return to your focused window.",
+      title:"Jump to any window", body:style === "keyboard" && move ? `Try ${move} in the preview to jump to a nearby window.` : "In workspace mode, <b>click a window</b> to enter it. Your usual app gestures resume. Drag a window to arrange it, or right-click to return to your focused window.",
       primary:{label:"Next", go:"done", pulse:tourDone.jump}, secondary:{label:"Back", go:"tour2"}}),
     done: () => ({scene:"done", eyebrow: s.step === "ready" ? `<span class="check">✓</span> All set` : "Almost",
       title: s.step === "ready" ? "Tana2D is ready" : "One step left",
@@ -684,7 +697,11 @@ function screens() {
 function cheatSheet() {
   const row = (keys, what) => `<div style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin:6px 0;font-size:13.5px;color:var(--ink-2)"><span>${what}</span><span>${keys}</span></div>`;
   return `<div style="margin-top:2px;padding:10px 14px;border-radius:14px;background:rgba(255,255,255,.06)">
-    ${row("<kbd>⌃</kbd><kbd>⌥</kbd><kbd>⌘</kbd><kbd>S</kbd>", "Start browsing")}${row("two-finger scroll · background drag", "Move around")}${row("pinch · <kbd>⌃</kbd><kbd>⌥</kbd><kbd>⌘</kbd><kbd>↩</kbd>", "See everything")}${row("<kbd>⌃</kbd><kbd>⌥</kbd><kbd>⌘</kbd><kbd>←</kbd>", "Next window")}${row(`<kbd>⌃</kbd>${style === "keyboard" || (st && st.keyboardMode) ? "" : "<kbd>⌥</kbd>"}<kbd>⌘</kbd><kbd>P</kbd>`, "All commands")}</div>`;
+    ${row(tourKeys("select-window-alt") || "Disabled", "Start browsing")}
+    ${row("Scroll or drag", "Move around")}
+    ${row(tourKeys("select-window") || "Pinch", "See everything")}
+    ${row(tourKeys("right") || "Disabled", "Window to the right")}
+    ${row(tourKeys("commands") || "Disabled", "All commands")}</div>`;
 }
 let style = "trackpad";
 let tourDone = {pan: false, overview: false, jump: false};
@@ -832,8 +849,10 @@ function placeHint(id) {
   const sc = document.querySelector("#stage .scene:last-child"); if (!sc) return;
   sc.querySelectorAll(".plane-hint").forEach(x => x.remove());
   if (tourDone[TOUR_GOAL[id]]) return;
-  const text = {tour1: style === "keyboard" ? "Try <kbd>⌃</kbd><kbd>⌥</kbd><kbd>⌘</kbd><kbd>→</kbd>, or drag" : "Scroll or drag to move",
-    tour2: "Pinch, or press <kbd>⌃</kbd><kbd>⌥</kbd><kbd>⌘</kbd><kbd>↩</kbd>", tour3: style === "keyboard" ? "Try <kbd>⌃</kbd><kbd>⌥</kbd><kbd>⌘</kbd><kbd>→</kbd>" : "Click any window"}[id];
+  const move=style==="keyboard" && tourMoveKeys(), overview=tourOverviewKeys();
+  const text = {tour1: move ? `Try ${move}, or drag` : "Scroll or drag to move",
+    tour2: overview ? `Pinch, or press ${overview}` : "Pinch to zoom out",
+    tour3: move ? `Try ${move}` : "Click any window"}[id];
   const hint = document.createElement("div"); hint.className = "plane-hint"; hint.innerHTML = text; sc.appendChild(hint);
 }
 let typeTimer = null;
@@ -882,10 +901,14 @@ window.tanaRequestClose = () => { if (screen === "settings") preferences.close()
 addEventListener("keydown", e => {
   if (screen === "settings") return preferences.keydown(e);
   if (screen && screen.startsWith("tour") && plane) {
-    if (e.ctrlKey && e.altKey && e.metaKey && !e.shiftKey && (e.key === "Enter" || e.key.toLowerCase() === "s")) { e.preventDefault(); plane.toggleOverview(); return; }
-    if (e.ctrlKey && e.altKey && e.metaKey && !e.shiftKey && e.key.startsWith("Arrow")) {
+    const matches = action => preferences.matchesShortcut(e, tourChord(action));
+    if (matches("select-window") || matches("select-window-alt")) {
+      e.preventDefault(); if (!e.repeat) plane.toggleOverview(); return;
+    }
+    const directions = {left:[-1,0],right:[1,0],up:[0,-1],down:[0,1]};
+    const dir = directions[Object.keys(directions).find(matches)];
+    if (dir) {
       e.preventDefault(); const a = APPS[plane.focus], cx = a.x + a.w / 2, cy = a.y + a.h / 2;
-      const dir = {ArrowLeft:[-1,0], ArrowRight:[1,0], ArrowUp:[0,-1], ArrowDown:[0,1]}[e.key];
       let best = -1, bestD = Infinity;
       APPS.forEach((b, i) => { if (i === plane.focus) return; const dx = b.x + b.w / 2 - cx, dy = b.y + b.h / 2 - cy, along = dx * dir[0] + dy * dir[1];
         if (along <= 0) return; const d = along + Math.abs(dx * dir[1] + dy * dir[0]) * 2; if (d < bestD) { bestD = d; best = i; } });
@@ -899,7 +922,8 @@ addEventListener("keydown", e => {
     }
   }
 
-  if (e.key === "Enter" && !e.ctrlKey && !(document.activeElement && document.activeElement.tagName === "BUTTON")) {
+  if (e.isComposing || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || e.repeat) return;
+  if (e.key === "Enter" && !(document.activeElement && document.activeElement.tagName === "BUTTON")) {
     const p = document.querySelector("#actions .btn.primary"); if (p && !p.disabled) { e.preventDefault(); p.click(); }
   }
   if (e.key === "Escape") { const s = [...document.querySelectorAll("#actions .btn.secondary")].find(b => /Back/.test(b.textContent)); if (s) s.click(); }

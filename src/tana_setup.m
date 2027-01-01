@@ -8,6 +8,7 @@
 #import "tana_display_settings.h"
 #import "tana_desktop_preferences.h"
 static TanaShortcutBinding *tana_parse_binding(NSString *, NSString *, NSUInteger);
+static TanaConfigSnapshot *tana_snapshot(NSDictionary *, NSDictionary *);
 static NSUInteger tana_parse_modifiers(NSString *);
 static NSDictionary *tana_key_codes(void);
 static BOOL tana_shortcut_implicit_fn(unsigned short);
@@ -498,6 +499,20 @@ static NSArray *tana_recorded_keys(unsigned short keyCode, NSEventModifierFlags 
     return keys;
 }
 
+/* Use the same resolver as the event tap, including remaps, conflicts
+ * and disabled bindings. Only these seven actions belong to the tour. */
+static NSDictionary *tana_tour_shortcuts(NSDictionary *config)
+{
+    NSDictionary *input=@{@"settings":config[@"settings"] ?: @{}, @"shortcuts":config[@"shortcuts"] ?: @{}};
+    NSDictionary *resolved=tana_snapshot(input,hwm_default_shortcuts()).shortcuts;
+    NSMutableDictionary *result=[NSMutableDictionary dictionary];
+    for(NSString *action in @[@"left",@"right",@"up",@"down",@"select-window",@"select-window-alt",@"commands"]) {
+        TanaShortcutBinding *binding=resolved[action];
+        result[action]=binding ? [tana_recorded_keys(binding.keyCode,binding.modifiers) componentsJoinedByString:@"+"] : @"disabled";
+    }
+    return result;
+}
+
 @implementation TanaSetup
 + (instancetype)shared { static TanaSetup *instance; if(!instance) instance=[TanaSetup new]; return instance; }
 - (void)build
@@ -548,6 +563,7 @@ static NSArray *tana_recorded_keys(unsigned short keyCode, NSEventModifierFlags 
         @"resumed":@([defaults boolForKey:TanaSetupStartedKey]),@"completed":@([defaults boolForKey:TanaSetupCompletedKey]),
         @"screens":self.startup ? @[] : tana_screens(),
         @"keyboardMode":@(tana_keyboard_mode(config)), @"saveResult":self.saveResult ?: @{},
+        @"tourShortcuts":tana_tour_shortcuts(config),
         @"keyboardSettings":tana_accessible_settings(), @"keyboardShortcuts":tana_accessible_shortcuts(),
         @"configuration":config ?: @{}, @"shortcutDefaults":hwm_default_shortcuts(), @"pinchDefaults":hwm_pinch_default_apps(),
         @"configPath":[tana_settings_path() stringByAbbreviatingWithTildeInPath],

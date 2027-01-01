@@ -483,7 +483,7 @@ const preferences = (() => {
   const aliases = {option:"alt",command:"cmd",control:"ctrl",function:"fn",enter:"return",esc:"escape"};
   const symbols = {fn:"fn",ctrl:"⌃",alt:"⌥",shift:"⇧",cmd:"⌘",left:"←",right:"→",up:"↑",down:"↓",space:"Space",return:"↩",escape:"Esc",delete:"⌫",tab:"⇥"};
   function keys(chord) {
-    const rawMod = state.configuration?.settings?.mod;
+    const rawMod = state?.configuration?.settings?.mod;
     const configured = typeof rawMod === "string" ? rawMod.toLowerCase().split("+").map(p=>aliases[p.trim()] || p.trim()) : [];
     const mod = configured.length && configured.every(p=>["ctrl","alt","shift","cmd"].includes(p)) ? configured : ["alt","cmd"];
     const parts = String(chord).toLowerCase().split("+").flatMap(p => p.trim()==="mod" ? mod : p.trim()).map(p=>aliases[p] || p);
@@ -512,6 +512,20 @@ const preferences = (() => {
   function keyCaps(chord) {
     if (chord==="disabled") return '<span class="muted">Disabled</span>';
     return keys(chord).map(k=>`<kbd>${esc(symbols[k] || k.toUpperCase())}</kbd>`).join("");
+  }
+  function matchesShortcut(e,chord) {
+    if (!chord || chord==="disabled" || e.isComposing) return false;
+    const parts=keys(chord), key=parts.pop();
+    if (e.ctrlKey!==parts.includes("ctrl") || e.altKey!==parts.includes("alt") ||
+        e.shiftKey!==parts.includes("shift") || e.metaKey!==parts.includes("cmd")) return false;
+    if (!Object.hasOwn(implicitFunctionCodes,key) && e.getModifierState("Fn")!==parts.includes("fn")) return false;
+    // With Option, e.key may be a composed character. Use the same physical
+    // letter as the native shortcut when the browser supplies a code.
+    const code=e.code || e.key;
+    const named={Enter:"return",Space:"space"," ":"space",Backspace:"delete",Minus:"-",Equal:"=",
+      BracketLeft:"[",BracketRight:"]",Backslash:"\\",Quote:"'",Semicolon:";",Comma:",",Period:".",Slash:"/"};
+    const actual=named[code] || code.replace(/^(Key|Digit|Arrow)/,"").toLowerCase();
+    return actual===key;
   }
   function dialog(title, body, buttons) {
     const modal=$("pref-dialog");
@@ -841,5 +855,5 @@ const preferences = (() => {
       case "applyNow": case "restoreNow": dismiss(); send("desktopPreferences",data.task==="applyNow"); break;
     }
   }
-  return {update,reset,close,keydown,addApp,describeApps,capture:chord=>{ if (recording) suggest(chord); }};
+  return {update,reset,close,keydown,addApp,describeApps,keyCaps,matchesShortcut,capture:chord=>{ if (recording) suggest(chord); }};
 })();

@@ -67,18 +67,29 @@
     show("tour1", {soft:true});
     const outgoing = plane;
     const saved = st;
-    st = {...st, step:"ready", startup:true, desktop:{initialized:false}};
+    st = {...st, step:"ready", startup:true, desktop:{initialized:false}, tourShortcuts:{
+      right:"ctrl+alt+l", left:"disabled", commands:"ctrl+cmd+k", "select-window-alt":"disabled", "select-window":"ctrl+j"}};
     show("done", {soft:true});
     verify(document.getElementById("body").textContent.includes("macOS desktop"), "explain desktop changes before starting");
-    st = saved;
+    const sheet=document.getElementById("extra").textContent;
+    verify(sheet.includes("⌃⌘K") && sheet.includes("Disabled") && sheet.includes("⌃⌥L"),"saved shortcuts on final screen");
     show("tour3", {soft:true});
     verify(plane.el !== outgoing.el && plane.el.closest(".scene")===document.querySelector("#stage").lastElementChild,
       "tour remounted on an outgoing scene");
     tick(1200);
     const previous = plane.focus;
     window.dispatchEvent(new KeyboardEvent("keydown", {key:"ArrowRight", ctrlKey:true, altKey:true, metaKey:true}));
+    verify(plane.focus===previous && document.getElementById("body").textContent.includes("⌃⌥L"),"remapped direction must ignore old key");
+    const oldReturn=new KeyboardEvent("keydown",{key:"Enter",metaKey:true,cancelable:true});
+    window.dispatchEvent(oldReturn);
+    verify(screen==="tour3" && !oldReturn.defaultPrevented, "modified return must not continue setup");
+    window.dispatchEvent(new KeyboardEvent("keydown",{key:"¬", code:"KeyL",ctrlKey:true,altKey:true}));
     verify(plane.focus !== previous && tourDone.jump && document.getElementById("tour-feedback").textContent.includes(APPS[plane.focus].t),
       "keyboard navigation should announce and complete the last task");
+    st=saved;
+    const afterCustom=plane.focus;
+    window.dispatchEvent(new KeyboardEvent("keydown", {key:"ArrowLeft", ctrlKey:true, altKey:true, metaKey:true}));
+    verify(plane.focus!==afterCustom,"default direction did not resume");
     show("settings", {soft:true}); style = mode;
     verify(!frames.size && !document.getElementById("tour-feedback").textContent,"leaving the tour must clear its pending work");
     return true;
