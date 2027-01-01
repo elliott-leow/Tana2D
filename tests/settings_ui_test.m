@@ -64,7 +64,9 @@ int main(void)
         }
         NSString *tests=[NSString stringWithContentsOfFile:@"tests/settings_ui.js" encoding:NSUTF8StringEncoding error:NULL];
         if(!tests || ![evaluate(tests) boolValue]) return 7;
-        puts("Settings WebKit UI passed.");
+        NSString *tour=[NSString stringWithContentsOfFile:@"tests/tour_ui.js" encoding:NSUTF8StringEncoding error:NULL];
+        if(!tour || ![evaluate(tour) boolValue]) return 8;
+        puts("Settings and tour WebKit UI passed.");
     }
     return 0;
 }
