@@ -49,6 +49,8 @@ test:
 	./build/plane_values_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined tests/window_query_test.c -o build/window_query_test
 	./build/window_query_test
+	$(CC) -std=c11 -Wall -Wextra -Werror -fno-objc-arc -fsanitize=address,undefined tests/window_readback_test.m -framework Cocoa -o build/window_readback_test
+	./build/window_readback_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined tests/daemon_request_test.c -o build/daemon_request_test
 	./build/daemon_request_test
 	$(CC) -std=c11 -Wall -Wextra -Werror -fblocks -fsanitize=address,undefined tests/daemon_response_test.c -o build/daemon_response_test

@@ -3,6 +3,7 @@ extern int g_layer_normal_window_level;
 extern int g_layer_below_window_level;
 extern int g_layer_above_window_level;
 extern int g_connection;
+#include "window_readback.h"
 
 /* Bounded like window_create's read: each registration waits for the
  * application, and a busy one held every frame for the whole global timeout
@@ -43,9 +44,12 @@ CFStringRef window_display_uuid(uint32_t wid)
 {
     CFStringRef uuid = SLSCopyManagedDisplayForWindow(g_connection, wid);
     if (!uuid) {
-        CGRect frame;
-        SLSGetWindowBounds(g_connection, wid, &frame);
-        uuid = SLSCopyBestManagedDisplayForRect(g_connection, frame);
+        CGRect frame = window_query_frame(wid, CGRectZero);
+        if (!CGRectIsEmpty(frame)) uuid = SLSCopyBestManagedDisplayForRect(g_connection, frame);
+    }
+    if (uuid && CFGetTypeID(uuid) != CFStringGetTypeID()) {
+        CFRelease(uuid);
+        return NULL;
     }
     return uuid;
 }
@@ -55,10 +59,7 @@ uint32_t window_display_id(uint32_t wid)
     CFStringRef uuid_string = window_display_uuid(wid);
     if (!uuid_string) return 0;
 
-    CFUUIDRef uuid = CFUUIDCreateFromString(NULL, uuid_string);
-    int id = CGDisplayGetDisplayIDFromUUID(uuid);
-
-    CFRelease(uuid);
+    uint32_t id = display_id(uuid_string);
     CFRelease(uuid_string);
 
     return id;
@@ -192,13 +193,10 @@ static void window_nonax_serialize(FILE *rsp, uint32_t wid, uint64_t flags, stru
     if (flags & WINDOW_PROPERTY_APP) {
         if (did_output) fprintf(rsp, ",\n");
 
-        static char process_name[PROC_PIDPATHINFO_MAXSIZE];
-        proc_name(pid, process_name, sizeof(process_name));
+        char process_name[PROC_PIDPATHINFO_MAXSIZE];
+        char *app = window_query_name(pid, process_name, sizeof(process_name));
 
-        char *app = process_name;
-        char *escaped_app = ts_string_escape(app);
-
-        fprintf(rsp, "\t\"app\":\"%s\"", escaped_app ? escaped_app : app);
+        fprintf(rsp, "\t\"app\":\"%s\"", window_query_text(app));
         did_output = true;
     }
 
@@ -206,9 +204,8 @@ static void window_nonax_serialize(FILE *rsp, uint32_t wid, uint64_t flags, stru
         if (did_output) fprintf(rsp, ",\n");
 
         char *title = window_property_title_ts(wid);
-        char *escaped_title = ts_string_escape(title);
 
-        fprintf(rsp, "\t\"title\":\"%s\"", escaped_title ? escaped_title : title);
+        fprintf(rsp, "\t\"title\":\"%s\"", window_query_text(title));
         did_output = true;
     }
 
@@ -222,8 +219,7 @@ static void window_nonax_serialize(FILE *rsp, uint32_t wid, uint64_t flags, stru
     if (flags & WINDOW_PROPERTY_FRAME) {
         if (did_output) fprintf(rsp, ",\n");
 
-        CGRect frame;
-        SLSGetWindowBounds(g_connection, wid, &frame);
+        CGRect frame = window_query_frame(wid, CGRectZero);
 
         fprintf(rsp, "\t\"frame\":{\n\t\t\"x\":%.4f,\n\t\t\"y\":%.4f,\n\t\t\"w\":%.4f,\n\t\t\"h\":%.4f\n\t}", frame.origin.x, frame.origin.y, frame.size.width, frame.size.height);
         did_output = true;
@@ -497,9 +493,8 @@ static void window_serialize_with_query(FILE *rsp, struct window *window, uint64
         if (did_output) fprintf(rsp, ",\n");
 
         char *app = window->application->name;
-        char *escaped_app = ts_string_escape(app);
 
-        fprintf(rsp, "\t\"app\":\"%s\"", escaped_app ? escaped_app : app);
+        fprintf(rsp, "\t\"app\":\"%s\"", window_query_text(app));
         did_output = true;
     }
 
@@ -507,26 +502,22 @@ static void window_serialize_with_query(FILE *rsp, struct window *window, uint64
         if (did_output) fprintf(rsp, ",\n");
 
         char *title = window_title_ts(window);
-        char *escaped_title = ts_string_escape(title);
 
-        fprintf(rsp, "\t\"title\":\"%s\"", escaped_title ? escaped_title : title);
+        fprintf(rsp, "\t\"title\":\"%s\"", window_query_text(title));
         did_output = true;
     }
 
     if (flags & WINDOW_PROPERTY_SCRATCHPAD) {
         if (did_output) fprintf(rsp, ",\n");
 
-        fprintf(rsp, "\t\"scratchpad\":\"%s\"", window->scratchpad ? window->scratchpad : "");
+        fprintf(rsp, "\t\"scratchpad\":\"%s\"", window_query_text(window->scratchpad));
         did_output = true;
     }
 
     if (flags & WINDOW_PROPERTY_FRAME) {
         if (did_output) fprintf(rsp, ",\n");
 
-        CGRect actual = window->frame;
-        CGRect observed=CGRectNull;
-        if(SLSGetWindowBounds(g_connection,window->id,&observed)==kCGErrorSuccess && !CGRectIsNull(observed) && !CGRectIsInfinite(observed)) actual=observed;
-        if(CGRectIsNull(actual) || CGRectIsInfinite(actual)) actual=CGRectZero;
+        CGRect actual = window_query_frame(window->id, window->frame);
         fprintf(rsp, "\t\"frame\":{\n\t\t\"x\":%.4f,\n\t\t\"y\":%.4f,\n\t\t\"w\":%.4f,\n\t\t\"h\":%.4f\n\t}", actual.origin.x, actual.origin.y, actual.size.width, actual.size.height);
         did_output = true;
     }
@@ -535,7 +526,7 @@ static void window_serialize_with_query(FILE *rsp, struct window *window, uint64
         if (did_output) fprintf(rsp, ",\n");
 
         char *role = window_role_ts(window);
-        fprintf(rsp, "\t\"role\":\"%s\"", role);
+        fprintf(rsp, "\t\"role\":\"%s\"", window_query_text(role));
         did_output = true;
     }
 
@@ -543,7 +534,7 @@ static void window_serialize_with_query(FILE *rsp, struct window *window, uint64
         if (did_output) fprintf(rsp, ",\n");
 
         char *subrole = window_subrole_ts(window);
-        fprintf(rsp, "\t\"subrole\":\"%s\"", subrole);
+        fprintf(rsp, "\t\"subrole\":\"%s\"", window_query_text(subrole));
         did_output = true;
     }
 
@@ -749,7 +740,7 @@ char *window_property_title_ts(uint32_t wid)
     SLSCopyWindowProperty(g_connection, wid, CFSTR("kCGSWindowTitle"), &value);
     if (!value) return ts_string_copy("");
 
-    char *result = ts_cfstring_copy(value);
+    char *result = window_string_ts(value);
     CFRelease(value);
     return result;
 }
@@ -761,7 +752,7 @@ char *window_title_ts(struct window *window)
         if (window->title) CFRelease(window->title);
         window->title = window_title(window);
     }
-    return window->title ? ts_cfstring_copy(window->title) : ts_string_copy("");
+    return window_string_ts(window->title);
 }
 
 CFStringRef window_title(struct window *window)
@@ -898,7 +889,7 @@ float window_opacity(uint32_t wid)
 {
     float alpha = 0.0f;
     SLSGetWindowAlpha(g_connection, wid, &alpha);
-    return alpha;
+    return isfinite(alpha) ? alpha : 0.0f;
 }
 
 uint32_t window_parent(uint32_t wid)
