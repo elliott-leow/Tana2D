@@ -65,24 +65,21 @@ static int client_send_message(int argc, char **argv)
         error("tana2d-msg: 'env USER' not set! abort..\n");
     }
 
-    int message_length = argc;
-    int argl[argc];
+    size_t length = (size_t)argc;
+    for (int i = 1; i < argc; ++i) length += strlen(argv[i]);
+    if (length > DAEMON_MAX_REQUEST_SIZE) error("tana2d-msg: message too long (maximum %d bytes)\n", DAEMON_MAX_REQUEST_SIZE);
 
-    for (int i = 1; i < argc; ++i) {
-        argl[i] = strlen(argv[i]);
-        message_length += argl[i];
-    }
-
-    char *message = malloc(sizeof(int)+message_length);
-    char *temp = sizeof(int)+message;
-
+    int message_length = (int)length;
+    char *message = malloc(sizeof(int) + length);
+    if (!message) error("tana2d-msg: cannot allocate message\n");
+    char *temp = message + sizeof(int);
     memcpy(message, &message_length, sizeof(int));
     for (int i = 1; i < argc; ++i) {
-        memcpy(temp, argv[i], argl[i]);
-        temp += argl[i];
-        *temp++ = '\0';
+        size_t bytes = strlen(argv[i]) + 1;
+        memcpy(temp, argv[i], bytes);
+        temp += bytes;
     }
-    *temp++ = '\0';
+    *temp = '\0';
 
     int sockfd;
     char socket_file[MAXLEN];
@@ -96,8 +93,13 @@ static int client_send_message(int argc, char **argv)
         error("tana2d-msg: failed to connect to socket..\n");
     }
 
-    if (send(sockfd, message, sizeof(int)+message_length, 0) == -1) {
-        error("tana2d-msg: failed to send data..\n");
+    int on = 1;
+    setsockopt(sockfd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on));
+    for (size_t at = 0; at < sizeof(int) + length;) {
+        ssize_t sent = send(sockfd, message + at, sizeof(int) + length - at, 0);
+        if (sent < 0 && errno == EINTR) continue;
+        if (sent <= 0) error("tana2d-msg: failed to send data\n");
+        at += (size_t)sent;
     }
 
     shutdown(sockfd, SHUT_WR);
@@ -108,7 +110,11 @@ static int client_send_message(int argc, char **argv)
     int bytes_read = 0;
     char rsp[BUFSIZ];
 
-    while ((bytes_read = read(sockfd, rsp, sizeof(rsp)-1)) > 0) {
+    for (;;) {
+        bytes_read = (int)read(sockfd, rsp, sizeof(rsp)-1);
+        if (bytes_read < 0 && errno == EINTR) continue;
+        if (bytes_read < 0) error("tana2d-msg: failed to read reply\n");
+        if (!bytes_read) break;
         rsp[bytes_read] = '\0';
 
         if (rsp[0] == FAILURE_MESSAGE[0]) {

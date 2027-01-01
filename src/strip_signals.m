@@ -38,7 +38,7 @@ static bool hwm_ipc_subscribe(FILE *rsp)
 {
     if(hwm_ipc_count==HWM_IPC_MAX) return false;
     // The engine closes its own descriptor after the command; this one keeps the connection.
-    int fd=dup(fileno(rsp)), on=1, buffer=1<<18;
+    int fd=fcntl(fileno(rsp),F_DUPFD_CLOEXEC,0), on=1, buffer=1<<18;
     if(fd<0) return false;
     setsockopt(fd,SOL_SOCKET,SO_NOSIGPIPE,&on,sizeof(on));
     setsockopt(fd,SOL_SOCKET,SO_SNDBUF,&buffer,sizeof(buffer));

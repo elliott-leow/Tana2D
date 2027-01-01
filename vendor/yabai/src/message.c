@@ -1,3 +1,5 @@
+#include "daemon_request.h"
+
 static struct {
     int sockfd;
     bool is_running;
@@ -3043,17 +3045,69 @@ static void message_loop_keep(void)
     warn("tana2d: the message socket %s had been removed; listening there again.\n", g_message_loop.path);
 }
 
+/* Bound both the number and lifetime of incomplete requests. A slow client
+ * never prevents a ready client from being dispatched. */
+#define MESSAGE_PENDING_MAX 32
+#define MESSAGE_REQUEST_TIMEOUT_NS 2000000000ull
 static void *message_loop_run(void *context)
 {
+    struct daemon_request pending[MESSAGE_PENDING_MAX] = {0};
+    for (int i = 0; i < MESSAGE_PENDING_MAX; ++i) pending[i].fd = -1;
+
     while (g_message_loop.is_running) {
-        struct pollfd descriptor = { g_message_loop.sockfd, POLLIN, 0 };
-        if (poll(&descriptor, 1, MESSAGE_LOOP_KEEP_MS) > 0 && (descriptor.revents & POLLIN)) {
-            int sockfd = accept(descriptor.fd, NULL, 0);
-            if (sockfd != -1) event_loop_post(&g_event_loop, DAEMON_MESSAGE, NULL, sockfd);
+        struct pollfd descriptors[MESSAGE_PENDING_MAX + 1];
+        descriptors[0] = (struct pollfd) { g_message_loop.sockfd, POLLIN, 0 };
+        int timeout_ms = MESSAGE_LOOP_KEEP_MS;
+        uint64_t before = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+        for (int i = 0; i < MESSAGE_PENDING_MAX; ++i) {
+            descriptors[i+1] = (struct pollfd) { pending[i].fd, POLLIN, 0 };
+            timeout_ms = daemon_request_timeout(&pending[i], before, timeout_ms);
+        }
+        int ready = poll(descriptors, MESSAGE_PENDING_MAX + 1, timeout_ms);
+        unsigned long long now = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+        for (int i = 0; i < MESSAGE_PENDING_MAX; ++i) {
+            struct daemon_request *request = &pending[i];
+            if (request->fd == -1) continue;
+            int result = 0;
+            if (now >= request->deadline_ns) result = -1;
+            else if (ready > 0 && descriptors[i+1].revents)
+                result = daemon_request_read(request);
+            if (!result) continue;
+            if (result > 0) {
+                event_loop_post(&g_event_loop, DAEMON_MESSAGE, request->data, request->fd);
+            } else {
+                free(request->data);
+                socket_close(request->fd);
+            }
+            *request = (struct daemon_request) { .fd = -1 };
+        }
+        if (ready > 0 && (descriptors[0].revents & POLLIN)) {
+            int fd = accept(descriptors[0].fd, NULL, 0);
+            if (fd != -1) {
+                int i;
+                for (i = 0; i < MESSAGE_PENDING_MAX && pending[i].fd != -1; ++i) {}
+                int flags = fcntl(fd, F_GETFL);
+                if (i == MESSAGE_PENDING_MAX || flags == -1 ||
+                    fcntl(fd, F_SETFL, flags | O_NONBLOCK) == -1 ||
+                    fcntl(fd, F_SETFD, FD_CLOEXEC) == -1) {
+                    socket_close(fd);
+                } else {
+                    int on = 1;
+                    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on));
+                    pending[i] = (struct daemon_request) {
+                        .fd = fd, .deadline_ns = now + MESSAGE_REQUEST_TIMEOUT_NS
+                    };
+                }
+            }
         }
         message_loop_keep();
     }
-
+    for (int i = 0; i < MESSAGE_PENDING_MAX; ++i) {
+        if (pending[i].fd != -1) {
+            free(pending[i].data);
+            socket_close(pending[i].fd);
+        }
+    }
     return NULL;
 }
 #pragma clang diagnostic pop
