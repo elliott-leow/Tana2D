@@ -3527,6 +3527,7 @@ static void horizontal_window_identified(struct window *window,double shown)
     if(window->strip_added>0 && shown>0) window->strip_added-=shown;
 }
 #include "menu_bar_underlap.m"
+#include "plane_quit_restore.m"
 static void hwm_shutdown(void)
 {
     if (!hwm_ready) return;
@@ -3547,17 +3548,9 @@ static void hwm_shutdown(void)
     __atomic_store_n(&hwm_active,false,__ATOMIC_RELEASE);
     if(hwm_display_link) CVDisplayLinkStop(hwm_display_link);
     if(hwm_fallback_timer) dispatch_source_cancel(hwm_fallback_timer);
-    // Restore geometry before releasing the lock. No window remains stranded
-    // offscreen when the app quits normally or receives SIGTERM/SIGINT.
+    HWMQuitDisplays displays={0};
     table_for (struct window *window, g_window_manager.window, {
-        if (!window->strip_remembered || !window_manager_is_window_eligible(window) || window_check_flag(window,WINDOW_FULLSCREEN) || !space_is_user(window->strip_original_space)) continue;
-        CGRect f = window->strip_original_frame;
-        if (space_is_user(window->strip_original_space))
-            scripting_addition_move_window_to_space(window->strip_original_space,window->id);
-        window_manager_set_window_frame(window,f.origin.x,f.origin.y,f.size.width,f.size.height);
-        scripting_addition_move_window(window->id,f.origin.x,f.origin.y);
-        // The helper accepts CGWindowLevelKey, not a raw WindowServer sublevel.
-        scripting_addition_set_layer(window->id,window->strip_original_layer);
+        hwm_quit_restore(window,&displays);
     })
     dispatch_async(dispatch_get_main_queue(), ^{ [NSApp terminate:nil]; });
 }

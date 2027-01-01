@@ -111,6 +111,7 @@ inline CFStringRef display_uuid(uint32_t did)
 
 inline uint32_t display_id(CFStringRef uuid)
 {
+    if (!uuid || CFGetTypeID(uuid) != CFStringGetTypeID()) return 0;
     CFUUIDRef uuid_ref = CFUUIDCreateFromString(NULL, uuid);
     if (!uuid_ref) return 0;
 
