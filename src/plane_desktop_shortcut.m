@@ -46,13 +46,6 @@ static bool hwm_return_in_docs(bool *knownPage)
 }
 
 /* The action bound to a key press, if any. */
-static bool hwm_key_carries_function(int code)
-{
-    static const int keys[]={123,124,125,126, // arrows
-        122,120,99,118,96,97,98,100,101,109,103,111,105,107,113,106,64,79,80,90}; // F1-F20
-    for(size_t i=0;i<sizeof keys/sizeof *keys;i++) if(keys[i]==code) return true;
-    return false;
-}
 static NSString *hwm_shortcut_at(CGEventRef event,int code,uint64_t *desktop)
 {
     if(desktop) *desktop=0;
@@ -62,7 +55,7 @@ static NSString *hwm_shortcut_at(CGEventRef event,int code,uint64_t *desktop)
     NSString *name=[snapshot actionForKeyCode:(unsigned short)code modifiers:(NSUInteger)flags];
     // macOS tags physical arrow and function keys with Function even without
     // an Fn chord (a laptop's top row needs Fn held to send F11 at all).
-    if(!name && hwm_key_carries_function(code)) name=[snapshot actionForKeyCode:(unsigned short)code modifiers:((NSUInteger)flags&~NSEventModifierFlagFunction)];
+    if(!name && tana_shortcut_implicit_fn((unsigned short)code)) name=[snapshot actionForKeyCode:(unsigned short)code modifiers:((NSUInteger)flags&~NSEventModifierFlagFunction)];
     // Resolve explicit bindings (including exec and jump) first. Older
     // terminal bindings on Command-Return follow the same app policy.
     if(code==36 || code==76) {

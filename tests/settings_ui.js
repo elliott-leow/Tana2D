@@ -191,6 +191,10 @@
   verify(el("dialog").open && el("#dialog-error").textContent.includes("Find window"),"numeric and named key collision");
   set("#chord","fn+keycode:103"); task("assign");
   verify(el("dialog").open && el("#dialog-error").textContent.includes("full screen"),"function key Fn overlap");
+  for (const unsafe of ["fn+left","fn+shift+keycode:125","ctrl+keycode:56","option+keycode:63"]) {
+    set("#chord",unsafe); task("assign");
+    verify(el("dialog").open && el("#dialog-error").textContent.length>0,"reject unsafe shortcut "+unsafe);
+  }
   press("p","KeyP",{ctrlKey:true,metaKey:true}); task("assign"); save();
   verify(st.configuration.shortcuts.commands==="ctrl+cmd+p","record shortcut");
   click('[data-record="shortcut:commands"]'); task("disable"); save();

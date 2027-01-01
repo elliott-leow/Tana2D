@@ -563,6 +563,13 @@ const preferences = (() => {
           || parts.slice(0,-1).some(k=>!modifiers.includes(k)) || (!/^f\d+$/.test(last) && !parts.some(k=>["cmd","alt","ctrl","fn"].includes(k)))) {
         errors.textContent="Use one key with a modifier, or a function key."; return;
       }
+      const code=bindingIdentity(chord).at(-1);
+      if (code>=54 && code<=63) {
+        errors.textContent="Choose a key other than a modifier."; return;
+      }
+      if (code>=123 && code<=126 && parts.includes("fn")) {
+        errors.textContent="macOS also sends Fn with ordinary arrows. Use Control, Option or Command with the arrow instead."; return;
+      }
       for (const field of fields.values()) {
         if (field.action && key!==field.key && same(bindingIdentity(chord),bindingIdentity(value(field.key)))) {
           errors.textContent=`Already assigned to “${field.title}”. Change or disable that shortcut first.`; return;

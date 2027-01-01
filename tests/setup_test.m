@@ -86,6 +86,12 @@ int main(void)
         before=[NSData dataWithContentsOfFile:testPath];
         assert((![editor savePreferences:@{@"settings":@{},@"shortcuts":@{@"commands":@"fn+f11"}} path:testPath]));
         assert([before isEqual:[NSData dataWithContentsOfFile:testPath]]);
+        // An implicit Fn flag cannot distinguish ordinary arrow navigation.
+        // Modifier keys alone never produce a key-down for a global shortcut.
+        for(NSString *bad in @[@"fn+left",@"fn+shift+keycode:125",@"ctrl+keycode:56",@"option+keycode:63"]) {
+            assert((![editor savePreferences:@{@"settings":@{},@"shortcuts":@{@"commands":bad}} path:testPath]));
+            assert([before isEqual:[NSData dataWithContentsOfFile:testPath]]);
+        }
         /* UUIDs are case-insensitive even if edited by hand. */
         NSString *displayID=NSUUID.UUID.UUIDString;
         NSString *lower=displayID.lowercaseString;

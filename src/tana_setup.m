@@ -10,6 +10,8 @@
 static TanaShortcutBinding *tana_parse_binding(NSString *, NSString *, NSUInteger);
 static NSUInteger tana_parse_modifiers(NSString *);
 static NSDictionary *tana_key_codes(void);
+static BOOL tana_shortcut_implicit_fn(unsigned short);
+static NSString *tana_lower(id);
 static BOOL tana_file_absent(NSString *);
 static BOOL tana_private_atomic_write(NSString *, NSData *, NSError **);
 static NSDictionary *hwm_default_shortcuts(void);
@@ -453,27 +455,19 @@ static BOOL tana_prepare_configuration(NSString *path, NSError **error)
 - (void)close:(id)sender;
 @end
 
-/* macOS attaches the Function flag to arrow and function key events even
- * without a separate Fn chord. Preserve it for ordinary keys only. */
-static BOOL tana_key_has_implicit_function(unsigned short keyCode)
-{
-    static const unsigned short codes[]={123,124,125,126,122,120,99,118,96,97,98,100,101,109,103,111,105,107,113,106,64,79,80,90};
-    for (NSUInteger i=0;i<sizeof(codes)/sizeof(codes[0]);i++) if (codes[i]==keyCode) return YES;
-    return NO;
-}
 /* Arrow and function-key events carry Function even without a separate Fn
  * press, so these chords cannot coexist reliably with their Fn variant. */
 static BOOL tana_bindings_overlap(TanaShortcutBinding *a, TanaShortcutBinding *b)
 {
     if (!a || !b || a.keyCode!=b.keyCode) return NO;
     NSUInteger mask=NSUIntegerMax;
-    if (tana_key_has_implicit_function(a.keyCode)) mask &= ~NSEventModifierFlagFunction;
+    if (tana_shortcut_implicit_fn(a.keyCode)) mask &= ~NSEventModifierFlagFunction;
     return (a.modifiers & mask)==(b.modifiers & mask);
 }
 static NSArray *tana_recorded_keys(unsigned short keyCode, NSEventModifierFlags flags)
 {
     NSMutableArray *keys=[NSMutableArray array];
-    if ((flags & NSEventModifierFlagFunction) && !tana_key_has_implicit_function(keyCode)) [keys addObject:@"fn"];
+    if ((flags & NSEventModifierFlagFunction) && !tana_shortcut_implicit_fn(keyCode)) [keys addObject:@"fn"];
     if (flags & NSEventModifierFlagControl) [keys addObject:@"ctrl"];
     if (flags & NSEventModifierFlagOption) [keys addObject:@"alt"];
     if (flags & NSEventModifierFlagShift) [keys addObject:@"shift"];
@@ -508,7 +502,7 @@ static NSArray *tana_recorded_keys(unsigned short keyCode, NSEventModifierFlags 
     /* A menu equivalent such as Command-W would close the window before
      * WebKit saw it. Capture it only while our recorder owns the keyboard. */
     [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
-        BOOL fnChord=(event.modifierFlags & NSEventModifierFlagFunction) && !tana_key_has_implicit_function(event.keyCode);
+        BOOL fnChord=(event.modifierFlags & NSEventModifierFlagFunction) && !tana_shortcut_implicit_fn(event.keyCode);
         if(!self.recording || NSApp.keyWindow!=self.window || (!(event.modifierFlags & NSEventModifierFlagCommand) && !fnChord)) return event;
         NSArray *keys=tana_recorded_keys(event.keyCode,event.modifierFlags);
         NSData *data=[NSJSONSerialization dataWithJSONObject:keys options:0 error:NULL];
@@ -959,8 +953,15 @@ static NSString *tana_other_manager_name(NSDictionary *s)
             self.message=@"A shortcut is invalid or controlled by keyboard mode."; return NO;
         }
         if(v==NSNull.null) { [shortcuts removeObjectForKey:key]; continue; }
-        if(![v isKindOfClass:NSString.class] || (![[v lowercaseString] isEqual:@"disabled"] && !tana_parse_binding(v,key,modMask))) {
+        TanaShortcutBinding *binding=tana_parse_binding(v,key,modMask);
+        if(!binding && ![tana_lower(v) isEqual:@"disabled"]) {
             self.message=@"Check the shortcut and try again."; return NO;
+        }
+        if(binding.keyCode>=54 && binding.keyCode<=63) {
+            self.message=@"Choose a key other than a modifier."; return NO;
+        }
+        if(binding.keyCode>=123 && binding.keyCode<=126 && (binding.modifiers & NSEventModifierFlagFunction)) {
+            self.message=@"macOS also sends Fn with ordinary arrows. Use Control, Option or Command with the arrow instead."; return NO;
         }
         shortcuts[key]=v;
     }
