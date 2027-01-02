@@ -125,6 +125,66 @@ void ax_window_admit_after(AXUIElementRef element, uint32_t wid, int attempt)
     });
 }
 
+/* What window_create could not read as the window appeared
+ * (window->admit_unread): its roles, its frame, and whether it can be moved
+ * and resized,
+ * asked again on the application's own queue, so a busy application holds
+ * no frames up. WINDOW_REREAD brings the answers. After the first question
+ * the application lets time out, the rest are not asked. */
+void ax_window_reread(AXUIElementRef element, uint32_t wid)
+{
+    CFRetain(element);
+    dispatch_async(ax_window_id_queue(element), ^{
+        struct window_reread *reread = calloc(1, sizeof(struct window_reread));
+        reread->wid = wid;
+
+        enum { ROLE, SUBROLE, POSITION, SIZE, MINIMIZED, FULLSCREEN, MODAL, COUNT };
+        const void *names[COUNT] = {
+            [ROLE] = kAXRoleAttribute, [SUBROLE] = kAXSubroleAttribute,
+            [POSITION] = kAXPositionAttribute, [SIZE] = kAXSizeAttribute,
+            [MINIMIZED] = kAXMinimizedAttribute, [FULLSCREEN] = kAXFullscreenAttribute, [MODAL] = kAXModalAttribute,
+        };
+        CFArrayRef attributes = CFArrayCreate(NULL, names, COUNT, &kCFTypeArrayCallBacks);
+        CFArrayRef values = NULL;
+        AXError read = attributes ? AXUIElementCopyMultipleAttributeValues(element, attributes, 0, &values) : kAXErrorFailure;
+        if (attributes) CFRelease(attributes);
+        bool timed_out = read == kAXErrorCannotComplete;
+        bool position = false, size = false;
+        for (CFIndex i = 0; read == kAXErrorSuccess && values && i < CFArrayGetCount(values) && i < COUNT; ++i) {
+            CFTypeRef value = CFArrayGetValueAtIndex(values, i);
+            if (!value) continue;
+            if (CFGetTypeID(value) == AXValueGetTypeID() && AXValueGetType(value) == kAXValueTypeAXError) {
+                AXError error = kAXErrorSuccess;
+                AXValueGetValue(value, kAXValueTypeAXError, &error);
+                if (error == kAXErrorCannotComplete) timed_out = true;
+            } else if ((i == ROLE || i == SUBROLE) && CFGetTypeID(value) == CFStringGetTypeID()) {
+                CFStringRef *slot = i == ROLE ? &reread->role : &reread->subrole;
+                *slot = CFRetain(value);
+            } else if (CFGetTypeID(value) == CFBooleanGetTypeID()) {
+                if (i == MINIMIZED) reread->minimized = CFBooleanGetValue(value);
+                if (i == FULLSCREEN) reread->fullscreen = CFBooleanGetValue(value);
+                if (i == MODAL) reread->modal = CFBooleanGetValue(value);
+            } else if (i == POSITION && CFGetTypeID(value) == AXValueGetTypeID()) {
+                position = AXValueGetValue(value, kAXValueTypeCGPoint, &reread->frame.origin);
+            } else if (i == SIZE && CFGetTypeID(value) == AXValueGetTypeID()) {
+                size = AXValueGetValue(value, kAXValueTypeCGSize, &reread->frame.size);
+            }
+        }
+        if (values) CFRelease(values);
+        reread->has_frame = position && size;
+
+        Boolean movable = false, resizable = false;
+        if (!timed_out) timed_out = AXUIElementIsAttributeSettable(element, kAXPositionAttribute, &movable) == kAXErrorCannotComplete;
+        if (!timed_out) timed_out = AXUIElementIsAttributeSettable(element, kAXSizeAttribute, &resizable) == kAXErrorCannotComplete;
+        reread->movable = movable;
+        reread->resizable = resizable;
+        reread->answered = !timed_out && read == kAXErrorSuccess && reread->role;
+
+        event_loop_post(&g_event_loop, WINDOW_REREAD, reread, 0);
+        CFRelease(element);
+    });
+}
+
 /* A new element: its window is asked about on the application's queue, and
  * WINDOW_CREATED carries the answer. An application still busy setting the
  * window up answered on the event loop, and every frame waited (measured:
@@ -240,24 +300,46 @@ static OBSERVER_CALLBACK(application_notification_handler)
 }
 #pragma clang diagnostic pop
 
-bool application_observe(struct application *application)
+static bool application_prepare_observer(struct application *application)
 {
     if (AXObserverCreate(application->pid, application_notification_handler, &application->observer_ref) == kAXErrorSuccess) {
         for (int i = 0; i < array_count(ax_application_notification); ++i) {
             AXError result = AXObserverAddNotification(application->observer_ref, application->ref, ax_application_notification[i], application);
+            // A running Firefox can lose its AX endpoint while its ordinary
+            // windows remain visible. Keep its real process identity alive.
+            if (result == kAXErrorAPIDisabled && !strcasecmp(application->name,"Firefox")) {
+                application->firefox_ax_unavailable=true;
+                break;
+            }
             if (result == kAXErrorSuccess || result == kAXErrorNotificationAlreadyRegistered) {
                 application->notification |= 1 << i;
             } else {
-                if (result == kAXErrorCannotComplete) application->ax_retry = true;
+                if (result == kAXErrorCannotComplete) {
+                    application->ax_retry = true;
+                    // A missing required notification forces a retry anyway.
+                    if (AX_APPLICATION_ALL & (1 << i)) break;
+                }
                 debug("%s: error '%s' for application '%s' and notification '%s'\n", __FUNCTION__, ax_error_str[-result], application->name, ax_application_notification_str[i]);
             }
         }
 
         application->is_observing = true;
-        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(application->observer_ref), kCFRunLoopDefaultMode);
     }
 
-    return (application->notification & AX_APPLICATION_ALL) == AX_APPLICATION_ALL;
+    return application->firefox_ax_unavailable ||
+           (application->notification & AX_APPLICATION_ALL) == AX_APPLICATION_ALL;
+}
+
+static void application_attach_observer(struct application *application)
+{
+    CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(application->observer_ref), kCFRunLoopDefaultMode);
+}
+
+bool application_observe(struct application *application)
+{
+    if (!application_prepare_observer(application)) return false;
+    application_attach_observer(application);
+    return true;
 }
 
 void application_unobserve(struct application *application)
@@ -349,7 +431,7 @@ struct application *application_create(struct process *process)
     application->ref = AXUIElementCreateApplication(process->pid);
     application->psn = process->psn;
     application->pid = process->pid;
-    application->name = process->name;
+    application->name = strdup(process->name); // Registration may outlive the launching process.
     application->is_hidden = application_is_hidden(application);
     SLSGetConnectionIDForPSN(g_connection, &application->psn, &application->connection);
 
@@ -359,5 +441,6 @@ struct application *application_create(struct process *process)
 void application_destroy(struct application *application)
 {
     CFRelease(application->ref);
+    free(application->name);
     free(application);
 }

@@ -3,6 +3,44 @@
 This record covers the separate Tana2D fork. Historical Tana evidence is retained
 in [TANA-VERIFICATION.md](TANA-VERIFICATION.md).
 
+## Tana2D 0.7.0 on December 17, 2026
+
+- The production build and `make test` passed, including the native placement,
+  input guard, ordering, stale snapshot, history, spatial search, grouping,
+  late discovery and agent checks. `make bench` results are in
+  [Performance](PERFORMANCE.md).
+- With 28 tiles on one display, two Firefox documents went missing when
+  Firefox returned `kAXErrorAPIDisabled` for all window queries. WindowServer
+  still reported both. After recovery, restarting Tana2D preserved both
+  IDs, every tile rectangle and the camera. Bringing each recovered window
+  into view produced the expected 1686 by 1047 native frame. The installed
+  helper switched A to B to A. The foreground process and a WindowServer
+  hit test identified the intended tile. Text-field focus inside Firefox
+  was unverified. Both windows were managed with normal Accessibility
+  references after a Firefox relaunch. Reconnection in the same process
+  has not been observed live.
+- When Accessibility is unavailable the fallback handles regular Firefox
+  document candidates at least 500 by 300 points. It checks ownership,
+  level, parent, sticky status and fullscreen state. Without a role from
+  Firefox it cannot identify every possible popup. Small windows may wait
+  for Accessibility. The fallback positions windows at their native size.
+  `python3 tests/live_firefox_recovery.py` compares the current inventory
+  with Core Graphics. Its optional `--switch` test moves the camera.
+- A separate Firefox test profile downloaded a generated file over local
+  HTTP. A simulated mouse drag from the real Downloads panel delivered
+  the expected file to a native receiving app. Firefox retained foreground
+  focus during the transfer. The test did not change existing tile positions.
+  The later Accessibility outage occurred in a different Firefox process.
+  Its cause is unknown.
+- `tests/live_content_drag.py` verified native file delivery and unchanged
+  source and destination geometry at 100%, 40% and 70% using disposable
+  fixture windows. `tests/live_navigation.py` checked offscreen reveal,
+  history, saved views, summon and return, maximize and restore, group
+  movement, undo and selected tiling. These tests temporarily control an
+  unlocked desktop. The illustrated tour uses generated sample content.
+- Physical trackpad feel, multi-display behavior in this build, every
+  receiving application and automatic agent discovery remain unverified.
+
 ## Fullscreen return and one plane per display — November 20, 2026
 
 Two causes of windows lost after native fullscreen were found in the code.
@@ -2199,3 +2237,214 @@ passes. Live on the installed build: report lag median 0.0 ms (max 15 ms, one
 bunched delivery), no dropped reports, worst tick 0.28 ms during pans (from
 5-10 ms), and the 90th-percentile frame-to-frame change in pan speed 49-70%
 (from 200%, which means a full stop or a reversal between frames).
+
+## 2026-11-28: Two displays — helper disconnects, blocked start, lost windows
+
+First run on two physical displays (built-in 1710×1112, a 1280×720 TV to its
+left). Tana2D had run since 2026-11-23 and showed "Window helper
+disconnected" about 25 minutes after the TV was connected.
+
+Causes:
+
+- Both sockets were gone from `/tmp` (`/tmp/tana2d-sa_<user>.socket` in Dock,
+  `/tmp/tana2d_<user>.socket` in Tana2D), while Dock still listened on the
+  helper's. What removed them was not found: macOS's nightly `tmp_cleaner`
+  deletes only regular files (`find -type f`, checked against a test socket),
+  and no agent transcript, repository test or launch job touched them. The
+  kept-open frame connection kept panning working on one display. Moving a
+  window to the other display's plane is an ordinary command, which connects
+  by name; it failed, and reloading could not help, because a payload already
+  in Dock is not loaded twice (four loader runs at 22:31, 8 s apart, all
+  without effect).
+- `tmp_cleaner` did delete the lock `/tmp/yabai_<user>.lock` (regular file,
+  untouched for over three days), so a second window manager could have
+  started.
+- Setup still required a single display (`singleDisplay`), so with both
+  connected a relaunch opened setup ("Use one display for now") instead of
+  the window manager.
+- Quitting returns every window to the desktop it had before Tana2D, which
+  with two displays can be the other display's. The saved layout had no plane
+  per window, so on the next start Firefox (saved on the TV plane) took the
+  built-in plane with TV coordinates, and the terminal (saved on the built-in
+  plane) was drawn 5000 points out of sight on the TV.
+- Only the live plane was drawn at start: the other display showed macOS's
+  frames until the pointer reached it, then everything jumped.
+
+Fixes: the helper (0.5.13) and Tana2D's message loop look for their socket's
+name every 2 s and listen under it again once it has gone (anything else
+found there is left alone). The lock is touched every 6 hours and taken again
+if its name goes. A helper orphaned in Dock (its name gone, Dock still bound
+to it; `--check-backend` reports `"orphaned"`) is recovered by restarting
+Dock: at startup, from setup's Connect, and from the running manager (at most
+once every 5 minutes). The single-display requirement is gone. The layout
+saves each window's plane by display UUID and puts windows back on it at
+start; a window whose display is gone joins the plane it is on, from its
+frame. At start every plane is made live in turn and drawn once at rest
+(2 s cap), then the plane under the pointer.
+
+Validation: `make test` passes, with new cases in `test_sa_stream_server.py`
+(name removed → listening again within the check, kept-open connection
+unaffected, a file renamed over the name left alone; fails with the rebind
+disabled) and `test_tmp_names.py` (socket and lock names removed, aged lock
+touched, lock taken by a rival meanwhile; fails with the keeper disabled).
+Live: `--check-backend` reported `"orphaned":true` against the stuck Dock;
+the relaunch restarted Dock once and the helper answered within a second;
+the window manager started with both displays connected; deleting the
+control socket and lock while running, both were back within 1.5 s; after a
+full quit and restart both planes kept their windows and cameras, with the
+built-in plane drawn at its 63% camera while the TV plane was live. Idle CPU
+0.0%, worst frame 4.2 ms, no move failures.
+
+Not yet verified: the 0.5.13 helper's own rebind in Dock (needs the helper
+reinstalled with an administrator password), and the running manager's
+automatic Dock restart.
+
+### Firefox would not drag while zoomed out
+
+Reported the same evening at 64% zoom. Synthetic drags (a CGEvent tool posting
+at the HID tap) and `strip presentation-status` polled during each drag showed
+two drag paths. A press Tana2D captures (a pan or pinch in the last 30 s, or
+below 50%) is a plane drag and always worked. Any other press goes to the
+application, and Tana2D waits for it to move its own window (`nativeDrag`).
+Firefox's toolbar gaps drag the window at 100% (the same window points, every
+time), but not while the window is drawn through a scale transform, even when
+the press reaches the exact toolbar point; Ghostty's standard title bar does.
+So whether Firefox dragged depended on how recently the camera had moved.
+
+Fix: a native drag whose press is in the title-bar band (the top 32 window
+points, as for pinches) is taken over by the plane once the pointer has
+moved 6 points without the window following (`hwm_drag_native_takeover`;
+`strip status` reports `drag_takeovers`). Below the band a window that stays
+put is still a selection in its content. A zoomed-out press also waits (25 ms
+at most) for a native move still in flight under the pointer
+(`hwm_zoom_anchor_hover`), whose late landing otherwise read as the
+application moving its window.
+
+Live, 64%, with no camera motion in the preceding 30 s: Firefox toolbar
+drags 23 of 24 moved (10 of 12 before the press-time wait), a drag in the
+page left the window alone, and Ghostty's title bar still dragged natively
+with no takeover. Press handling averaged 7 ms (35 ms worst).
+
+Still open: while that native move is in flight, a zoomed-out click can reach
+the application at the wrong point in the window (one miss above saw the
+press 43 points from where it was aimed); hover alignment also tolerates
+16 points of error.
+
+## 2026-12-05: Windows that vanish, windows pinned to the screen, finding windows
+
+Reported: windows sometimes disappear; some stay fixed to the screen (they do
+not pan with the plane) for a long time before joining it; after long use
+windows are scattered and hard to find.
+
+Pinned to the screen. A window Tana2D misses when it opens (its app answers
+Accessibility late, or announces it with an unknown subrole) is drawn by
+macOS where it opened and does not pan until the housekeeping sweep adopts
+it. Four things made that slow:
+
+- The adoption backoff doubled to 60 s per window.
+- A window waiting while another's question was in flight still had its
+  backoff advanced, so with several missed windows some were starved.
+- The sweep does not run while frames are drawn, so during long pans and
+  glides nothing was adopted at all.
+- Once adopted, the window was placed beside the focused window and the
+  camera flew after it: it read as the window snapping away long after it
+  appeared.
+
+Fixes: the first question is asked after 0.25 s, then at most every 2 s for
+the first 30 s (doubling to 60 s only after that). A waiting window keeps
+its turn. While frames are drawn a light pass asks once a second, for windows
+missed in the last 4 s only. Focus on an untracked window (it was clicked)
+asks at once (`horizontal_window_unknown`). A late window joins the plane
+where it is shown, at the nearest free place, and the camera stays unless
+that place is out of view.
+
+Vanishing. Code paths that could leave a window transparent or out of sight
+with nothing at rest to redraw it, found by audit (none was reproduced live):
+
+- A failed helper batch dropped alpha records after `strip_offscreen` had
+  been updated; a Dock restart dropped them all. Both now resend every plane
+  window's alpha on the next good frame (`hwm_alpha_resync_flush`).
+- Around a wake or display change `hwm_screen` could cache an empty
+  rectangle for 2 s, making every window "off screen". It now keeps the last
+  good rectangle and asks again 0.2 s later.
+- A window ordered back in was re-tiled onto the live plane rather than its
+  own display's, at its old plane's coordinates.
+- A tile floated by an app rule kept its plane transform, drawn wherever the
+  plane last put it; the sweep now also resets any non-satellite window off
+  the plane that still has one.
+- A close that was cancelled restored the alpha captured when it began,
+  which could be 0 mid-fade.
+
+Two safety nets in the sweep: a window that should show but is transparent
+on two sweeps 0.4 s apart gets its alpha back, and a window marked hidden
+though the camera puts it on screen gets a renderer wake (at most one every
+2 s). `strip status` reports both under `housekeeping`, with the adoption
+counts. The first version of the second net tested the window's last drawn
+frame, which a hidden window never updates: live, it fired every sweep (13
+times in a few seconds) for a window above the screen. It now projects the
+world position through the live camera.
+
+Finding windows. **Find window** (Control-Option-Command-W, and the command
+palette) lists every plane window, minimized and hidden ones too, as
+"App — Title" with where it is from the current view ("On screen",
+"↗ 1 screen", "Minimized", "Focused"), most recently focused first, then
+nearest. Return shows it at 100% framing its split group, or brings it back.
+**Tidy up** (Control-Option-Command-A) closes every empty stretch wider than
+the window gap, on each axis separately, and moves any window more than a
+quarter hidden behind another to the nearest free place; everything else
+keeps its relative position and the focused window does not move
+(`plane_tidy.h`). A first version reflowed rows from a shared left edge; on
+the live layout (a window stacked above another on the right) it would have
+carried the upper window across the plane, so it was replaced. New windows
+now take the free place nearest the focused one (`hwm_plane_nearest_free`)
+rather than the next free spot along the edge of the arrangement.
+
+Validation: `make test` passes, including `plane_tidy_test` (gaps close on
+both axes, columns kept, covered windows uncovered, slight overlaps kept,
+idempotent, invalid input). Live on the installed build: relaunches kept all
+windows at their world positions; at rest 0 frames over 15 s, CPU 0.0-0.2%,
+no repairs; `strip tidy` on the already tidy layout moved nothing;
+`strip goto:<id>` framed the window and kept focus; the finder showed every
+window with its title and location on first open (titles fetched while the
+palette was opening were dropped at first; they are now read from the cache
+as it opens).
+
+Not verified live: adoption timing against an app that announces a window
+late (LateProbe `busyopen` would show it), and the vanishing fixes, whose
+causes were found by reading the code rather than reproduced.
+
+Fit to screen and pushing windows aside. **Fit to screen** (the `maximize`
+action) is now on Command-Shift-Return alone, and Return that is bound to a
+shortcut keeps its meaning while browsing the workspace or selecting a window
+(it used to mean "actual size" whatever the modifiers). At 100% the window
+fills exactly the screen in view when it is on it, so the camera stays put;
+one partly off screen fills the nearest screen that holds it; zoomed out it
+grows along its row toward open space (`hwm_plane_fill_block`). It used to
+grow right and down from its top-left corner and cover its neighbours.
+
+Windows in the way, of fit to screen and of a new tiled group (dragged or
+Tile windows on screen), are now pushed rather than moved to the nearest
+free place (`plane_push.h`). The pusher is swept from where it was to where
+it goes; a window leaves by the face that meets it (the axis that comes into
+contact last), only until a gap clear. One already under the pusher leaves
+the shortest way out, vertical travel weighted 1.25. A pushed window pushes
+what lies in its path only once the space between them is used up, keeping
+the gap or any smaller offset they had, so rows shift as rows, order is kept
+and stacks move together; split groups are pushed as one block. The old
+nearest-free rule could send a covered window over the block or past its
+neighbours, so it travelled through other windows on the way.
+
+Validation: `make test` passes, including `plane_push_test` (row shoves,
+face direction, shortest way out, stacks, nothing clear moves, and 400
+random 24-window scenes: nothing left in the pusher's way, no two windows
+that were apart overlapping after). A scratch stress run of 20,000 random
+scenes of up to 40 windows, gaps 0/6/12, growing and appearing pushers,
+found no failure. Runtime tests cover fit to screen at 100% and zoomed out,
+a split group pushed as one block that is still a group after, and a tile
+whose covered window shoves its neighbour and is restored by a refusal.
+Live on the installed build (10 windows): fit to screen on a window docked
+beside a row filled the screen in view, shoved the row left with each
+window a gap from the next, nudged a window 8 points below down by 4 to
+restore the gap, left the rest alone, with 0 move failures; Undo restored
+every window and the camera exactly. Command-Shift-Return was not pressed
+live (only the named action); the binding is covered by `tana_config_test`.

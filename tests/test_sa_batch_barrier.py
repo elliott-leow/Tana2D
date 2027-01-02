@@ -11,6 +11,9 @@ class BatchBarrierTest(unittest.TestCase):
         source = (root / 'vendor/yabai/src/sa.m').read_text()
         batch = source.split('static __thread HwmSaPipeline hwm_sa_pipeline;', 1)[1]
         batch = 'static __thread HwmSaPipeline hwm_sa_pipeline;' + batch.split('bool scripting_addition_focus_space', 1)[0]
+        # Exercise the actual opacity sender with both generations of helper.
+        batch = source[source.index('#define sa_payload_init()'):source.index('// Between begin and end')] + batch
+        batch += source[source.index('bool scripting_addition_set_opacity('):source.index('/* Every focus change')]
         harness = r'''
 #import <Cocoa/Cocoa.h>
 #include <assert.h>
@@ -43,13 +46,51 @@ static int hwm_sa_try_receive_byte(int f,unsigned char *b) { (void)f; if(!ready)
 static int SLSMainConnectionID(void) { return 0; }
 static CGError SLSGetWindowBounds(int c,uint32_t w,CGRect *r) { (void)c;(void)w; *r=CGRectMake(1,2,300,200); return kCGErrorSuccess; }
 '''
+        # Exercise the manager's actual decision to service delivery, including
+        # frames that stay active because a middle drag is still held.
+        tick = (root / 'src/horizontal.m').read_text()
+        delivery = tick[tick.index('    // A busy helper'):tick.index('    if (hwm_planes_paint_until) EVENT_SECTION("planes_paint"')]
         checks = r'''
+static bool hwm_backend_ok=true;
+static const char *hwm_tick_reason;
+static void hwm_batch_failed(void) { assert(false); }
+static bool delivery_tick(bool active) {
+    hwm_tick_reason=NULL;
+''' + delivery + r'''
+    return active;
+}
 static void reset(void) { assert(!hwm_sa_batch_depth && !hwm_sa_plane_transform_count && !hwm_sa_plane_carried && !hwm_sa_plane_pending_count); barriers=packets=ordinary=shapes=pipeline_flushes=receives=0; require_guard=failed=receive_failed=bad_ack=ready=false; scripting_addition_batch_set_barrier(barrier); }
 static void transform(int i) { assert(scripting_addition_set_plane_transform(i+1,i,20,.7)); }
 static int thread_stream=-1;
 static void *stream_thread(void *unused)
 { (void)unused; scripting_addition_batch_begin(); transform(8); assert(scripting_addition_batch_end()); thread_stream=hwm_sa_plane_stream; return NULL; }
 int main(void) {
+    // A legacy helper must never start a worker that can overwrite
+    // a newer visibility transaction after release.
+    reset(); hwm_sa_capabilities|=OSAX_ATTRIB_PLANE_ALPHA;
+    assert(!scripting_addition_ordered_fade_supported());
+    scripting_addition_batch_begin();
+    assert(scripting_addition_set_opacity(1,.5f,.16f));
+    assert(hwm_sa_plane_transform_count==1 && !ordinary);
+    assert(hwm_sa_plane_transforms[0].wid==(1|HWM_PLANE_TRANSFORM_ALPHA));
+    assert(scripting_addition_batch_end());
+    reset(); hwm_sa_capabilities|=OSAX_ATTRIB_ORDERED_FADE;
+    assert(scripting_addition_ordered_fade_supported());
+    assert(scripting_addition_set_opacity(1,.5f,.16f));
+    assert(ordinary==1 && !hwm_sa_plane_transform_count);
+    hwm_sa_capabilities=OSAX_ATTRIB_PLANE_TRANSFORM;
+    // A pointer crossing the native origin is a lock, only an explicit
+    // release returns ownership to the app. Exercise the deployed decoder.
+    reset(); scripting_addition_batch_begin();
+    assert(scripting_addition_set_plane_transform(1,1,2,1));
+    assert(scripting_addition_set_plane_transform(2,NAN,NAN,1));
+    assert(!scripting_addition_set_plane_transform(1|HWM_PLANE_TRANSFORM_ALPHA,1,0,1));
+    assert(hwm_sa_plane_transform_count==2);
+    CGRect native=CGRectMake(1,2,300,200),shown; bool release;
+    assert(hwm_plane_transform_bounds(hwm_sa_plane_transforms[0],native,&shown,&release));
+    assert(!release && fabs(shown.size.width-300)<1e-10 && shown.size.height==200);
+    assert(hwm_plane_transform_bounds(hwm_sa_plane_transforms[1],native,&shown,&release) && release);
+    assert(scripting_addition_batch_end());
     reset(); scripting_addition_batch_begin(); transform(1);
     scripting_addition_batch_begin(); transform(2);
     assert(scripting_addition_batch_end() && !packets && !barriers);
@@ -103,6 +144,39 @@ int main(void) {
     ready=true; scripting_addition_batch_begin(); transform(6);
     assert(scripting_addition_batch_end_deferred() && receives==2 && packets==3 && !hwm_sa_plane_transform_count && !hwm_sa_plane_carried && hwm_sa_plane_pending_count==1);
     assert(scripting_addition_settle() && receives==3 && !hwm_sa_plane_pending_count);
+    /* Projection and native ride are two writes of the same placement.
+     * A reveal and document tag for the same id must survive independently. */
+    reset();
+    hwm_sa_capabilities|=OSAX_ATTRIB_PLANE_NATIVE|OSAX_ATTRIB_PLANE_ALPHA|OSAX_ATTRIB_PLANE_DOCUMENT;
+    for(int i=0;i<2;i++) { scripting_addition_batch_begin(); transform(i); assert(scripting_addition_batch_end_deferred()); }
+    scripting_addition_batch_begin();
+    assert(scripting_addition_set_plane_transform(81,100,40,.5));
+    assert(hwm_sa_plane_queue((HwmPlaneTransform){81|HWM_PLANE_TRANSFORM_ALPHA,0,0,1,1}));
+    assert(scripting_addition_batch_end_deferred());
+    scripting_addition_batch_begin();
+    assert(scripting_addition_set_plane_native(81,200,30));
+    assert(scripting_addition_set_document(81,true));
+    assert(scripting_addition_batch_end_deferred());
+    scripting_addition_batch_begin();
+    assert(scripting_addition_set_plane_transform(81,300,-20,.8));
+    assert(hwm_sa_plane_queue((HwmPlaneTransform){81|HWM_PLANE_TRANSFORM_ALPHA,1,0,1,1}));
+    assert(scripting_addition_batch_end_deferred());
+    assert(hwm_sa_plane_carried==3 && hwm_sa_plane_transforms[2].wid==(81|HWM_PLANE_TRANSFORM_DOCUMENT) && hwm_sa_plane_transforms[0].wid==81 && hwm_sa_plane_transforms[0].x==300);
+    assert(hwm_plane_transform_alpha(hwm_sa_plane_transforms[1]) && hwm_sa_plane_transforms[1].x==1);
+    ready=true; assert(scripting_addition_settle() && packets==3);
+    hwm_sa_capabilities=OSAX_ATTRIB_PLANE_TRANSFORM|OSAX_ATTRIB_INPUT_SHAPE;
+    /* The camera stops with a reveal held. Empty ticks must deliver it
+     * and retire its reply without waiting for a new pointer event. */
+    reset();
+    for (int i=1;i<=3;i++) {
+        scripting_addition_batch_begin(); transform(i);
+        assert(scripting_addition_batch_end_deferred());
+    }
+    assert(packets==2 && hwm_sa_plane_carried==1 && !receives);
+    assert(delivery_tick(true) && packets==2 && hwm_sa_plane_carried==1 && !receives);
+    ready=true;
+    assert(delivery_tick(true) && packets==3 && !hwm_sa_plane_carried && hwm_sa_plane_pending_count==1);
+    assert(!delivery_tick(false) && receives==3 && !hwm_sa_plane_pending_count);
     /* Held records are applied, and waited for, before anything reads geometry. */
     reset(); scripting_addition_batch_begin(); transform(1); assert(scripting_addition_batch_end_deferred());
     scripting_addition_batch_begin(); transform(2); assert(scripting_addition_batch_end_deferred());

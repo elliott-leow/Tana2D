@@ -42,7 +42,7 @@ def close(a, b): assert abs(a-b) < 1.1, (a, b)
 permissions=json.loads(subprocess.check_output([str(WM),'--check-permissions'],text=True))
 assert permissions['session_unlocked'], 'Unlock the Mac before native input tests'
 initial = status()
-assert initial['version'] == '0.6.5'
+assert initial['version'] == '0.7.0'
 assert not [w for w in query() if w['app'] == 'Tana2DFixture']
 initial_focus = next((w['id'] for w in query() if w.get('has-focus')), None)
 initial_ffm = cmd('config', 'focus_follows_mouse').strip()

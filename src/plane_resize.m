@@ -7,8 +7,10 @@ typedef struct { uint32_t id; CGRect frame; double camera_x,camera_y,camera_scal
 typedef struct { CGEventType type; CGPoint point; uint32_t id; unsigned direction; uint64_t generation; double camera_x,camera_y,camera_scale; } HWMPlaneResizeInput;
 static CGRect hwm_feedback_plane_frame(struct view *view,struct window *w);
 static os_unfair_lock hwm_resize_hit_lock=OS_UNFAIR_LOCK_INIT;
-static HWMPlaneResizeHit hwm_resize_hits[512];
+#include "plane_desktop_hits.h"
+static HWMPlaneResizeHit hwm_resize_hits[HWM_MAX_HITS];
 static size_t hwm_resize_hit_count;
+static uint64_t hwm_resize_hit_revision;
 static double hwm_published_scale=1;
 static bool hwm_click_published_animating;
 /* Below this zoom a click on a window opens it at 100% instead of reaching
@@ -35,6 +37,7 @@ static bool hwm_plane_resize_abort_interaction(struct window *window,bool keep_c
     struct view *view=hwm_view();
     if(owned && owned_id==owned->id && view && view_find_window_node(view,owned->id)) {
         hwm_edge_finish(owned,view);
+        if(hwm_edge_changed) hwm_group_resize_finish(view,owned);
     } else if(owned) {
         owned->strip_native_resize_pending=true;
         owned->strip_native_resize_until=hwm_now()+.15;
@@ -46,7 +49,6 @@ static bool hwm_plane_resize_abort_interaction(struct window *window,bool keep_c
     hwm_resize_released_at=0;
     hwm_resize_pointer_generation=0;
     hwm_edge_window=0;
-    hwm_edge_neighbor=0;
     hwm_edge_direction=0;
     hwm_edge_changed=false;
     if(!keep_capture_until_up) atomic_store(&hwm_resize_captured,false);
@@ -54,7 +56,9 @@ static bool hwm_plane_resize_abort_interaction(struct window *window,bool keep_c
 }
 static void hwm_plane_resize_publish(struct view *view)
 {
-    HWMPlaneResizeHit hits[512]; size_t count=0;
+    HWMPlaneResizeHit hits[HWM_MAX_HITS]; size_t count=0;
+    bool overflow=false;
+    bool background=view && !hwm_view_live(view);
     if(view) for(struct window_node *n=window_node_find_first_leaf(view->root);n;n=window_node_find_next_leaf(n)) for(int i=0;i<n->window_count;i++) {
         struct window *w=window_manager_find_window(&g_window_manager,n->window_list[i]);
         if(!w || w->strip_offscreen || w->strip_close_ghost || hwm_workflow_tab_hidden(w) ||
@@ -62,36 +66,78 @@ static void hwm_plane_resize_publish(struct view *view)
         /* Use the same current native-size reconciliation as the visible
          * feedback rectangle.  strip_last_frame supplies the presented
          * origin, while an async resize can make w->frame stale for a frame. */
-        CGRect frame=hwm_feedback_plane_frame(view,w);
+        CGRect frame;
+        if(background && w->strip_plane_scaled && w->strip_last_plane_scale>0) {
+            // The transform can fit a constrained native size into the
+            // requested rectangle. Use its full presented area for input.
+            frame=w->strip_last_frame;
+            frame.size.width*=w->strip_last_plane_scale;
+            frame.size.height*=w->strip_last_plane_scale;
+        } else frame=hwm_feedback_plane_frame(view,w);
         if(CGRectIsNull(frame)) continue;
-        if(count<512) hits[count++]=(HWMPlaneResizeHit){w->id,frame,w->strip_last_offset,
+        if(count<HWM_MAX_HITS) hits[count++]=(HWMPlaneResizeHit){w->id,frame,w->strip_last_offset,
             w->strip_last_camera_y,w->strip_last_plane_scale,window_check_flag(w,WINDOW_RESIZABLE)};
+        else overflow=true;
+    }
+    CGRect screen=view ? hwm_screen(view) : CGRectNull;
+    if(background) {
+        // A background repair only changes the desktop's occupied area.
+        // Leave the live pointer, focus and click/resize routing untouched.
+        bool native=hwm_view_camera(view,hwm_now()).scale>=1;
+        os_unfair_lock_lock(&hwm_resize_hit_lock);
+        hwm_desktop_publish_hits(view->sid,screen,hits,count+overflow,native);
+        os_unfair_lock_unlock(&hwm_resize_hit_lock);
+        return;
     }
     atomic_store(&hwm_click_published_focus,g_window_manager.focused_window_id);
     os_unfair_lock_lock(&hwm_resize_hit_lock);
+    if(view) hwm_desktop_publish_hits(view->sid,screen,hits,count+overflow,hwm_plane_scale>=1 && !hwm_camera_animating);
     hwm_click_published_animating=hwm_camera_animating;
+    bool changed=count!=hwm_resize_hit_count;
+    for(size_t i=0;!changed && i<count;i++)
+        changed=hits[i].id!=hwm_resize_hits[i].id || !CGRectEqualToRect(hits[i].frame,hwm_resize_hits[i].frame);
+    if(changed) ++hwm_resize_hit_revision;
     memcpy(hwm_resize_hits,hits,count*sizeof(*hits)); hwm_resize_hit_count=count; hwm_published_scale=hwm_plane_scale;
     os_unfair_lock_unlock(&hwm_resize_hit_lock);
 }
 /* Published geometry and deliberate interaction history decide whether a
  * plain click selects a window or belongs to app content. The tap never
  * queries Accessibility or reads mutable window objects. */
-/* Called once per native scroll burst, never once per render frame. */
+/* Reuse a recent hit only while the pointer, focused app, and published
+ * visible geometry stay unchanged. A new location or phase is resolved at
+ * once, even if another app was scrolled less than 250 ms ago. */
 static void hwm_plane_click_native_scroll(CGEventRef event)
 {
-    static double last;
-    double now=hwm_now();
-    if(now-last<.25 && !(CGEventGetIntegerValueField(event,kCGScrollWheelEventScrollPhase)&1)) return;
+    static struct { CGPoint point; uint32_t id,focus; uint64_t revision; double time; } cached;
+    if(CGEventGetIntegerValueField(event,kCGScrollWheelEventMomentumPhase)) return;
     if(CGEventGetDoubleValueField(event,kCGScrollWheelEventPointDeltaAxis1)==0 &&
-       CGEventGetDoubleValueField(event,kCGScrollWheelEventPointDeltaAxis2)==0) return;
-    last=now;
+       CGEventGetDoubleValueField(event,kCGScrollWheelEventPointDeltaAxis2)==0 &&
+       CGEventGetIntegerValueField(event,kCGScrollWheelEventDeltaAxis1)==0 &&
+       CGEventGetIntegerValueField(event,kCGScrollWheelEventDeltaAxis2)==0) return;
+    double now=hwm_now();
     CGPoint point=CGEventGetLocation(event),local; uint32_t id=0; int owner=0;
+    uint32_t focus=atomic_load(&hwm_click_published_focus);
+    os_unfair_lock_lock(&hwm_resize_hit_lock);
+    uint64_t revision=hwm_resize_hit_revision;
+    os_unfair_lock_unlock(&hwm_resize_hit_lock);
+    bool began=(CGEventGetIntegerValueField(event,kCGScrollWheelEventScrollPhase)&1)!=0;
+    if(cached.id && !began && now>=cached.time && now-cached.time<.25 &&
+       cached.revision==revision && cached.focus==focus && CGPointEqualToPoint(cached.point,point)) {
+        hwm_click_interaction(cached.id,now);
+        return;
+    }
     SLSFindWindowAndOwner(g_connection,0,1,0,&point,&local,&id,&owner);
-    hwm_plane_overlay_look_through(&point,&local,&id,&owner);
+    if(owner==g_connection) {
+        if(!hwm_plane_overlay_owns(id)) { cached.id=0; return; }
+        hwm_plane_overlay_look_through(&point,&local,&id,&owner);
+    }
     bool managed=false;
     os_unfair_lock_lock(&hwm_resize_hit_lock);
-    for(size_t i=0;i<hwm_resize_hit_count;i++) if(hwm_resize_hits[i].id==id) { managed=true; break; }
+    for(size_t i=0;i<hwm_resize_hit_count;i++)
+        if(hwm_resize_hits[i].id==id && CGRectContainsPoint(hwm_resize_hits[i].frame,point)) { managed=true; break; }
+    revision=hwm_resize_hit_revision;
     os_unfair_lock_unlock(&hwm_resize_hit_lock);
+    cached=(__typeof__(cached)){point,managed ? id : 0,focus,revision,now};
     if(managed) hwm_click_interaction(id,now);
 }
 /* Published hit geometry only: no synchronous Accessibility on the tap. */
@@ -130,7 +176,7 @@ static bool hwm_plane_center_click(CGEventRef event)
     scale=hwm_published_scale; animating=hwm_click_published_animating;
     for(size_t i=0;i<hwm_resize_hit_count;i++) if(hwm_resize_hits[i].id==id) { hit=hwm_resize_hits[i]; break; }
     os_unfair_lock_unlock(&hwm_resize_hit_lock);
-    if(!hit.id) return false;
+    if(!hit.id || !CGRectContainsPoint(hit.frame,point)) return false;
     if(modified) { hwm_click_native_pending=id; return false; }
     bool fn=(flags&kCGEventFlagMaskSecondaryFn)!=0;
     // Native title bars, traffic lights, edges and corners retain their own
@@ -145,7 +191,7 @@ static bool hwm_plane_center_click(CGEventRef event)
     bool landing=id==hwm_click_selected_window && animating && now>=hwm_click_selected_time && now-hwm_click_selected_time<.45;
     bool single=CGEventGetIntegerValueField(event,kCGMouseEventClickState)<=1;
     bool capture=(fn || (eligible && landing)) ||
-        hwm_plane_click_should_select(&hwm_click_history,(HWMPlaneClickContext){.window=id,.now=now,.scale=scale,.far_threshold=hwm_zoom_click_threshold,.eligible=eligible && single});
+        hwm_plane_click_should_select(&hwm_click_history,(HWMPlaneClickContext){.window=id,.now=now,.scale=shownScale,.far_threshold=hwm_zoom_click_threshold,.eligible=eligible && single});
     os_unfair_lock_unlock(&hwm_click_history_lock);
     if(!capture) hwm_click_native_pending=id;
     return capture;
@@ -221,6 +267,7 @@ static void hwm_plane_resize_input(HWMPlaneResizeInput *input)
             CGRect native=w->frame; SLSGetWindowBounds(g_connection,w->id,&native);
             hwm_edge_window=w->id; hwm_edge_origin=native; hwm_edge_direction=input->direction;
             hwm_edge_world_x=w->strip_world_x; hwm_edge_world_y=w->strip_world_y; hwm_edge_changed=false;
+            hwm_group_resize_begin(view,w,input->direction);
             hwm_nav_pending=false; hwm_nav_window=0;
             hwm_resize_owned=true; hwm_resize_releasing=false;
             hwm_resize_pointer_origin=hwm_resize_pointer=input->point;
@@ -271,9 +318,15 @@ static void hwm_plane_resize_tick(struct view *view,double now)
     }
     HWMPlaneRect target=hwm_plane_resize_target((HWMPlaneRect){hwm_edge_world_x,hwm_edge_world_y,hwm_edge_origin.size.width,hwm_edge_origin.size.height},
         (HWMPlanePoint){hwm_resize_pointer.x-hwm_resize_pointer_origin.x,hwm_resize_pointer.y-hwm_resize_pointer_origin.y},hwm_resize_scale,hwm_edge_direction);
-    CGSize size=CGSizeMake(round(target.width),round(target.height));
+    CGRect limited=hwm_group_resize_limit(CGRectMake(target.x,target.y,target.width,target.height));
+    CGSize size=CGSizeMake(round(limited.size.width),round(limited.size.height));
     if(!CGSizeEqualToSize(size,hwm_resize_requested)) {
-        if(!hwm_edge_changed) { hwm_undo_capture(); hwm_edge_changed=true; }
+        if(!hwm_edge_changed) {
+#ifdef HORIZONTAL_WM_H
+            hwm_reconnect_forget(w->id);
+#endif
+            hwm_undo_capture(); hwm_edge_changed=true;
+        }
         // Growing near the native display edge needs room for AppKit's size
         // constraint, but the visible projection stays under the same pointer.
         CGRect bounds=hwm_bounds(view),screen=hwm_screen(view); CGPoint anchor=w->frame.origin;

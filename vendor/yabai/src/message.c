@@ -1,8 +1,16 @@
+#include "daemon_request.h"
+
 static struct {
     int sockfd;
     bool is_running;
     pthread_t thread;
+    char path[104];
 } g_message_loop;
+
+/* How often the message loop's thread looks after the names Tana2D keeps in
+ * /tmp: its own socket here, and the lock (lock_file_keep, yabai.c). */
+#define MESSAGE_LOOP_KEEP_MS 2000
+static void lock_file_keep(void);
 
 extern struct event_loop g_event_loop;
 extern struct display_manager g_display_manager;
@@ -3002,43 +3010,117 @@ void handle_message(FILE *rsp, char *message)
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunused-parameter"
+static int message_loop_listen(const char *path)
+{
+    struct sockaddr_un address = { .sun_family = AF_UNIX };
+    size_t length = strlen(path);
+    if (length == 0 || length >= sizeof(address.sun_path)) return -1;
+    memcpy(address.sun_path, path, length + 1);
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd == -1) return -1;
+    if (bind(fd, (struct sockaddr *) &address, sizeof(address)) == -1) { close(fd); return -1; }
+    if (chmod(path, 0600) != 0 || listen(fd, SOMAXCONN) == -1) { close(fd); unlink(path); return -1; }
+    fcntl(fd, F_SETFD, FD_CLOEXEC | fcntl(fd, F_GETFD));
+    return fd;
+}
+
+/* The socket's name can be removed from /tmp while Tana2D runs: on
+ * 2026-11-28 it and the window helper's were both found gone after five
+ * days, and every `tana2d -m` failed to connect from then on. Once the name
+ * has gone, listen under it again; anything else found there is left alone.
+ * Only this thread uses the listening socket, so it can be replaced here. */
+static void message_loop_keep(void)
+{
+    static uint64_t checked_ns;
+    uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+    if (checked_ns && now - checked_ns < MESSAGE_LOOP_KEEP_MS * 1000000ull) return;
+    checked_ns = now;
+    lock_file_keep();
+    struct stat info;
+    if (lstat(g_message_loop.path, &info) == 0 || errno != ENOENT) return;
+    int fd = message_loop_listen(g_message_loop.path);
+    if (fd == -1) return; // Tried again at the next check.
+    close(g_message_loop.sockfd);
+    g_message_loop.sockfd = fd;
+    warn("tana2d: the message socket %s had been removed; listening there again.\n", g_message_loop.path);
+}
+
+/* Bound both the number and lifetime of incomplete requests. A slow client
+ * never prevents a ready client from being dispatched. */
+#define MESSAGE_PENDING_MAX 32
+#define MESSAGE_REQUEST_TIMEOUT_NS 2000000000ull
 static void *message_loop_run(void *context)
 {
+    struct daemon_request pending[MESSAGE_PENDING_MAX] = {0};
+    for (int i = 0; i < MESSAGE_PENDING_MAX; ++i) pending[i].fd = -1;
+
     while (g_message_loop.is_running) {
-        int sockfd = accept(g_message_loop.sockfd, NULL, 0);
-        if (sockfd == -1) continue;
-
-        event_loop_post(&g_event_loop, DAEMON_MESSAGE, NULL, sockfd);
+        struct pollfd descriptors[MESSAGE_PENDING_MAX + 1];
+        descriptors[0] = (struct pollfd) { g_message_loop.sockfd, POLLIN, 0 };
+        int timeout_ms = MESSAGE_LOOP_KEEP_MS;
+        uint64_t before = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+        for (int i = 0; i < MESSAGE_PENDING_MAX; ++i) {
+            descriptors[i+1] = (struct pollfd) { pending[i].fd, POLLIN, 0 };
+            timeout_ms = daemon_request_timeout(&pending[i], before, timeout_ms);
+        }
+        int ready = poll(descriptors, MESSAGE_PENDING_MAX + 1, timeout_ms);
+        unsigned long long now = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+        for (int i = 0; i < MESSAGE_PENDING_MAX; ++i) {
+            struct daemon_request *request = &pending[i];
+            if (request->fd == -1) continue;
+            int result = 0;
+            if (now >= request->deadline_ns) result = -1;
+            else if (ready > 0 && descriptors[i+1].revents)
+                result = daemon_request_read(request);
+            if (!result) continue;
+            if (result > 0) {
+                event_loop_post(&g_event_loop, DAEMON_MESSAGE, request->data, request->fd);
+            } else {
+                free(request->data);
+                socket_close(request->fd);
+            }
+            *request = (struct daemon_request) { .fd = -1 };
+        }
+        if (ready > 0 && (descriptors[0].revents & POLLIN)) {
+            int fd = accept(descriptors[0].fd, NULL, 0);
+            if (fd != -1) {
+                int i;
+                for (i = 0; i < MESSAGE_PENDING_MAX && pending[i].fd != -1; ++i) {}
+                int flags = fcntl(fd, F_GETFL);
+                if (i == MESSAGE_PENDING_MAX || flags == -1 ||
+                    fcntl(fd, F_SETFL, flags | O_NONBLOCK) == -1 ||
+                    fcntl(fd, F_SETFD, FD_CLOEXEC) == -1) {
+                    socket_close(fd);
+                } else {
+                    int on = 1;
+                    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on));
+                    pending[i] = (struct daemon_request) {
+                        .fd = fd, .deadline_ns = now + MESSAGE_REQUEST_TIMEOUT_NS
+                    };
+                }
+            }
+        }
+        message_loop_keep();
     }
-
+    for (int i = 0; i < MESSAGE_PENDING_MAX; ++i) {
+        if (pending[i].fd != -1) {
+            free(pending[i].data);
+            socket_close(pending[i].fd);
+        }
+    }
     return NULL;
 }
 #pragma clang diagnostic pop
 
 bool message_loop_begin(char *socket_path)
 {
-    struct sockaddr_un socket_address;
-    socket_address.sun_family = AF_UNIX;
-    snprintf(socket_address.sun_path, sizeof(socket_address.sun_path), "%s", socket_path);
+    if (strlen(socket_path) >= sizeof(g_message_loop.path)) return false;
+    snprintf(g_message_loop.path, sizeof(g_message_loop.path), "%s", socket_path);
     unlink(socket_path);
 
-    if ((g_message_loop.sockfd = socket(AF_UNIX, SOCK_STREAM, 0)) == -1) {
+    if ((g_message_loop.sockfd = message_loop_listen(socket_path)) == -1) {
         return false;
     }
-
-    if (bind(g_message_loop.sockfd, (struct sockaddr *) &socket_address, sizeof(socket_address)) == -1) {
-        return false;
-    }
-
-    if (chmod(socket_path, 0600) != 0) {
-        return false;
-    }
-
-    if (listen(g_message_loop.sockfd, SOMAXCONN) == -1) {
-        return false;
-    }
-
-    fcntl(g_message_loop.sockfd, F_SETFD, FD_CLOEXEC | fcntl(g_message_loop.sockfd, F_GETFD));
 
     g_message_loop.is_running = true;
     pthread_create(&g_message_loop.thread, NULL, &message_loop_run, NULL);

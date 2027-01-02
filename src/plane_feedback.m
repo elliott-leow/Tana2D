@@ -13,7 +13,7 @@ static CGRect hwm_feedback_plane_frame(struct view *view,struct window *w)
     frame.size=w->frame.size;
     // While an asynchronous resize is pending, its requested size is not yet
     // the visible size. This is the only path that needs a fresh measurement.
-    if(w->strip_size_pending || w->strip_native_resize_pending) {
+    if(!hwm_camera_animating && (w->strip_size_pending || w->strip_native_resize_pending)) {
         CGRect native=CGRectNull;
         if(SLSGetWindowBounds(g_connection,w->id,&native)==kCGErrorSuccess && native.size.width>0 && native.size.height>0)
             frame.size=native.size;

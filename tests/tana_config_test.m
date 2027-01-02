@@ -1,5 +1,7 @@
 #import <Cocoa/Cocoa.h>
 #import <assert.h>
+#import <sys/stat.h>
+#import <unistd.h>
 #import "../src/tana_config.h"
 #import "../src/plane_shortcuts.h"
 
@@ -78,8 +80,22 @@ static void test_plane_bindings(void) {
     assert([[s actionForKeyCode:36 modifiers:mod] isEqual:@"select-window"]);
     assert([[s actionForKeyCode:1 modifiers:mod] isEqual:@"select-window-alt"]);
     assert([[s actionForKeyCode:17 modifiers:mod] isEqual:@"terminal"]);
-    assert([[s actionForKeyCode:13 modifiers:NSEventModifierFlagCommand|NSEventModifierFlagShift] isEqual:@"browser"]);
-    assert(![s actionForKeyCode:11 modifiers:mod]); /* the browser is on Cmd-Shift-W alone */
+    assert([[s actionForKeyCode:31 modifiers:mod] isEqual:@"browser"]);
+    for(TanaShortcutBinding *binding in s.shortcuts.allValues) {
+        // Reserve Command and Command-Shift for apps unless explicitly rebound.
+        if(binding.modifiers&NSEventModifierFlagCommand)
+            assert(binding.modifiers&(NSEventModifierFlagControl|NSEventModifierFlagOption));
+    }
+    assert([[s actionForKeyCode:11 modifiers:mod] isEqual:@"view-back"]);
+    assert([[s actionForKeyCode:7 modifiers:mod] isEqual:@"maximize"]);
+    assert([[s actionForKeyCode:46 modifiers:mod] isEqual:@"mark-window"]);
+    assert([[s actionForKeyCode:45 modifiers:mod] isEqual:@"view-forward"]);
+    assert([[s actionForKeyCode:14 modifiers:mod|NSEventModifierFlagShift] isEqual:@"tile-marked"]);
+    assert([[s actionForKeyCode:46 modifiers:mod|NSEventModifierFlagShift] isEqual:@"clear-marks"]);
+    assert([[s actionForKeyCode:2 modifiers:mod] isEqual:@"save-view"]);
+    assert([[s actionForKeyCode:38 modifiers:mod] isEqual:@"recall-view"]);
+    assert([[s actionForKeyCode:5 modifiers:mod] isEqual:@"group-windows"]);
+    assert([[s actionForKeyCode:32 modifiers:mod] isEqual:@"return-window"]);
     assert(![s actionForKeyCode:12 modifiers:NSEventModifierFlagCommand]); /* Cmd-Q */
     assert(![s actionForKeyCode:49 modifiers:NSEventModifierFlagCommand]); /* Spotlight */
     assert(![s actionForKeyCode:36 modifiers:NSEventModifierFlagCommand]);
@@ -99,7 +115,179 @@ static void test_plane_bindings(void) {
     assert([config reload:NULL]); s=[config copySnapshot];
     assert([[s actionForKeyCode:36 modifiers:NSEventModifierFlagCommand] isEqual:@"terminal"]);
     assert(![s actionForKeyCode:17 modifiers:mod]);
+    [s release];
+    NSString *legacy=@"{\"commands\":{\"terminal\":\"old-launcher\",\"browser\":\"old-browser\"},\"settings\":{\"commands\":{\"browser\":\"new-browser\"}}}";
+    write_text(path,legacy);
+    assert([config reload:NULL]); s=[config copySnapshot];
+    assert([[s stringAt:@"commands.terminal" fallback:nil] isEqual:@"old-launcher"]);
+    assert([[s stringAt:@"commands.browser" fallback:nil] isEqual:@"new-browser"]);
+    assert([[NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:NULL] isEqual:legacy]);
+    [s release];
+    write_text(path,@"{\"commands\":{\"terminal\":\"old-launcher\"},\"settings\":{\"commands\":{\"terminal\":null}}}");
+    assert([config reload:NULL]); s=[config copySnapshot];
+    assert(![s stringAt:@"commands.terminal" fallback:nil]);
     [s release]; [[NSFileManager defaultManager] removeItemAtPath:[path stringByDeletingLastPathComponent] error:NULL];
 }
 
-int main(void) { @autoreleasepool { test_plane_bindings(); test_rules_and_jump(); test_example_is_clean(); test_defaults(); test_malformed_is_atomic(); test_duplicates_and_invalid_numbers(); test_wrong_types_are_ignored(); test_persistence(); test_extended_settings(); puts("tana_config_test: OK"); } return 0; }
+static void test_section_validation(void) {
+    NSString *path=test_path();
+    write_text(path,@"{\"settings\":{\"wheelZoomDirection\":\"reverse\"},\"shortcuts\":{\"toggle-strip\":false}}");
+    TanaConfig *config=[[[TanaConfig alloc] initWithPath:path defaultShortcuts:defaults()] autorelease];
+    assert([config reload:NULL]);
+    for(NSString *key in @[@"settings",@"shortcuts",@"exec",@"jump",@"commands",@"appRules",@"windowRules"]) {
+        NSString *text=[NSString stringWithFormat:@"{\"%@\":false}",key];
+        write_text(path,text);
+        NSError *error=nil;
+        assert(![config reload:&error] && [error.localizedDescription containsString:key]);
+        TanaConfigSnapshot *snapshot=[config copySnapshot];
+        assert([[snapshot valueAt:@"wheelZoomDirection"] isEqual:@"reverse"] && !snapshot.shortcuts[@"toggle-strip"]);
+        [snapshot release];
+        assert(![config setSetting:@YES forKey:@"mouseMode" error:&error] && error);
+        assert([[NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:NULL] isEqual:text]);
+    }
+    write_text(path,@"{\"appRules\":{\"test.app\":{\"width\":1e300}},\"windowRules\":[{\"app\":\"test.app\",\"width\":20001}]}");
+    assert([config reload:NULL] && !config.lastError);
+    TanaConfigSnapshot *snapshot=[config copySnapshot];
+    assert(![snapshot propertiesForBundleIdentifier:@"test.app" title:nil][@"width"]);
+    assert([snapshot ruleForBundleIdentifier:@"test.app"].width==0 && snapshot.diagnostics.count==2);
+    [snapshot release];
+    assert(![config rememberRuleForBundleIdentifier:@"test.app" width:1e300 floating:NO openBesideCurrent:NO error:NULL]);
+    [NSFileManager.defaultManager removeItemAtPath:path.stringByDeletingLastPathComponent error:NULL];
+}
+
+static void test_regressions(void) {
+    NSString *path=test_path();
+    write_text(path,@"{\"settings\":{\"mod\":5},\"shortcuts\":{\"toggle-strip\":\"ctrl+typo+t\"},\"exec\":{\"alt+a\":\"true\",\"alt+b\":\"true\"},\"jump\":{\"alt+c\":\"com.a\",\"alt+d\":\"com.a\"}}");
+    TanaConfig *config=[[[TanaConfig alloc] initWithPath:path defaultShortcuts:defaults()] autorelease];
+    assert([config reload:NULL]); TanaConfigSnapshot *s=[config copySnapshot];
+    assert([[s actionForKeyCode:17 modifiers:NSEventModifierFlagControl|NSEventModifierFlagOption] isEqual:@"toggle-strip"]);
+    assert([[s actionForKeyCode:0 modifiers:NSEventModifierFlagOption] isEqual:@"exec:true"]);
+    assert([[s actionForKeyCode:11 modifiers:NSEventModifierFlagOption] isEqual:@"exec:true"]);
+    assert([[s actionForKeyCode:8 modifiers:NSEventModifierFlagOption] isEqual:@"jump:com.a\t"]);
+    assert([[s actionForKeyCode:2 modifiers:NSEventModifierFlagOption] isEqual:@"jump:com.a\t"]);
+    assert(s.diagnostics.count==2); [s release];
+    write_text(path,@"{\"appRules\":{\"com.a\":{\"width\":\"auto\"},\"com.b\":{\"width\":600}},\"windowRules\":[{\"app\":\"com.a\",\"width\":700},{\"app\":\"com.b\",\"width\":\"auto\"}]}");
+    assert([config reload:NULL]); s=[config copySnapshot];
+    NSDictionary *a=[s propertiesForBundleIdentifier:@"com.a" title:nil];
+    NSDictionary *b=[s propertiesForBundleIdentifier:@"com.b" title:nil];
+    assert([a[@"width"] intValue]==700 && !a[@"autoWidth"]);
+    assert([b[@"autoWidth"] boolValue] && !b[@"width"]); [s release];
+    NSMutableArray *callerApps=[NSMutableArray arrayWithObject:@"com.a"];
+    assert([config setSetting:callerApps forKey:@"pinchApps" error:NULL]);
+    s=[config copySnapshot]; [callerApps addObject:@"com.b"];
+    assert([[s valueAt:@"pinchApps"] isEqual:@[@"com.a"]]); [s release];
+    NSString *directory=[path stringByDeletingLastPathComponent];
+    assert(chmod([directory fileSystemRepresentation],0755)==0);
+    assert([config setSetting:@YES forKey:@"example" error:NULL]);
+    assert(([[[NSFileManager defaultManager] attributesOfItemAtPath:directory error:NULL] filePosixPermissions]&0777)==0755);
+    for (NSString *bad in @[@"{\"settings\":[]}", @"{\"appRules\":[]}", @"{\"appRules\":{\"com.a\":[]}}"] ) {
+        write_text(path,bad); NSError *error=nil;
+        BOOL ok=[bad containsString:@"settings"] ? [config setSetting:@YES forKey:@"x" error:&error] : [config rememberRuleForBundleIdentifier:@"com.a" width:10 floating:NO openBesideCurrent:NO error:&error];
+        assert(!ok && error && [[NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:NULL] isEqual:bad]);
+    }
+    [[NSFileManager defaultManager] removeItemAtPath:path error:NULL];
+    NSString *target=[directory stringByAppendingPathComponent:@"target.json"];
+    write_text(target,@"{\"settings\":{\"original\":true}}");
+    assert(symlink("target.json",[path fileSystemRepresentation])==0);
+    assert([config setSetting:@YES forKey:@"new" error:NULL]);
+    struct stat linked; assert(lstat([path fileSystemRepresentation],&linked)==0 && S_ISLNK(linked.st_mode));
+    NSDictionary *saved=[NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:target] options:0 error:NULL];
+    assert([saved[@"settings"][@"original"] boolValue] && [saved[@"settings"][@"new"] boolValue]);
+    [[NSFileManager defaultManager] removeItemAtPath:target error:NULL];
+
+    NSError *error=nil; assert(![config reload:&error] && error && config.lastError);
+    error=nil; assert(![config setSetting:@YES forKey:@"x" error:&error] && error);
+    struct stat st; assert(lstat([path fileSystemRepresentation],&st)==0 && S_ISLNK(st.st_mode));
+    [[NSFileManager defaultManager] removeItemAtPath:directory error:NULL];
+}
+
+static void test_implicit_function_collisions(void)
+{
+    NSString *path=test_path();
+    /* An explicit override has priority over the default F11 binding. */
+    write_text(path,@"{\"shortcuts\":{\"commands\":\"fn+keycode:103\"},\"exec\":{\"f11\":\"true\"},\"jump\":{\"fn+f11\":\"com.a\"}}");
+    TanaConfig *config=[[[TanaConfig alloc] initWithPath:path defaultShortcuts:hwm_default_shortcuts()] autorelease];
+    assert([config reload:NULL]); TanaConfigSnapshot *s=[config copySnapshot];
+    assert([[s actionForKeyCode:103 modifiers:NSEventModifierFlagFunction] isEqual:@"commands"]);
+    assert(![s actionForKeyCode:103 modifiers:0] && [s.shortcutConflicts containsObject:@"fullscreen"]);
+    assert(s.diagnostics.count==3); [s release];
+    /* On ordinary keys Fn is a real distinction and must stay bindable. */
+    write_text(path,@"{\"shortcuts\":{\"one\":\"cmd+a\",\"two\":\"cmd+fn+keycode:0\"}}");
+    assert([config reload:NULL]); s=[config copySnapshot];
+    assert([[s actionForKeyCode:0 modifiers:NSEventModifierFlagCommand] isEqual:@"one"]);
+    assert([[s actionForKeyCode:0 modifiers:NSEventModifierFlagCommand|NSEventModifierFlagFunction] isEqual:@"two"]);
+    [s release]; [[NSFileManager defaultManager] removeItemAtPath:[path stringByDeletingLastPathComponent] error:NULL];
+}
+
+static void test_invalid_and_duplicate_override_fallback(void)
+{
+    NSString *path=test_path();
+    NSDictionary *bindings=@{@"a":@"ctrl+a",@"b":@"ctrl+b",@"c":@"ctrl+c"};
+    write_text(path,@"{\"shortcuts\":{\"a\":\"alt+x\",\"b\":\"alt+x\",\"c\":0}}");
+    TanaConfig *config=[[[TanaConfig alloc] initWithPath:path defaultShortcuts:bindings] autorelease];
+    assert([config reload:NULL]); TanaConfigSnapshot *s=[config copySnapshot];
+    assert([[s actionForKeyCode:7 modifiers:NSEventModifierFlagOption] isEqual:@"a"]);
+    assert([[s actionForKeyCode:11 modifiers:NSEventModifierFlagControl] isEqual:@"b"]);
+    assert([[s actionForKeyCode:8 modifiers:NSEventModifierFlagControl] isEqual:@"c"]);
+    assert([s.shortcutConflicts containsObject:@"b"] && s.diagnostics.count==2); [s release];
+    write_text(path,@"{\"shortcuts\":{\"c\":false}}");
+    assert([config reload:NULL]); s=[config copySnapshot];
+    assert(![s actionForKeyCode:8 modifiers:NSEventModifierFlagControl]); [s release];
+    [[NSFileManager defaultManager] removeItemAtPath:[path stringByDeletingLastPathComponent] error:NULL];
+}
+
+// A settings save can block on disk. The event tap must still get the last
+// complete snapshot, and a snapshot it already owns must remain usable.
+@interface TanaConfig (DiskRead)
+- (NSMutableDictionary *)copyDocumentOnDisk:(NSError **)error;
+@end
+@interface PausedSaveConfig : TanaConfig {
+@public dispatch_semaphore_t started, resume;
+}
+@end
+@implementation PausedSaveConfig
+- (NSMutableDictionary *)copyDocumentOnDisk:(NSError **)error
+{
+    dispatch_semaphore_signal(started);
+    dispatch_semaphore_wait(resume,DISPATCH_TIME_FOREVER);
+    return [super copyDocumentOnDisk:error];
+}
+@end
+
+static void test_reader_during_save(void)
+{
+    NSString *path=test_path();
+    PausedSaveConfig *config=[[PausedSaveConfig alloc] initWithPath:path defaultShortcuts:hwm_default_shortcuts()];
+    config->started=dispatch_semaphore_create(0);
+    config->resume=dispatch_semaphore_create(0);
+    dispatch_group_t writes=dispatch_group_create();
+    dispatch_queue_t queue=dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0);
+    dispatch_group_async(writes,queue,^{ @autoreleasepool {
+        assert([config setSetting:@YES forKey:@"mouseMode" error:NULL]);
+    }});
+    assert(!dispatch_semaphore_wait(config->started,dispatch_time(DISPATCH_TIME_NOW,2*NSEC_PER_SEC)));
+    dispatch_semaphore_t read=dispatch_semaphore_create(0);
+    __block TanaConfigSnapshot *prior=nil;
+    dispatch_async(queue,^{ @autoreleasepool {
+        prior=[config copySnapshot];
+        dispatch_semaphore_signal(read);
+    }});
+    long blocked=dispatch_semaphore_wait(read,dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC));
+    dispatch_semaphore_signal(config->resume);
+    assert(!dispatch_group_wait(writes,dispatch_time(DISPATCH_TIME_NOW,3*NSEC_PER_SEC)));
+    assert(!blocked);
+    TanaConfigSnapshot *current=[config copySnapshot];
+    assert([current boolAt:@"mouseMode" fallback:NO]);
+    assert(![prior hasValueAt:@"mouseMode"]);
+    for(TanaShortcutBinding *binding in prior.shortcuts.allValues) {
+        assert([[prior actionForKeyCode:binding.keyCode modifiers:binding.modifiers|NSEventModifierFlagCapsLock] isEqual:binding.action]);
+        assert([[current actionForKeyCode:binding.keyCode modifiers:binding.modifiers|NSEventModifierFlagNumericPad] isEqual:binding.action]);
+    }
+    [current release]; [prior release];
+    dispatch_release(read); dispatch_release(writes);
+    dispatch_release(config->started); dispatch_release(config->resume);
+    [config release];
+    [[NSFileManager defaultManager] removeItemAtPath:path.stringByDeletingLastPathComponent error:NULL];
+}
+
+int main(void) { @autoreleasepool { test_section_validation(); test_reader_during_save(); test_invalid_and_duplicate_override_fallback(); test_implicit_function_collisions(); test_regressions(); test_plane_bindings(); test_rules_and_jump(); test_example_is_clean(); test_defaults(); test_malformed_is_atomic(); test_duplicates_and_invalid_numbers(); test_wrong_types_are_ignored(); test_persistence(); test_extended_settings(); puts("tana_config_test: OK"); } return 0; }

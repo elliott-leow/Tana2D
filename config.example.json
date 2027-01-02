@@ -7,6 +7,18 @@
     "autoCenter": true,
     "autoCenterDistance": 200,
     "panMomentum": true,
+    "mouseMode": false,
+    "desktopTerminal": true,
+    "autoTerminal": true,
+    "maximizeReturn": true,
+    "terminalApps": [],
+    "appReturnApps": [],
+    "mouseApps": [],
+    "wheelGain": 1,
+    "wheelZoomDirection": "device",
+    "invertCommandWheel": false,
+    "edgePanDelay": 0.18,
+    "edgePanSensitivity": 1,
     "zoomClickThreshold": 0.5,
     "windowLabels": 0.6,
     "showMenuBar": true,
@@ -59,9 +71,6 @@
     "overview": {
       "dim": 0.38
     },
-    "commands": {
-      "terminal": "open -na Ghostty"
-    },
     "swipeGain": 1.15,
     "pinchGain": 1.35,
     "pinchApps": ["com.apple.Maps", "com.apple.Preview", "com.apple.Photos", "com.apple.freeform", "com.google.GoogleEarthPro", "com.figma.Desktop", "com.bohemiancoding.sketch3"],
@@ -83,8 +92,10 @@
     "move-up": "mod+shift+up",
     "move-down": "mod+shift+down",
     "select-window-alt": "mod+s",
-    "maximize": "mod+m",
+    "maximize": "mod+x",
     "tile-screen": "mod+e",
+    "tidy": "mod+a",
+    "find-window": "mod+w",
     "fullscreen": "f11",
     "select-window": "mod+return",
     "fit-focused": "mod+f",
@@ -93,11 +104,22 @@
     "center": "mod+c",
     "home": "mod+h",
     "undo": "mod+z",
+    "redo": "mod+shift+z",
+    "spring-browse": "mod+v",
     "previous": "mod+tab",
     "preset-width": "mod+r",
     "close": "mod+q",
     "terminal": "mod+t",
-    "browser": "cmd+shift+w",
+    "browser": "mod+o",
+    "view-back": "mod+b",
+    "view-forward": "mod+n",
+    "save-view": "mod+d",
+    "recall-view": "mod+j",
+    "return-window": "mod+u",
+    "mark-window": "mod+m",
+    "group-windows": "mod+g",
+    "clear-marks": "mod+shift+m",
+    "tile-marked": "mod+shift+e",
     "commands": "mod+p",
     "pause": "mod+shift+p",
     "reload-config": "mod+shift+r"
@@ -130,7 +152,7 @@
     }
   ],
   "jump": {
-    "mod+g": "com.mitchellh.ghostty",
+    "mod+shift+g": "com.mitchellh.ghostty",
     "mod+shift+b": {
       "app": "org.mozilla.firefox",
       "launch": "open -a Safari"

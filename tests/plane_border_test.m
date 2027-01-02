@@ -3,13 +3,21 @@
 #import <Cocoa/Cocoa.h>
 #include <assert.h>
 #include <stdatomic.h>
+#include "../src/plane_displays.h"
 
 struct window { uint32_t id; bool strip_no_border; };
-struct view { int unused; };
+struct view { uint64_t sid; };
+static HWMDisplayPlanes hwm_planes;
+static struct view *test_owner;
+static struct view *window_manager_find_managed_window(void *manager,struct window *window)
+{ (void)manager; (void)window; return test_owner; }
+static HWMPlaneCamera hwm_view_camera(struct view *view,double now)
+{ (void)view; (void)now; return (HWMPlaneCamera){0,0,.5}; }
 
 static int g_connection;
 static bool hwm_paused,hwm_suspended,hwm_overview_active;
 static int hwm_border_mode=1;
+static double hwm_motion_scale=0;
 static double hwm_border_width=2,hwm_border_radius=12,hwm_plane_scale=.5;
 static unsigned hwm_border_generation;
 static double hwm_border_active[4]={1,1,1,1},hwm_border_active_end[4]={1,1,1,1};
@@ -27,12 +35,42 @@ static bool transform_result=true,batch_ack=true,batch_held,order_in_result=true
 static struct window *window_manager_find_window(void *manager,uint32_t id)
 { (void)manager; return id==focus.id ? &focus : NULL; }
 static struct { int unused; } g_window_manager;
-static CGRect hwm_screen(struct view *view) { (void)view; return CGRectMake(0,0,2000,1200); }
+static CGRect screen_frame={{0,0},{2000,1200}};
+static CGRect hwm_screen(struct view *view) { (void)view; return screen_frame; }
+static CGPoint anchors[2048];
+static uint64_t strip_spaces[2048];
+static bool strip_ordered[2048];
+static int space_queries;
+static bool fail_space_query;
+static CFArrayRef SLSCopyWindowsWithOptionsAndTags(int connection,uint32_t owner,CFArrayRef spaces,
+                                                   uint32_t options,uint64_t *set,uint64_t *clear)
+{
+    assert(connection==g_connection && owner==(uint32_t)connection && options==2 && !*set && !*clear);
+    assert(CFArrayGetCount(spaces)==1);
+    ++space_queries;
+    if(fail_space_query) return NULL;
+    uint64_t space=[[(NSArray *)spaces firstObject] unsignedLongLongValue];
+    NSMutableArray *result=[[NSMutableArray alloc] init];
+    for(int i=0;i<2048;i++) if(strip_ordered[i] && strip_spaces[i]==space) [result addObject:@(i)];
+    return (CFArrayRef)result;
+}
+static bool move_ok=true;
+static CGError SLSMoveWindow(int connection,uint32_t id,CGPoint *point)
+{
+    (void)connection; assert(id<2048);
+    if(!move_ok) return kCGErrorFailure;
+    anchors[id]=*point;
+    strip_spaces[id]=point->x>=1710 ? 2 : 1;
+    return kCGErrorSuccess;
+}
 static CGRect hwm_feedback_frame(struct view *view,struct window *window,CGRect screen)
-{ (void)view; (void)window; (void)screen; return feedback; }
+{
+    (void)window;
+    if(test_owner && (view!=test_owner || !CGRectIntersectsRect(feedback,screen))) return CGRectNull;
+    return feedback;
+}
 static double hwm_border_travel_span(void) { return 0; }
 static double hwm_now(void) { return 1; }
-static double hstrip_spring_progress(double elapsed,double span) { (void)elapsed; (void)span; return 1; }
 static struct window *view_find_window_node(struct view *view,uint32_t id)
 { (void)view; return id==focus.id ? &focus : NULL; }
 
@@ -58,7 +96,7 @@ static bool scripting_addition_plane_alpha_supported(void) { return alpha_suppor
 static bool scripting_addition_set_opacity(uint32_t wid,float opacity,float duration)
 {
     assert(alpha_supported && wid && duration==0 && batch_depth>0);
-    ++alpha_records; if(opacity==1) ++alpha_shows; else { assert(opacity==0); ++alpha_hides; }
+    ++alpha_records; if(opacity==1) ++alpha_shows; else if(opacity==0) ++alpha_hides; else assert(opacity>0 && opacity<1);
     return alpha_result;
 }
 static CGError SLSSetWindowAlpha(int cid,uint32_t wid,float alpha)
@@ -87,7 +125,13 @@ static CGContextRef SLWindowContextCreate(int connection,uint32_t id,CFDictionar
 static CGError SLSSetWindowShape(int connection,uint32_t id,float x,float y,CFTypeRef region)
 { (void)connection; (void)id; (void)x; (void)y; (void)region; ++shape_calls; return shape_result?kCGErrorSuccess:kCGErrorFailure; }
 static CGError SLSOrderWindow(int connection,uint32_t id,int mode,uint32_t relative)
-{ (void)connection; (void)id; (void)relative; if(mode==0) ++order_out_calls; else ++order_in_calls; return mode==1 && !order_in_result?kCGErrorFailure:kCGErrorSuccess; }
+{
+    (void)connection; (void)relative; assert(id<2048);
+    if(mode==0) ++order_out_calls; else ++order_in_calls;
+    if(mode==1 && !order_in_result) return kCGErrorFailure;
+    strip_ordered[id]=mode!=0;
+    return kCGErrorSuccess;
+}
 static CGError SLSSetMouseEventEnableFlags(int connection,uint32_t id,bool enabled)
 { (void)connection; (void)id; (void)enabled; return kCGErrorSuccess; }
 
@@ -356,20 +400,166 @@ static void async_paint(struct view *view)
     defer_paints=false;
 }
 
+/* A transform alone can report the correct global frame while the native
+ * window still belongs to the other display's Space. Exercise equal-scale
+ * cache hits, an in-flight paint, and reuse of all three sets of strips. */
+static void display_switch(struct view *view)
+{
+    release_rings(); hwm_plane_border_motion_seen=-10;
+    feedback=CGRectMake(100,100,400,300);
+    hwm_plane_border_tick(view,2);
+    assert(hwm_plane_border_visible);
+    for(int display=1;display<=5;display++) {
+        screen_frame.origin=CGPointMake(display%2 ? 2000 : -2000,display*50);
+        feedback.origin=CGPointMake(screen_frame.origin.x+100,screen_frame.origin.y+100);
+        defer_paints=true;
+        assert(hwm_plane_border_tick(view,2));
+        assert(deferred_paint && !hwm_plane_border_visible);
+        deferred_paint(NULL); deferred_paint=NULL; defer_paints=false;
+        assert(!hwm_plane_border_tick(view,2) && hwm_plane_border_visible);
+        HWMBorderRing *ring=shown_ring();
+        for(int i=0;i<S;i++) {
+            CGRect native={anchors[ring->ids[i]],ring->capacity[i]};
+            assert(CGRectContainsPoint(screen_frame,CGPointMake(CGRectGetMidX(native),CGRectGetMidY(native))));
+        }
+    }
+    screen_frame=CGRectMake(0,0,2000,1200); feedback.origin=CGPointMake(100,100);
+    move_ok=false; hwm_plane_border_tick(view,2); assert(!hwm_plane_border_visible);
+    move_ok=true; hwm_plane_border_tick(view,2); assert(hwm_plane_border_visible);
+}
+
+/* Hovering empty desktop changes the live camera and the frame clock's
+ * resolution without moving focus. The border must stay with its owner. */
+static void focus_across_displays(struct view *view)
+{
+    release_rings();
+    struct view external={.sid=2};
+    view->sid=1;
+    hwm_planes=(HWMDisplayPlanes){.count=2,.plane={
+        {.display=1,.space=1,.frame={0,0,1710,1112},.backing_scale=2,.visible=true},
+        {.display=3,.space=2,.frame={1710,0,1920,1080},.backing_scale=1,.visible=true}}};
+    test_owner=&external;
+    hwm_surface_scale=2; hwm_plane_scale=1;
+    feedback=CGRectMake(2200.4,100,400,300);
+    assert(!hwm_plane_border_tick(view,2) && hwm_plane_border_visible);
+    HWMBorderRing *remote=shown_ring();
+    assert(remote->display.display==3 && remote->display.scale==1 && remote->k==2);
+    assert(hwm_plane_border_frame.origin.x==2198);
+    int paints=wakes, transforms=transform_calls;
+    hwm_surface_scale=1; ++hwm_surface_scale_generation; hwm_plane_scale=.5;
+    assert(!hwm_plane_border_tick(&external,2) && shown_ring()==remote);
+    assert(wakes==paints && transform_calls==transforms);
+
+    test_owner=view; feedback.origin.x=100.4;
+    assert(!hwm_plane_border_tick(&external,2) && hwm_plane_border_visible);
+    assert(shown_ring()!=remote && shown_ring()->display.scale==2 && hwm_plane_border_frame.origin.x==98.5);
+    test_owner=&external; feedback.origin.x=2200.4;
+    hwm_surface_scale=2; ++hwm_surface_scale_generation;
+    assert(!hwm_plane_border_tick(view,2) && shown_ring()==remote && wakes==paints+1);
+    hwm_planes.plane[1].visible=false;
+    assert(!hwm_plane_border_tick(view,2) && !hwm_plane_border_visible);
+    release_rings(); hwm_planes=(HWMDisplayPlanes){0}; test_owner=NULL; view->sid=0;
+    hwm_surface_scale=1; feedback=CGRectMake(100,100,400,300);
+}
+
+/* A correct transform and a correct top edge used to mask a pair of native
+ * side windows stranded on another Space. No change of focus or size helps. */
+static void displaced_strips(struct view *view)
+{
+    release_rings(); hwm_plane_border_motion_seen=-10;
+    hwm_plane_scale=1;
+    for(int sid=1;sid<=2;sid++) {
+        view->sid=sid;
+        screen_frame=sid==1 ? CGRectMake(0,0,1710,1112) : CGRectMake(1710,0,1920,1080);
+        hwm_surface_scale=sid==1 ? 2 : 1;
+        feedback=CGRectMake(screen_frame.origin.x+440,240,830,690);
+        hwm_plane_border_tick(view,3);
+        assert(hwm_plane_border_check_space(false));
+        int queries=space_queries;
+        for(int i=0;i<100;i++) {
+            feedback.origin.x+=i%2 ? -1 : 1;
+            hwm_plane_border_tick(view,3);
+        }
+        assert(space_queries==queries); // No WindowServer checks on the motion path.
+        int w=wakes;
+        fail_space_query=true;
+        assert(!hwm_plane_border_check_space(true) && wakes==w);
+        fail_space_query=false;
+        assert(hwm_plane_border_check_space(true) && wakes==w);
+        // Exhaust all three rings, forcing reuse without a shape change.
+        for(int i=0;i<4;i++) {
+            HWMBorderRing *bad=shown_ring(); CGRect frame=hwm_plane_border_frame;
+            assert(bad->count==S);
+            for(int j=2;j<S;j++) strip_spaces[bad->ids[j]]=3-sid;
+            w=wakes;
+            assert(!hwm_plane_border_check_space(false) && wakes==w);
+            assert(!hwm_plane_border_check_space(true) && wakes==w+1);
+            hwm_plane_border_tick(view,3);
+            assert(shown_ring()!=bad && CGRectEqualToRect(frame,hwm_plane_border_frame));
+            assert(hwm_plane_border_check_space(true));
+        }
+        if(alpha_supported) {
+            HWMBorderRing *cached=shown_ring();
+            feedback.size.width+=40; hwm_plane_border_tick(view,3);
+            assert(shown_ring()!=cached && cached->ordered);
+            strip_spaces[cached->ids[3]]=3-sid;
+            w=wakes;
+            assert(hwm_plane_border_check_space(true) && wakes==w); // Only the spare is bad.
+            feedback.size.width-=40; hwm_plane_border_tick(view,3);
+            assert(hwm_plane_border_check_space(false));
+        }
+    }
+    // A reconnect can preserve every geometry field, even the Space ID.
+    defer_paints=true; feedback.size.height+=20;
+    assert(hwm_plane_border_tick(view,4) && deferred_paint);
+    hwm_plane_border_displays_changed();
+    deferred_paint(NULL); deferred_paint=NULL;
+    assert(hwm_plane_border_tick(view,4) && !hwm_plane_border_visible && deferred_paint);
+    deferred_paint(NULL); deferred_paint=NULL; defer_paints=false;
+    assert(!hwm_plane_border_tick(view,4) && hwm_plane_border_check_space(false));
+    assert(shown_ring()->display.epoch==hwm_border_display_epoch);
+    release_rings(); view->sid=0; hwm_plane_scale=.5; hwm_surface_scale=1;
+    screen_frame=CGRectMake(0,0,2000,1200); feedback=CGRectMake(100,100,400,300);
+}
+
+static void crossfade(struct view *view)
+{
+    release_rings(); alpha_supported=true; hwm_motion_scale=1;
+    struct view external={.sid=2}; view->sid=1;
+    hwm_planes=(HWMDisplayPlanes){.count=2,.plane={
+        {.display=1,.space=1,.frame={0,0,1710,1112},.backing_scale=2,.visible=true},
+        {.display=3,.space=2,.frame={1710,0,1920,1080},.backing_scale=1,.visible=true}}};
+    test_owner=view; feedback=CGRectMake(100,100,400,300);
+    hwm_plane_border_tick(view,10); HWMBorderRing *old=shown_ring();
+    test_owner=&external; feedback.origin.x=2200; defer_paints=true;
+    assert(hwm_plane_border_tick(view,10.01) && hwm_plane_border_visible && shown_ring()==old);
+    assert(deferred_paint); deferred_paint(NULL); deferred_paint=NULL; defer_paints=false;
+    assert(hwm_plane_border_tick(view,10.02) && hwm_border_fade_old>=0 && shown_ring()!=old);
+    assert(hwm_plane_border_tick(view,10.08) && hwm_border_fade_old>=0);
+    assert(!hwm_plane_border_tick(view,10.2) && hwm_border_fade_old<0);
+    test_owner=view; feedback.origin.x=100;
+    hwm_plane_border_tick(view,11); assert(hwm_border_fade_old>=0);
+    focus.strip_no_border=true; hwm_plane_border_tick(view,11.01); focus.strip_no_border=false;
+    assert(!hwm_plane_border_visible && hwm_border_fade_old<0);
+    release_rings(); hwm_motion_scale=0; hwm_planes=(HWMDisplayPlanes){0}; test_owner=NULL; view->sid=0;
+}
+
 static void run(struct view *view,bool atomic)
 {
     release_rings(); alpha_supported=atomic; hwm_plane_border_motion_seen=-10;
     transform_calls=order_out_calls=order_in_calls=shape_calls=0;
-    retries(view); ring_cache(view); conceal(view); async_paint(view); zoom(view);
+    retries(view); ring_cache(view); conceal(view); async_paint(view); zoom(view); display_switch(view); focus_across_displays(view);
+    displaced_strips(view);
     assert(batch_depth==0);
 }
 
 int main(void)
-{
+{ @autoreleasepool {
     struct view view={0};
     hwm_feedback_focus_id=focus.id;
     run(&view,false);
     run(&view,true);
+    crossfade(&view);
     // An alpha the helper refuses is a failed frame, retried by the next.
     feedback=CGRectMake(100,100,700,300); alpha_result=false; hwm_plane_border_motion_seen=-10;
     hwm_plane_border_tick(&view,1);
@@ -377,6 +567,6 @@ int main(void)
     alpha_result=true; hwm_plane_border_tick(&view,1);
     assert(hwm_plane_border_visible);
     release_rings();
-    puts("border ring cache, atomic swap, retry, zoom and pixel tests passed");
+    puts("border ring cache, Space repair, atomic swap, retry, zoom and pixel tests passed");
     return 0;
-}
+}}

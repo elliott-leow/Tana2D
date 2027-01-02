@@ -3,19 +3,31 @@ extern int g_layer_normal_window_level;
 extern int g_layer_below_window_level;
 extern int g_layer_above_window_level;
 extern int g_connection;
+#include "window_readback.h"
 
+/* Bounded like window_create's read: each registration waits for the
+ * application, and a busy one held every frame for the whole global timeout
+ * at each of them (1.4 s for a probe). A registration it did not confirm in
+ * time can still be made when it gets to it, naming this window: it is
+ * marked, so that window_release asks to take it back, and parks the window
+ * until the application answers. The rest are not asked. */
 bool window_observe(struct window *window)
 {
-    for (int i = 0; i < array_count(ax_window_notification); ++i) {
+    if (!window->ref) return false;
+    bool answered = true;
+    AXUIElementSetMessagingTimeout(window->ref, WINDOW_CREATE_TIMEOUT);
+    for (int i = 0; i < array_count(ax_window_notification) && answered; ++i) {
         AXError result = AXObserverAddNotification(window->application->observer_ref, window->ref, ax_window_notification[i], window);
         if (result == kAXErrorSuccess || result == kAXErrorNotificationAlreadyRegistered) {
             window->notification |= 1 << i;
         } else {
+            if (result == kAXErrorCannotComplete) { window->notification |= 1 << i; answered = false; }
             debug("%s: %s failed with error %s\n", __FUNCTION__, ax_window_notification_str[i], ax_error_str[-result]);
         }
     }
+    AXUIElementSetMessagingTimeout(window->ref, 0);
 
-    return (window->notification & AX_WINDOW_ALL) == AX_WINDOW_ALL;
+    return answered && (window->notification & AX_WINDOW_ALL) == AX_WINDOW_ALL;
 }
 
 void window_unobserve(struct window *window)
@@ -32,9 +44,12 @@ CFStringRef window_display_uuid(uint32_t wid)
 {
     CFStringRef uuid = SLSCopyManagedDisplayForWindow(g_connection, wid);
     if (!uuid) {
-        CGRect frame;
-        SLSGetWindowBounds(g_connection, wid, &frame);
-        uuid = SLSCopyBestManagedDisplayForRect(g_connection, frame);
+        CGRect frame = window_query_frame(wid, CGRectZero);
+        if (!CGRectIsEmpty(frame)) uuid = SLSCopyBestManagedDisplayForRect(g_connection, frame);
+    }
+    if (uuid && CFGetTypeID(uuid) != CFStringGetTypeID()) {
+        CFRelease(uuid);
+        return NULL;
     }
     return uuid;
 }
@@ -44,10 +59,7 @@ uint32_t window_display_id(uint32_t wid)
     CFStringRef uuid_string = window_display_uuid(wid);
     if (!uuid_string) return 0;
 
-    CFUUIDRef uuid = CFUUIDCreateFromString(NULL, uuid_string);
-    int id = CGDisplayGetDisplayIDFromUUID(uuid);
-
-    CFRelease(uuid);
+    uint32_t id = display_id(uuid_string);
     CFRelease(uuid_string);
 
     return id;
@@ -64,15 +76,17 @@ static uint64_t window_display_space(uint32_t wid)
     return sid;
 }
 
-uint64_t window_space(uint32_t wid)
+static uint64_t window_space_and_sticky(uint32_t wid, bool *sticky)
 {
     uint64_t sid = 0;
+    if (sticky) *sticky = false;
 
     CFArrayRef window_list_ref = cfarray_of_cfnumbers(&wid, sizeof(uint32_t), 1, kCFNumberSInt32Type);
     CFArrayRef space_list_ref = SLSCopySpacesForWindows(g_connection, 0x7, window_list_ref);
     if (!space_list_ref) goto err;
 
     int count = CFArrayGetCount(space_list_ref);
+    if (sticky) *sticky = count > 1;
     if (!count) goto free;
 
     CFNumberRef id_ref = CFArrayGetValueAtIndex(space_list_ref, 0);
@@ -84,6 +98,11 @@ err:
     CFRelease(window_list_ref);
 
     return sid ? sid : window_display_space(wid);
+}
+
+uint64_t window_space(uint32_t wid)
+{
+    return window_space_and_sticky(wid, NULL);
 }
 
 uint64_t *window_space_list(uint32_t wid, int *count)
@@ -118,28 +137,32 @@ static inline const char *window_layer(int level)
     return "unknown";
 }
 
-void window_nonax_serialize(FILE *rsp, uint32_t wid, uint64_t flags)
+#include "window_query.h"
+
+static void window_nonax_serialize(FILE *rsp, uint32_t wid, uint64_t flags, struct window_query *query)
 {
     TIME_FUNCTION;
 
     if (flags == 0x0) flags |= ~flags;
 
-    int connection;
-    pid_t pid;
-    uint64_t sid;
+    int connection = 0;
+    pid_t pid = 0;
+    uint64_t sid = 0;
+    bool sticky = false;
     int level;
     int sub_level;
 
     if ((flags & WINDOW_PROPERTY_PID) ||
         (flags & WINDOW_PROPERTY_APP)) {
-        SLSGetWindowOwner(g_connection, wid, &connection);
-        SLSConnectionGetPID(connection, &pid);
+        if (SLSGetWindowOwner(g_connection, wid, &connection) == kCGErrorSuccess) SLSConnectionGetPID(connection, &pid);
     }
 
     if ((flags & WINDOW_PROPERTY_DISPLAY) ||
         (flags & WINDOW_PROPERTY_SPACE) ||
         (flags & WINDOW_PROPERTY_IS_FULLSCREEN)) {
-        sid = window_space(wid);
+        sid = window_space_and_sticky(wid, &sticky);
+    } else if (flags & WINDOW_PROPERTY_IS_STICKY) {
+        sticky = window_is_sticky(wid);
     }
 
     if ((flags & WINDOW_PROPERTY_LEVEL) ||
@@ -156,7 +179,7 @@ void window_nonax_serialize(FILE *rsp, uint32_t wid, uint64_t flags)
     fprintf(rsp, "{\n");
 
     if (flags & WINDOW_PROPERTY_ID) {
-        fprintf(rsp, "\t\"id\":%d", wid);
+        fprintf(rsp, "\t\"id\":%u", wid);
         did_output = true;
     }
 
@@ -170,13 +193,10 @@ void window_nonax_serialize(FILE *rsp, uint32_t wid, uint64_t flags)
     if (flags & WINDOW_PROPERTY_APP) {
         if (did_output) fprintf(rsp, ",\n");
 
-        static char process_name[PROC_PIDPATHINFO_MAXSIZE];
-        proc_name(pid, process_name, sizeof(process_name));
+        char process_name[PROC_PIDPATHINFO_MAXSIZE];
+        char *app = window_query_name(pid, process_name, sizeof(process_name));
 
-        char *app = process_name;
-        char *escaped_app = ts_string_escape(app);
-
-        fprintf(rsp, "\t\"app\":\"%s\"", escaped_app ? escaped_app : app);
+        fprintf(rsp, "\t\"app\":\"%s\"", window_query_text(app));
         did_output = true;
     }
 
@@ -184,9 +204,8 @@ void window_nonax_serialize(FILE *rsp, uint32_t wid, uint64_t flags)
         if (did_output) fprintf(rsp, ",\n");
 
         char *title = window_property_title_ts(wid);
-        char *escaped_title = ts_string_escape(title);
 
-        fprintf(rsp, "\t\"title\":\"%s\"", escaped_title ? escaped_title : title);
+        fprintf(rsp, "\t\"title\":\"%s\"", window_query_text(title));
         did_output = true;
     }
 
@@ -200,8 +219,7 @@ void window_nonax_serialize(FILE *rsp, uint32_t wid, uint64_t flags)
     if (flags & WINDOW_PROPERTY_FRAME) {
         if (did_output) fprintf(rsp, ",\n");
 
-        CGRect frame;
-        SLSGetWindowBounds(g_connection, wid, &frame);
+        CGRect frame = window_query_frame(wid, CGRectZero);
 
         fprintf(rsp, "\t\"frame\":{\n\t\t\"x\":%.4f,\n\t\t\"y\":%.4f,\n\t\t\"w\":%.4f,\n\t\t\"h\":%.4f\n\t}", frame.origin.x, frame.origin.y, frame.size.width, frame.size.height);
         did_output = true;
@@ -232,7 +250,7 @@ void window_nonax_serialize(FILE *rsp, uint32_t wid, uint64_t flags)
     if (flags & WINDOW_PROPERTY_DISPLAY) {
         if (did_output) fprintf(rsp, ",\n");
 
-        int display = display_manager_display_id_arrangement(space_display_id(sid));
+        int display = window_query_display(query, sid);
         fprintf(rsp, "\t\"display\":%d", display);
         did_output = true;
     }
@@ -240,7 +258,7 @@ void window_nonax_serialize(FILE *rsp, uint32_t wid, uint64_t flags)
     if (flags & WINDOW_PROPERTY_SPACE) {
         if (did_output) fprintf(rsp, ",\n");
 
-        int space = space_manager_mission_control_index(sid);
+        int space = window_query_index(query, sid);
         fprintf(rsp, "\t\"space\":%d", space);
         did_output = true;
     }
@@ -392,8 +410,7 @@ void window_nonax_serialize(FILE *rsp, uint32_t wid, uint64_t flags)
     if (flags & WINDOW_PROPERTY_IS_STICKY) {
         if (did_output) fprintf(rsp, ",\n");
 
-        bool is_sticky = window_is_sticky(wid);
-        fprintf(rsp, "\t\"is-sticky\":%s", json_bool(is_sticky));
+        fprintf(rsp, "\t\"is-sticky\":%s", json_bool(sticky));
         did_output = true;
     }
 
@@ -406,7 +423,7 @@ void window_nonax_serialize(FILE *rsp, uint32_t wid, uint64_t flags)
     fprintf(rsp, "\n}");
 }
 
-void window_serialize(FILE *rsp, struct window *window, uint64_t flags)
+static void window_serialize_with_query(FILE *rsp, struct window *window, uint64_t flags, struct window_query *query)
 {
     TIME_FUNCTION;
 
@@ -418,12 +435,14 @@ void window_serialize(FILE *rsp, struct window *window, uint64_t flags)
     struct view *view;
     struct window_node *node;
     bool is_minimized;
-    bool is_sticky;
+    bool is_sticky = false;
 
     if ((flags & WINDOW_PROPERTY_DISPLAY) ||
         (flags & WINDOW_PROPERTY_SPACE) ||
         (flags & WINDOW_PROPERTY_IS_VISIBLE)) {
-        sid = window_space(window->id);
+        sid = window_space_and_sticky(window->id, &is_sticky);
+    } else if ((flags & WINDOW_PROPERTY_IS_STICKY) && !window_check_flag(window, WINDOW_STICKY)) {
+        is_sticky = window_is_sticky(window->id);
     }
 
     if ((flags & WINDOW_PROPERTY_LEVEL) ||
@@ -452,14 +471,14 @@ void window_serialize(FILE *rsp, struct window *window, uint64_t flags)
 
     if ((flags & WINDOW_PROPERTY_IS_VISIBLE) ||
         (flags & WINDOW_PROPERTY_IS_STICKY)) {
-        is_sticky = window_check_flag(window, WINDOW_STICKY) || window_is_sticky(window->id);
+        is_sticky = is_sticky || window_check_flag(window, WINDOW_STICKY);
     }
 
     bool did_output = false;
     fprintf(rsp, "{\n");
 
     if (flags & WINDOW_PROPERTY_ID) {
-        fprintf(rsp, "\t\"id\":%d", window->id);
+        fprintf(rsp, "\t\"id\":%u", window->id);
         did_output = true;
     }
 
@@ -474,9 +493,8 @@ void window_serialize(FILE *rsp, struct window *window, uint64_t flags)
         if (did_output) fprintf(rsp, ",\n");
 
         char *app = window->application->name;
-        char *escaped_app = ts_string_escape(app);
 
-        fprintf(rsp, "\t\"app\":\"%s\"", escaped_app ? escaped_app : app);
+        fprintf(rsp, "\t\"app\":\"%s\"", window_query_text(app));
         did_output = true;
     }
 
@@ -484,26 +502,22 @@ void window_serialize(FILE *rsp, struct window *window, uint64_t flags)
         if (did_output) fprintf(rsp, ",\n");
 
         char *title = window_title_ts(window);
-        char *escaped_title = ts_string_escape(title);
 
-        fprintf(rsp, "\t\"title\":\"%s\"", escaped_title ? escaped_title : title);
+        fprintf(rsp, "\t\"title\":\"%s\"", window_query_text(title));
         did_output = true;
     }
 
     if (flags & WINDOW_PROPERTY_SCRATCHPAD) {
         if (did_output) fprintf(rsp, ",\n");
 
-        fprintf(rsp, "\t\"scratchpad\":\"%s\"", window->scratchpad ? window->scratchpad : "");
+        fprintf(rsp, "\t\"scratchpad\":\"%s\"", window_query_text(window->scratchpad));
         did_output = true;
     }
 
     if (flags & WINDOW_PROPERTY_FRAME) {
         if (did_output) fprintf(rsp, ",\n");
 
-        CGRect actual = window->frame;
-        CGRect observed=CGRectNull;
-        if(SLSGetWindowBounds(g_connection,window->id,&observed)==kCGErrorSuccess && !CGRectIsNull(observed) && !CGRectIsInfinite(observed)) actual=observed;
-        if(CGRectIsNull(actual) || CGRectIsInfinite(actual)) actual=CGRectZero;
+        CGRect actual = window_query_frame(window->id, window->frame);
         fprintf(rsp, "\t\"frame\":{\n\t\t\"x\":%.4f,\n\t\t\"y\":%.4f,\n\t\t\"w\":%.4f,\n\t\t\"h\":%.4f\n\t}", actual.origin.x, actual.origin.y, actual.size.width, actual.size.height);
         did_output = true;
     }
@@ -512,7 +526,7 @@ void window_serialize(FILE *rsp, struct window *window, uint64_t flags)
         if (did_output) fprintf(rsp, ",\n");
 
         char *role = window_role_ts(window);
-        fprintf(rsp, "\t\"role\":\"%s\"", role);
+        fprintf(rsp, "\t\"role\":\"%s\"", window_query_text(role));
         did_output = true;
     }
 
@@ -520,7 +534,7 @@ void window_serialize(FILE *rsp, struct window *window, uint64_t flags)
         if (did_output) fprintf(rsp, ",\n");
 
         char *subrole = window_subrole_ts(window);
-        fprintf(rsp, "\t\"subrole\":\"%s\"", subrole);
+        fprintf(rsp, "\t\"subrole\":\"%s\"", window_query_text(subrole));
         did_output = true;
     }
 
@@ -534,7 +548,7 @@ void window_serialize(FILE *rsp, struct window *window, uint64_t flags)
     if (flags & WINDOW_PROPERTY_DISPLAY) {
         if (did_output) fprintf(rsp, ",\n");
 
-        int display = display_manager_display_id_arrangement(space_display_id(sid));
+        int display = window_query_display(query, sid);
         fprintf(rsp, "\t\"display\":%d", display);
         did_output = true;
     }
@@ -542,7 +556,7 @@ void window_serialize(FILE *rsp, struct window *window, uint64_t flags)
     if (flags & WINDOW_PROPERTY_SPACE) {
         if (did_output) fprintf(rsp, ",\n");
 
-        int space = space_manager_mission_control_index(sid);
+        int space = window_query_index(query, sid);
         fprintf(rsp, "\t\"space\":%d", space);
         did_output = true;
     }
@@ -671,7 +685,7 @@ void window_serialize(FILE *rsp, struct window *window, uint64_t flags)
         uint8_t ordered_in = 0;
         SLSWindowIsOrderedIn(g_connection, window->id, &ordered_in);
 
-        bool visible = ordered_in && !is_minimized && !window->application->is_hidden && (is_sticky || space_is_visible(sid));
+        bool visible = ordered_in && !is_minimized && !window->application->is_hidden && (is_sticky || window_query_visible(query, sid));
         fprintf(rsp, "\t\"is-visible\":%s", json_bool(visible));
         did_output = true;
     }
@@ -714,13 +728,19 @@ void window_serialize(FILE *rsp, struct window *window, uint64_t flags)
     fprintf(rsp, "\n}");
 }
 
+void window_serialize(FILE *rsp, struct window *window, uint64_t flags)
+{
+    struct window_query query = {0};
+    window_serialize_with_query(rsp, window, flags, &query);
+}
+
 char *window_property_title_ts(uint32_t wid)
 {
     CFTypeRef value = NULL;
     SLSCopyWindowProperty(g_connection, wid, CFSTR("kCGSWindowTitle"), &value);
     if (!value) return ts_string_copy("");
 
-    char *result = ts_cfstring_copy(value);
+    char *result = window_string_ts(value);
     CFRelease(value);
     return result;
 }
@@ -732,11 +752,12 @@ char *window_title_ts(struct window *window)
         if (window->title) CFRelease(window->title);
         window->title = window_title(window);
     }
-    return window->title ? ts_cfstring_copy(window->title) : ts_string_copy("");
+    return window_string_ts(window->title);
 }
 
 CFStringRef window_title(struct window *window)
 {
+    if (!window->ref) return NULL;
     CFTypeRef value = NULL;
     AXUIElementCopyAttributeValue(window->ref, kAXTitleAttribute, &value);
     return value;
@@ -744,6 +765,7 @@ CFStringRef window_title(struct window *window)
 
 CGPoint window_ax_origin(struct window *window)
 {
+    if (!window->ref) return window->frame.origin;
     CGPoint origin = {0};
     CFTypeRef position_ref = NULL;
 
@@ -759,6 +781,7 @@ CGPoint window_ax_origin(struct window *window)
 
 CGRect window_ax_frame(struct window *window)
 {
+    if (!window->ref) return window->frame;
     CGRect frame = {0};
     CFTypeRef position_ref = NULL;
     CFTypeRef size_ref = NULL;
@@ -781,6 +804,7 @@ CGRect window_ax_frame(struct window *window)
 
 bool window_ax_can_move(struct window *window)
 {
+    if (!window->ref) return false;
     Boolean result;
     if (AXUIElementIsAttributeSettable(window->ref, kAXPositionAttribute, &result) != kAXErrorSuccess) {
         result = 0;
@@ -795,6 +819,7 @@ bool window_can_move(struct window *window)
 
 bool window_ax_can_resize(struct window *window)
 {
+    if (!window->ref) return false;
     Boolean result;
     if (AXUIElementIsAttributeSettable(window->ref, kAXSizeAttribute, &result) != kAXErrorSuccess) {
         result = 0;
@@ -809,6 +834,7 @@ bool window_can_resize(struct window *window)
 
 bool window_can_minimize(struct window *window)
 {
+    if (!window->ref) return false;
     Boolean result;
     if (AXUIElementIsAttributeSettable(window->ref, kAXMinimizedAttribute, &result) != kAXErrorSuccess) {
         result = 0;
@@ -825,6 +851,7 @@ bool window_is_undersized(struct window *window)
 
 bool window_is_fullscreen(struct window *window)
 {
+    if(!window->ref) return space_is_fullscreen(window_space(window->id));
     Boolean result = 0;
     CFTypeRef value;
 
@@ -862,7 +889,7 @@ float window_opacity(uint32_t wid)
 {
     float alpha = 0.0f;
     SLSGetWindowAlpha(g_connection, wid, &alpha);
-    return alpha;
+    return isfinite(alpha) ? alpha : 0.0f;
 }
 
 uint32_t window_parent(uint32_t wid)
@@ -980,6 +1007,7 @@ err2:
 
 CFStringRef window_ax_role(struct window *window)
 {
+    if (!window->ref) return NULL;
     const void *role = NULL;
     AXUIElementCopyAttributeValue(window->ref, kAXRoleAttribute, &role);
     return role;
@@ -1001,6 +1029,7 @@ char *window_role_ts(struct window *window)
 
 CFStringRef window_ax_subrole(struct window *window)
 {
+    if (!window->ref) return NULL;
     const void *srole = NULL;
     AXUIElementCopyAttributeValue(window->ref, kAXSubroleAttribute, &srole);
     return srole;
@@ -1108,10 +1137,15 @@ bool window_level_is_standard(struct window *window)
  * a child window to its parent after the announcement. Read again what was
  * snapshotted at creation and can be set late; the level is always read
  * live. The parent is a WindowServer read. Modality was asked of the
- * application off this thread (ax_window_admit_after) and is passed in. */
+ * application off this thread (ax_window_admit_after) and is passed in.
+ * A window floated by default as it appeared (admit_float) takes both as
+ * they are now: a parent let go or modality given up can be what kept it
+ * off the plane. */
 void window_refresh_admission(struct window *window, bool modal)
 {
-    if (window_parent(window->id)) window->is_child = true;
+    bool attached = window_parent(window->id) != 0;
+    if (window->admit_float) { window->is_child = attached; window->is_modal = modal; return; }
+    if (attached) window->is_child = true;
     if (modal) window->is_modal = true;
 }
 
@@ -1178,6 +1212,17 @@ struct window *window_create(struct application *application, AXUIElementRef win
     };
     CFArrayRef attributes = CFArrayCreate(NULL, names, WINDOW_READ_COUNT, &kCFTypeArrayCallBacks);
     CFArrayRef values = NULL;
+    /* Bounded: on this thread every frame waits for the answers, and an
+     * application busy starting up held them for the whole Accessibility
+     * timeout (1 s, Claude after an update relaunch; 1.6 s in all for a
+     * probe). What it does not answer in time is asked again off this
+     * thread (admit_unread, ax_window_reread). 0 gives the element the
+     * global timeout back. */
+    // Share one budget across the initial read and both capability probes.
+    // Registration keeps its normal deadline so a late app remains observed.
+    double budget = horizontal_interacting() ? .012 : .035;
+    uint64_t started = read_os_timer();
+    AXUIElementSetMessagingTimeout(window_ref, (float)budget);
     AXError read = attributes ? AXUIElementCopyMultipleAttributeValues(window_ref, attributes, 0, &values) : kAXErrorFailure;
     if (attributes) CFRelease(attributes);
     if (read != kAXErrorSuccess && values) { CFRelease(values); values = NULL; }
@@ -1205,15 +1250,27 @@ struct window *window_create(struct application *application, AXUIElementRef win
     }
 
     // An application that let the read time out would let these time out too.
-    if (read != kAXErrorCannotComplete) {
-        if (window_ax_can_move(window)) {
-            window_set_flag(window, WINDOW_MOVABLE);
-        }
-
-        if (window_ax_can_resize(window)) {
-            window_set_flag(window, WINDOW_RESIZABLE);
+    bool deferred = read != kAXErrorSuccess || !window->role;
+    for (int i = 0; i < 2 && !deferred; ++i) {
+        double remaining = budget - (double)(read_os_timer() - started) / read_os_freq();
+        if (remaining < .001) { deferred = true; break; }
+        AXUIElementSetMessagingTimeout(window_ref, (float)remaining);
+        Boolean settable = false;
+        AXError result = AXUIElementIsAttributeSettable(window_ref, i ? kAXSizeAttribute : kAXPositionAttribute, &settable);
+        if (result == kAXErrorCannotComplete) deferred = true;
+        else if (result == kAXErrorSuccess && settable) {
+            if (i) window_set_flag(window, WINDOW_RESIZABLE);
+            else window_set_flag(window, WINDOW_MOVABLE);
         }
     }
+    AXUIElementSetMessagingTimeout(window_ref, 0);
+
+    /* Not known, rather than a window without a role that cannot be moved:
+     * its application did not answer. Seen live: Claude, busy starting up
+     * after an update relaunch, let the read time out, and its main window
+     * floated for good as one that could not be moved. Asked again once it
+     * answers (ax_window_reread). */
+    window->admit_unread = deferred;
 
     if ((window_read_bool(values, WINDOW_READ_FULLSCREEN)) ||
         (space_is_fullscreen(window_space(window->id)))) {
@@ -1235,7 +1292,7 @@ void window_destroy(struct window *window)
     if (window->role) CFRelease(window->role);
     if (window->subrole) CFRelease(window->subrole);
     if (window->title) CFRelease(window->title);
-    CFRelease(window->ref);
+    if(window->ref) CFRelease(window->ref);
     free(window);
 }
 
@@ -1255,6 +1312,7 @@ static struct window_parked { struct window *window; AXObserverRef observer; pid
 // False when the application did not answer; the removals still to do stay marked.
 static bool window_unobserve_with(AXObserverRef observer, struct window *window)
 {
+    if(!window->ref) return true;
     AXUIElementSetMessagingTimeout(window->ref, WINDOW_RELEASE_TIMEOUT);
     for (int i = 0; i < array_count(ax_window_notification); ++i) {
         if (!(window->notification & (1 << i))) continue;

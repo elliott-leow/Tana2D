@@ -5,12 +5,12 @@
 #define SA_SOCKET_BUFF_LEN 0x1000
 
 // Tana2D owns this payload and socket independently of installed yabai helpers.
-#define OSAX_VERSION                "0.5.12"
+#define OSAX_VERSION                "0.5.14"
 /* The oldest payload the manager still drives. Newer features are gated on
  * the attributes it reports, so an older Dock helper keeps the manager
  * running until the loader next replaces it. */
 #define OSAX_COMPATIBLE_VERSION     "0.5.5"
-#define OSAX_VERSION_COMPATIBLE(v)  (!strcmp((v), OSAX_VERSION) || !strcmp((v), "0.5.11") || !strcmp((v), "0.5.10") || !strcmp((v), "0.5.9") || !strcmp((v), "0.5.8") || !strcmp((v), "0.5.7") || !strcmp((v), "0.5.6") || !strcmp((v), OSAX_COMPATIBLE_VERSION))
+#define OSAX_VERSION_COMPATIBLE(v)  (!strcmp((v), OSAX_VERSION) || !strcmp((v), "0.5.13") || !strcmp((v), "0.5.12") || !strcmp((v), "0.5.11") || !strcmp((v), "0.5.10") || !strcmp((v), "0.5.9") || !strcmp((v), "0.5.8") || !strcmp((v), "0.5.7") || !strcmp((v), "0.5.6") || !strcmp((v), OSAX_COMPATIBLE_VERSION))
 
 #define OSAX_ATTRIB_DOCK_SPACES     0x01
 #define OSAX_ATTRIB_DPPM            0x02
@@ -25,6 +25,8 @@
 #define OSAX_ATTRIB_PLANE_ALPHA     0x400
 #define OSAX_ATTRIB_PLANE_DOCUMENT  0x800
 #define OSAX_ATTRIB_PLANE_STREAM    0x1000
+// Optional. An immediate alpha transaction cancels a worker fade in order.
+#define OSAX_ATTRIB_ORDERED_FADE    0x2000
 
 #define OSAX_ATTRIB_ALL             (OSAX_ATTRIB_DOCK_SPACES | \
                                      OSAX_ATTRIB_DPPM | \

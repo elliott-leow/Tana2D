@@ -186,7 +186,7 @@ static void test_controller_applies_final_queued_drag_after_release(void)
     assert(hwm_drag_window==windows[0].id);
     assert(windows[0].strip_world_x==held.x+(last.x-first.x)/hwm_plane_scale);
     assert(windows[0].strip_world_y==held.y+(last.y-first.y)/hwm_plane_scale);
-    HWMPlanePickInput up={kCGEventLeftMouseUp,last,true,generation,0};
+    HWMPlanePickInput up={kCGEventLeftMouseUp,last,true,generation,0,false};
     assert(hwm_plane_pick_input_prepare(&up)); hwm_plane_pointer(up.type,up.point);
     assert(!hwm_drag_window && !hwm_plane_pick_window);
     /* The subsequent left press is a new session and cannot revive this one. */
@@ -356,9 +356,182 @@ static void test_evicted_drag_generation_fails_closed(void)
     CFRelease(evicted);
 }
 
+static void test_drag_carries_at_window_edge(void)
+{
+    for(int mode=0;mode<3;mode++) {
+        reset();
+        hwm_plane_scale=mode==2 ? .5 : 1;
+        for(int i=1;i<4;i++) windows[i].strip_initialized=false;
+        struct window *w=&windows[0];
+        hwm_render(&view,clock_now);
+        CGPoint down=CGPointMake(projected[0].origin.x+40,projected[0].origin.y+12);
+        CGPoint drag=CGPointMake(mode==2 ? 1120 : 950,down.y);
+        g_mouse_state.window=w; g_mouse_state.down_location=down; g_mouse_state.window_frame=actual[0];
+        g_mouse_state.current_action=mode==0 ? MOUSE_MODE_NONE : MOUSE_MODE_MOVE;
+        publish(kCGEventLeftMouseDown,down,9000,kCGMouseButtonLeft);
+        horizontal_mouse_down(w,down);
+        if(!mode) actual[0].origin.x=projected[0].origin.x=drag.x-40;
+        CGEventRef event=pointer_event(kCGEventLeftMouseDragged,drag,9010,kCGMouseButtonLeft);
+        CGEventSetFlags(event,0);
+        hwm_pointer_sample_event(kCGEventLeftMouseDragged,event);
+        assert(horizontal_drag(event)); CFRelease(event);
+        assert(CGRectGetMaxX(projected[0])>1212 && drag.x<1168);
+        double world=w->strip_world_x;
+        for(int tick=0;tick<40;tick++) {
+            clock_now+=.01; hwm_drag_autoscroll(&view,clock_now);
+            assert(fabs(projected[0].origin.x-(drag.x-40))<=1);
+        }
+        assert(view.strip_offset>10 && fabs(w->strip_world_x-world-view.strip_offset)<1);
+        int reads=bounds_reads;
+        for(int tick=0;tick<20;tick++) { clock_now+=.01; hwm_drag_autoscroll(&view,clock_now); }
+        assert(bounds_reads==reads);
+        publish(kCGEventLeftMouseUp,drag,9020,kCGMouseButtonLeft);
+        double camera=view.strip_offset;
+        clock_now+=.1; hwm_drag_autoscroll(&view,clock_now);
+        assert(view.strip_offset==camera);
+        assert(horizontal_drop(w,drag));
+        clock_now+=.16; hwm_drag_autoscroll(&view,clock_now);
+        assert(!hwm_drag_window && fabs(w->strip_world_x-world-camera)<1);
+    }
+}
+
+static void test_native_item_destination(void)
+{
+    for(int mode=0;mode<4;mode++) {
+        reset();
+        hwm_plane_scale=mode==3 ? 1 : .5;
+        struct window *dest=&windows[1];
+        dest->strip_world_x=dest->strip_from_x=1000;
+        dest->strip_world_y=dest->strip_from_y=130;
+        dest->strip_height=500; dest->strip_width=400;
+        for(int i=2;i<4;i++) windows[i].strip_world_x=5000;
+        CGPoint down=CGPointMake(90,110),to=CGPointMake(mode==3 ? 1080 : 565,200);
+        publish(kCGEventLeftMouseDown,down,23000,kCGMouseButtonLeft);
+        uint64_t owner=hwm_pointer_sample_generation_for_event(kCGEventLeftMouseDown);
+        publish(kCGEventLeftMouseDragged,to,23010,kCGMouseButtonLeft);
+        hwm_item_drag=(HWMItemDrag){.generation=owner,.source=windows[0].id,.press={90,110}};
+        test_item_layer=mode!=0; test_other_display=mode==2;
+        for(int i=0;i<90;i++) {
+            clock_now+=.01; hwm_drag_autoscroll(&view,clock_now);
+            if(i<=45 || !mode || mode==2) assert(!hwm_item_drag.confirmed && view.strip_offset==0);
+        }
+        if(mode==3 || mode==1) {
+            assert(hwm_item_drag.confirmed && hwm_plane_scale==1);
+            assert(view.strip_offset>=200 && view.strip_offset<=1000);
+        }
+        assert(!undo_captures && dest->strip_world_x==1000 && dest->strip_world_y==130);
+        publish(kCGEventLeftMouseUp,to,23100,kCGMouseButtonLeft);
+        clock_now+=.01; hwm_drag_autoscroll(&view,clock_now);
+        assert(!hwm_item_drag.generation);
+    }
+}
+static void test_native_item_edge_pan(void)
+{
+    for(int mode=0;mode<4;mode++) {
+        reset();
+        struct window *w=&windows[0];
+        if(mode==2) hwm_plane_scale=.5;
+        hwm_render(&view,clock_now);
+        double x=w->strip_world_x,y=w->strip_world_y;
+        CGPoint down=CGPointMake(projected[0].origin.x+100,projected[0].origin.y+80);
+        CGPoint edge=CGPointMake(1210,350),middle=CGPointMake(650,350);
+        g_mouse_state.current_action=MOUSE_MODE_NONE;
+        publish(kCGEventLeftMouseDown,down,20000,kCGMouseButtonLeft);
+        uint64_t owner=hwm_pointer_sample_generation_for_event(kCGEventLeftMouseDown);
+        if(mode!=3) {
+            g_mouse_state.window=w; g_mouse_state.down_location=down; g_mouse_state.window_frame=actual[0];
+            horizontal_mouse_down(w,down);
+        }
+        CGEventRef event=pointer_event(kCGEventLeftMouseDragged,middle,20010,kCGMouseButtonLeft);
+        hwm_pointer_sample_event(kCGEventLeftMouseDragged,event);
+        horizontal_drag(event); CFRelease(event);
+        clock_now+=.01; hwm_drag_autoscroll(&view,clock_now);
+        assert(!test_item_probes);
+        publish(kCGEventLeftMouseDragged,edge,20020,kCGMouseButtonLeft);
+        test_item_layer=mode!=0;
+        for(int i=0;i<45;i++) {
+            clock_now+=.01; hwm_drag_autoscroll(&view,clock_now);
+            if(i<18 || !test_item_layer) assert(view.strip_offset==0);
+        }
+        assert(test_item_probes && !undo_captures && !hwm_tile_offer.armed && !hwm_snap_window);
+        if(!mode) {
+            // Text selection without a system drag image never scrolls the plane.
+            assert(!hwm_item_drag.confirmed && !hwm_drag_native_moved);
+            continue;
+        }
+        assert(hwm_item_drag.confirmed && !hwm_drag_window && view.strip_offset>100);
+        hwm_render(&view,clock_now);
+        assert(w->strip_world_x==x && w->strip_world_y==y);
+        if(mode!=3) assert(fabs(projected[0].origin.x-(12+(x-view.strip_offset)*hwm_plane_scale))<=1);
+        double held=view.strip_offset;
+        test_other_display=true;
+        for(int i=0;i<30;i++) { clock_now+=.01; hwm_drag_autoscroll(&view,clock_now); }
+        assert(view.strip_offset==held);
+        test_other_display=false;
+        publish(kCGEventLeftMouseDragged,middle,20030,kCGMouseButtonLeft);
+        clock_now+=.01; hwm_drag_autoscroll(&view,clock_now);
+        assert(view.strip_offset==held);
+        publish(kCGEventLeftMouseDragged,edge,20040,kCGMouseButtonLeft);
+        atomic_store(&hwm_item_cancelled,owner);
+        for(int i=0;i<30;i++) { clock_now+=.01; hwm_drag_autoscroll(&view,clock_now); }
+        assert(view.strip_offset==held);
+        publish(kCGEventLeftMouseUp,edge,20050,kCGMouseButtonLeft);
+        clock_now+=.01; hwm_drag_autoscroll(&view,clock_now);
+        assert(!hwm_item_drag.generation && fabs(view.strip_offset-held)<=.5 && !hwm_drag_window);
+    }
+}
+
+/* Replayed content is a native gesture, but its click history is not
+ * committed until the release. An aborted or escaped replay stays absent. */
+static void test_replayed_content_history_completes_or_cancels(void)
+{
+    for(int mode=0;mode<4;mode++) {
+        reset(); hwm_plane_scale=.4; selection_hit=&windows[0];
+        hwm_render(&view,clock_now); hwm_plane_resize_publish(&view);
+        assert(pick_event(kCGEventLeftMouseDown,CGPointMake(200,200)));
+        assert(!pick_event(kCGEventLeftMouseDragged,CGPointMake(250,220)));
+        assert(hwm_plane_replay_down && atomic_load(&hwm_click_native_pending)==windows[0].id);
+        assert(!hwm_click_history.has_interaction);
+        CFRelease(hwm_plane_replay_down); hwm_plane_replay_down=NULL;
+        if(mode==1) hwm_click_native_cancel(true); /* Escape */
+        if(mode==2) hwm_pointer_sample_abort_left_press(); /* lifecycle */
+        if(mode==3) hwm_click_native_cancel(false); /* tap disabled */
+        hwm_plane_native_click_finish();
+        assert(hwm_click_history.has_interaction==(mode==0));
+        if(mode==0) assert(hwm_click_history.interacted_window==windows[0].id);
+        assert(!atomic_load(&hwm_click_native_pending) && !atomic_load(&hwm_click_replay_generation));
+    }
+    reset(); hwm_plane_scale=.4; selection_hit=&windows[0];
+    hwm_render(&view,clock_now); hwm_plane_resize_publish(&view);
+    assert(pick_event(kCGEventLeftMouseDown,CGPointMake(200,200)));
+    assert(!pick_event(kCGEventLeftMouseUp,CGPointMake(250,220)));
+    assert(hwm_click_history.has_interaction && hwm_click_history.interacted_window==windows[0].id);
+    CFRelease(hwm_plane_replay_down); hwm_plane_replay_down=NULL;
+    for(int right=0;right<2;right++) {
+        reset(); hwm_plane_scale=.4; selection_hit=&windows[0];
+        hwm_render(&view,clock_now); hwm_plane_resize_publish(&view);
+        assert(pick_event(kCGEventLeftMouseDown,CGPointMake(200,200)));
+        CGEventType type=right ? kCGEventRightMouseDown : kCGEventOtherMouseDown;
+        CGEventRef other=pointer_event(type,CGPointMake(220,220),30000+right,
+                                       right ? kCGMouseButtonRight : kCGMouseButtonCenter);
+        hwm_pointer_sample_event(type,other);
+        assert(!hwm_plane_pick_event(type,other)); CFRelease(other);
+        assert(hwm_plane_replay_down && !hwm_plane_select_click && !hwm_plane_content_down);
+        assert(CGPointEqualToPoint(CGEventGetLocation(hwm_plane_replay_down),CGPointMake(200,200)));
+        assert(test_input); HWMPlanePickInput *cancel=test_input; test_input=NULL;
+        assert(cancel->dragged && cancel->generation==atomic_load(&hwm_click_replay_generation));
+        hwm_plane_pick_dispatch(cancel); free(cancel);
+        CFRelease(hwm_plane_replay_down); hwm_plane_replay_down=NULL;
+        hwm_plane_native_click_finish();
+        assert(hwm_click_history.interacted_window==windows[0].id);
+    }
+    selection_hit=NULL;
+}
+
 int main(void)
 {
     @autoreleasepool {
+        test_replayed_content_history_completes_or_cancels();
         test_delayed_drag_never_remaps_to_right_or_new_left();
         test_three_quick_presses_keep_independent_final_drags();
         test_terminal_point_stays_with_its_left_generation();
@@ -371,6 +544,9 @@ int main(void)
         test_queued_left_drag_keeps_its_event_point_after_right_down();
         test_queued_drag_uses_its_generation_after_next_left_down();
         test_rejected_other_button_drag_cannot_move_left_owner();
+        test_drag_carries_at_window_edge();
+        test_native_item_destination();
+    test_native_item_edge_pan();
         test_evicted_drag_generation_fails_closed();
         puts("plane input queue tests passed");
     }

@@ -362,8 +362,69 @@ static void test_popup_classification_and_cache(void)
     assert(queued_focus_window == 63);
 }
 
+static void test_late_popup_scan(void)
+{
+    popup_reset();
+    popup_add(404, 2, 2, false, false);
+    struct popup_snapshot old = { .pid = 404 };
+    popup_focus_read(&old);
+    assert(!popup_focus_cached_pid); // The reader did not touch the model.
+    g_process_manager.front_pid = 405;
+    popup_focus_publish(&old);
+    assert(!popup_focus_cached_pid);
+    g_process_manager.front_pid = 404;
+    popup_test_time += 20;
+    CFArrayRemoveAllValues(popup_window_info);
+    assert(!popup_focus_suppressed());
+    popup_focus_publish(&old);
+    assert(!popup_focus_cached && popup_focus_fresh(404));
+}
 int main(void)
 {
+    /* Delayed hover must obey the current mode, while a camera-rest focus
+     * remains valid in after-scroll mode. Disabled mode rejects both. */
+    assert(hwm_focus_hover_allowed(true, true, false));
+    assert(!hwm_focus_hover_allowed(true, false, false));
+    assert(hwm_focus_hover_allowed(true, false, true));
+    assert(!hwm_focus_hover_allowed(false, true, false));
+    assert(!hwm_focus_hover_allowed(false, false, true));
+    /* In-flight scans cannot publish across resets; new interest must get a
+     * new scan, including camera motion in after-scroll mode. */
+    HWMFocusScan scan={0}; HWMFocusScanResult result;
+    assert(hwm_focus_scan_request(&scan,10,true));
+    hwm_focus_scan_reset(&scan);
+    result=hwm_focus_scan_complete(&scan,10,false);
+    assert(!result.accept && !result.retry); /* pre-reset demand is gone */
+    assert(hwm_focus_scan_request(&scan,10,true));
+    hwm_focus_scan_reset(&scan);
+    assert(!hwm_focus_scan_request(&scan,10,true)); /* old scan still running */
+    result=hwm_focus_scan_complete(&scan,10,false);
+    assert(!result.accept && result.retry && result.motion);
+    assert(hwm_focus_scan_request(&scan,10,result.motion));
+    result=hwm_focus_scan_complete(&scan,10,false);
+    assert(result.accept && !result.retry && result.motion);
+    /* Slow scans must be retried, however often they happen. */
+    for(int i=0;i<3;i++) {
+        assert(hwm_focus_scan_request(&scan,10,true));
+        result=hwm_focus_scan_complete(&scan,10,true);
+        assert(!result.accept && result.retry && result.motion);
+    }
+    assert(hwm_focus_scan_request(&scan,10,true));
+    result=hwm_focus_scan_complete(&scan,11,false);
+    assert(!result.accept && !result.retry); /* front app changed */
+    assert(hwm_focus_scan_request(&scan,10,true));
+    assert(!hwm_focus_scan_request(&scan,11,true));
+    result=hwm_focus_scan_complete(&scan,11,false);
+    assert(!result.accept && result.retry && result.motion); /* newer front app */
+    assert(hwm_focus_scan_request(&scan,11,result.motion));
+    hwm_focus_scan_reset(&scan); /* input/menu/display cancels the retry */
+    result=hwm_focus_scan_complete(&scan,11,false);
+    assert(!result.accept && !result.retry);
+    assert(hwm_focus_pending_matches(42, 42, true, true));
+    assert(!hwm_focus_pending_matches(42, 43, true, true));
+    assert(!hwm_focus_pending_matches(42, 0, true, true));
+    assert(!hwm_focus_pending_matches(42, 42, false, true));
+    assert(!hwm_focus_pending_matches(42, 42, true, false));
     struct window custom_main={.id=99,.custom_role=true,.managed=true};
     assert(!popup_focus_is_transient(1,1,0,&custom_main));
     custom_main.managed=false;
@@ -375,6 +436,7 @@ int main(void)
         test_menu_identity_and_automatic_cancellation();
         test_nested_unmatched_and_stale_menus();
         test_popup_classification_and_cache();
+        test_late_popup_scan();
         menu_reset();
         if (popup_window_info) CFRelease(popup_window_info);
     }

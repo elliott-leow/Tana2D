@@ -115,6 +115,8 @@ void window_manager_center_mouse(struct window_manager *wm, struct window *windo
 bool window_manager_is_window_eligible(struct window *window);
 bool window_manager_should_manage_window(struct window *window);
 void window_manager_admit_settled_window(struct space_manager *sm, struct window_manager *wm, struct window *window, bool modal);
+void window_manager_arm_admission(struct window *window);
+void window_manager_reread_window(struct window_manager *wm, struct window *window, struct window_reread *reread);
 void window_manager_tile_window(struct window_manager *wm, struct window *window);
 void window_manager_move_window(struct window *window, float x, float y);
 void window_manager_resize_window(struct window *window, float width, float height);

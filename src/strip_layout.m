@@ -9,9 +9,6 @@ static float hwm_window_alpha(struct window *w)
     if(w->strip_rule_alpha>0) return w->strip_rule_alpha;
     return hwm_inactive_alpha<1 && w->id!=hwm_alpha_focus ? hwm_inactive_alpha : 1;
 }
-/* World x of the strip's right end. The camera's limit adds the screen inset
- * and shadow clearance so the empty-desktop stop really clears the last tile. */
-static double hwm_content_width;
 /* One compositor transaction for everything a frame changes. Mutators open
  * the batch only when they have something to submit; while a frame holds it,
  * nothing is presented until the frame has finished, so a window that is moved
@@ -39,16 +36,67 @@ static void hwm_batch_begin(void)
 {
     hwm_batch_begin_plane(); hwm_batch_require_updates();
 }
+/* Set when a helper batch failed. Alpha records travel in the same batch as
+ * transforms, and the window's own state (strip_offscreen) was updated when
+ * they were queued, so a dropped batch left a window transparent while the
+ * model said it was shown: nothing sends alpha again until that state next
+ * changes, so it stayed invisible at rest. The next good frame sends every
+ * window's alpha again (hwm_alpha_resync_flush). */
+static bool hwm_alpha_resync,hwm_transitions_live;
+// A final sample queued into a held frame is only confirmed when the
+// helper settles. Advancing the generation avoids a per-frame window walk.
+static uint64_t hwm_fade_delivery=1;
+static void hwm_fade_retry(struct window *w,double now);
+static const double HWMCloseDuration=.15;
+static int hwm_close_style; /* 1 slides the projected image while closing */
+
+/* A worker on a legacy helper can outlive an immediate hide. Keep the
+ * animation on our existing display clock instead, in the same transaction
+ * as the window. No worker, extra timer or additional bounds query. */
+static float hwm_fade_sample(struct window *w,double now)
+{
+    double t=fmax(0,fmin(1,(now-w->strip_fade_start)/w->strip_fade_duration));
+    return w->strip_fade_from+(w->strip_fade_to-w->strip_fade_from)*t;
+}
+static bool hwm_alpha_transition(struct window *w,float from,float to,double duration)
+{
+    w->strip_fade_delivery=0;
+    if(duration>0 && !w->strip_offscreen && !scripting_addition_ordered_fade_supported() &&
+       scripting_addition_plane_alpha_supported()) {
+        double now=hwm_now();
+        w->strip_fade_from=w->strip_fade_duration>0 ? hwm_fade_sample(w,now) : from;
+        w->strip_fade_to=to; w->strip_fade_start=now; w->strip_fade_duration=duration;
+        hwm_transitions_live=true; hwm_wake();
+        return true;
+    }
+    w->strip_fade_duration=0;
+    return scripting_addition_set_opacity(w->id,to,duration);
+}
+/* Visibility and close transactions own alpha until they reveal the window.
+ * A focus fade started here must never outlive an immediate reveal. */
+static void hwm_alpha_apply(struct window *w,bool restore)
+{
+    if(w->strip_offscreen || w->strip_close_pending || w->strip_close_ghost || w->strip_close_restore_at>0) return;
+    float current=w->strip_alpha>0 ? w->strip_alpha : 1;
+    float target=restore ? 1 : hwm_window_alpha(w);
+    if(fabsf(current-target)<.001f && !(restore && (w->strip_fade_duration!=0 || w->strip_fade_delivery==hwm_fade_delivery))) return;
+    if(hwm_alpha_transition(w,current,target,restore ? 0 : .16)) w->strip_alpha=target;
+    else hwm_alpha_resync=true;
+}
+static void hwm_visibility_batch_failed(void);
 static void hwm_batch_failed(void)
 {
-    hwm_backend_ok=false; ++hwm_move_failures;
+    hwm_backend_ok=false; ++hwm_move_failures; hwm_alpha_resync=true;
+    hwm_visibility_batch_failed();
     hwm_plane_border_batch_failed();
     hwm_plane_labels_batch_failed();
     // Queued commands updated caches before the helper acknowledged them.
     // Retain reset ownership, but retry every initialized plane transform.
     table_for(struct window *w,g_window_manager.window, {
         if(w->strip_initialized) w->strip_transform_dirty=true;
+        if(w->strip_fade_delivery==hwm_fade_delivery) hwm_fade_retry(w,hwm_now());
     })
+    ++hwm_fade_delivery;
 }
 /* deferred: a frame of transforms alone is handed to the helper without
  * waiting for its reply; the next event collects it (horizontal_event_settle). */
@@ -60,12 +108,12 @@ static void hwm_batch_present_as(bool deferred)
     hwm_batch_updates=false; hwm_batch_open=false;
     scripting_addition_batch_set_barrier(NULL);
 }
-static void hwm_batch_present(void) { hwm_batch_present_as(false); }
-static void hwm_batch_end(void)
+static void hwm_batch_end_as(bool deferred)
 {
     if(hwm_batch_depth>0) --hwm_batch_depth;
-    if(!hwm_batch_depth && !hwm_batch_hold && hwm_batch_open) hwm_batch_present();
+    if(!hwm_batch_depth && !hwm_batch_hold && hwm_batch_open) hwm_batch_present_as(deferred);
 }
+static void hwm_batch_end(void) { hwm_batch_end_as(false); }
 static void hwm_batch_release(void)
 {
     hwm_batch_hold=false;
@@ -79,35 +127,6 @@ static bool hwm_batch_settle(void)
         hwm_batch_failed();
         return false;
     }
-    return true;
-}
-/* A column about to leave the strip. Once layout has closed the hole the camera
- * follows by hstrip_close_shift, so the neighbours on both sides converge
- * instead of only the right-hand ones sliding left. */
-static struct { uint32_t id; double x, width, time; bool pending; } hwm_hole;
-static void hwm_hole_note(struct view *view,struct window *window)
-{
-    // A window already vacated for an animated close has had its hole closed.
-    if(!view || !window || window->strip_close_ghost || !window->strip_initialized || !view_find_window_node(view,window->id)) return;
-    uint64_t column=window->strip_column ? window->strip_column : window->id;
-    for(struct window_node *n=window_node_find_first_leaf(view->root);n;n=window_node_find_next_leaf(n)) for(int i=0;i<n->window_count;i++) {
-        struct window *other=window_manager_find_window(&g_window_manager,n->window_list[i]);
-        // A row leaving a stack frees height, not strip width.
-        if(other && other!=window && !window->strip_full_width && !other->strip_full_width &&
-           (other->strip_column ? other->strip_column : other->id)==column) return;
-    }
-    hwm_hole.id=window->id; hwm_hole.x=window->strip_world_x; hwm_hole.width=window->strip_width+view->window_gap;
-    hwm_hole.time=hwm_now(); hwm_hole.pending=true;
-}
-static bool hwm_hole_apply(struct view *view,double now)
-{
-    if(!hwm_hole.pending) return false;
-    struct window *leaving=window_manager_find_window(&g_window_manager,hwm_hole.id);
-    if(view_find_window_node(view,hwm_hole.id) && !(leaving && leaving->strip_close_ghost)) { if(now-hwm_hole.time>1) hwm_hole.pending=false; return false; }
-    hwm_hole.pending=false;
-    double offset=hwm_offset(view,now);
-    double shift=hstrip_close_shift(hwm_hole.x,hwm_hole.width,offset,hwm_bounds(view).size.width);
-    if(shift>0) hwm_scroll(view,fmax(0,offset-shift),true);
     return true;
 }
 /* Damping ratio for tile positions; below 1 overshoots. Sizes never bounce:
@@ -126,18 +145,16 @@ static double hwm_window_sample(double from,double target,double velocity,double
  * them. Windows of the other strips are simply further down the same desktop. */
 enum { HWM_SHELVES=9 };
 static int hwm_shelf;
-static double hwm_shelf_offsets[HWM_SHELVES], hwm_shelf_content[HWM_SHELVES];
-static double hwm_shelf_from, hwm_shelf_start=-100, hwm_shelf_held;
-static bool hwm_shelf_holding; // A finger has the vertical camera.
+static double hwm_shelf_offsets[HWM_SHELVES];
+static double hwm_shelf_from, hwm_shelf_start=-100;
 /* The same spring as a tile's own position, so a window carried from one
  * strip to another stays exactly where it is while the strips change under it. */
 static double hwm_shelf_camera(double now)
 {
-    if(hwm_shelf_holding) return hwm_shelf_held;
     double unused;
     return hwm_window_sample(hwm_shelf_from,hwm_shelf,0,fmax(0,now-hwm_shelf_start),hwm_window_zeta,&unused);
 }
-static bool hwm_shelf_moving(double now) { return hwm_shelf_holding || now-hwm_shelf_start<hwm_duration; }
+static bool hwm_shelf_moving(double now) { return now-hwm_shelf_start<hwm_duration; }
 /* How far below its own place a strip's windows are drawn. Once the strips
  * are at rest, those above the one in view are kept below it instead: nothing
  * can be seen of them either way, and applications misbehave when resized far
@@ -173,6 +190,9 @@ static __attribute__((unused)) size_t hwm_shelf_items(struct view *view, CGRect 
 }
 static void hwm_layout(struct view *view, bool animate)
 {
+#ifdef HWM_PLANE_GROUPS_H
+    hwm_snap_index_invalidate();
+#endif
     if (!view || view->layout!=VIEW_STRIP || !hwm_ready || hwm_paused) return;
     hwm_state_pending=true;
     CGRect bounds=hwm_bounds(view);
@@ -184,7 +204,6 @@ static void hwm_layout(struct view *view, bool animate)
     /* The former strip/column layout is deliberately no longer consulted here.
      * A managed window owns a point on the plane. Layout only initializes a
      * new point and retargets its animation; it never repacks neighbours. */
-    hwm_content_width=0;
     for (struct window_node *node=window_node_find_first_leaf(view->root);node;node=window_node_find_next_leaf(node)) for(int index=0;index<node->window_count;index++) {
         struct window *w=window_manager_find_window(&g_window_manager,node->window_list[index]);
         if(!w || w->strip_close_ghost) continue;
@@ -201,7 +220,11 @@ static void hwm_layout(struct view *view, bool animate)
                 w->strip_world_x=(source.origin.x-bounds.origin.x)/camera.scale+camera.x;
                 w->strip_world_y=(source.origin.y-bounds.origin.y)/camera.scale+camera.y;
             }
-            w->strip_width=fmax(160,source.size.width); w->strip_height=fmax(100,source.size.height);
+            // Explicit placement (including a late restore) already chose
+            // the requested size. Native bounds describe the starting frame.
+            if(!w->strip_placed) {
+                w->strip_width=fmax(160,source.size.width); w->strip_height=fmax(100,source.size.height);
+            }
             w->strip_shelf=0; w->strip_column=w->id;
         }
         if(!(w->strip_width>0)) w->strip_width=fmax(160,source.size.width);
@@ -215,13 +238,13 @@ static void hwm_layout(struct view *view, bool animate)
             hwm_window_sample(w->strip_from_width,w->strip_width,w->strip_vel_width,elapsed,1,&vw);
             hwm_window_sample(w->strip_from_height,w->strip_height,w->strip_vel_height,elapsed,1,&vh);
         }
-        double source_offset=w->strip_last_offset;
+        double source_offset=w->strip_initialized ? w->strip_last_offset : camera.x;
         /* The base frame was projected with this camera, not necessarily the
          * camera at a later layout request. Retaining it avoids a pan followed
          * by a resize/reflow jumping a tile along y. */
         double source_camera_y=w->strip_initialized ? w->strip_last_camera_y : camera.y;
         double source_shift=w->strip_last_shift;
-        double source_scale=w->strip_last_plane_scale>0 ? w->strip_last_plane_scale : 1;
+        double source_scale=w->strip_initialized && w->strip_last_plane_scale>0 ? w->strip_last_plane_scale : camera.scale;
         bool restoring_tab=false;
         if(animate && !CGRectIsNull(source) && source.size.width>0 && source.size.height>0) {
             w->strip_from_x=(source.origin.x-bounds.origin.x)/source_scale+source_offset;
@@ -241,6 +264,6 @@ static void hwm_layout(struct view *view, bool animate)
         if (!animate) { w->strip_from_x=w->strip_world_x; w->strip_from_y=w->strip_world_y; w->strip_from_width=w->strip_width; w->strip_from_height=w->strip_height; }
     }
     /* Removing a plane window leaves every other point and the camera alone. */
-    if(hwm_close_source && !view_find_window_node(view,hwm_close_source)) { hwm_close_source=0; hwm_close_time=now; }
+    if(hwm_close_source && view->sid==hwm_close_space && !view_find_window_node(view,hwm_close_source)) { hwm_close_source=0; hwm_close_time=now; }
     view_clear_flag(view,VIEW_IS_DIRTY); hwm_wake();
 }

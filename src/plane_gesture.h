@@ -5,16 +5,51 @@
 /* A phased scroll belongs to its first owner through the momentum tail.
  * A modifier change may stop motion, but can never hand half a stream to an
  * app or take an app's stream halfway through. Unphased wheels stand alone. */
-typedef struct { bool tracking,owned; } HWMPlaneScrollOwnership;
+typedef struct { bool tracking,owned,retired; } HWMPlaneScrollOwnership;
 static inline bool hwm_plane_scroll_claim(HWMPlaneScrollOwnership *s,int phase,int momentum,bool eligible)
 {
     if(!phase && !momentum) return eligible;
     if(phase&128) { *s=(HWMPlaneScrollOwnership){0}; return false; }
-    if(phase&1) { s->tracking=true; s->owned=eligible; }
+    if(phase&1) *s=(HWMPlaneScrollOwnership){.tracking=true,.owned=eligible};
     bool owned=s->tracking && s->owned;
     if((phase&8) || momentum==3) *s=(HWMPlaneScrollOwnership){0};
     return owned;
 }
+typedef enum { HWM_SCROLL_WHEEL,HWM_SCROLL_HELD,HWM_SCROLL_END,HWM_SCROLL_CANCEL } HWMScrollPanPhase;
+static inline HWMScrollPanPhase hwm_scroll_pan_phase(int phase,int momentum)
+{
+    if(phase&8) return HWM_SCROLL_CANCEL;
+    if(momentum) return momentum==3 ? HWM_SCROLL_END : HWM_SCROLL_HELD;
+    if(phase&4) return HWM_SCROLL_END;
+    return phase ? HWM_SCROLL_HELD : HWM_SCROLL_WHEEL;
+}
+
+/* After Fn is released, suppress movement but deliver the end of a
+ * gesture we already own. No part of its tail belongs to an application. */
+typedef enum { HWM_SCROLL_PASS,HWM_SCROLL_SUPPRESS,HWM_SCROLL_DELIVER,HWM_SCROLL_LIFT,HWM_SCROLL_ABORT } HWMScrollRoute;
+/* Called before fullscreen, pause, pinch and application UI pass-through.
+ * A claimed gesture interrupted by one of them must end in the model,
+ * and no part of its tail should reach the newly active application. */
+typedef struct { bool abort,consume; } HWMScrollRetirement;
+static inline HWMScrollRetirement hwm_scroll_retire(HWMPlaneScrollOwnership *s,int phase,int momentum,bool interrupted)
+{
+    bool owned=s->tracking && s->owned;
+    bool abort=owned && !s->retired && (interrupted || (phase&(1|128)));
+    if(phase&(1|128)) *s=(HWMPlaneScrollOwnership){0};
+    else if(owned && interrupted) s->retired=true;
+    bool suppress=s->retired && (phase || momentum);
+    if(suppress && ((phase&8) || momentum==3)) *s=(HWMPlaneScrollOwnership){0};
+    return (HWMScrollRetirement){abort,suppress};
+}
+static inline HWMScrollRoute hwm_scroll_route(HWMPlaneScrollOwnership *s,int phase,int momentum,bool eligible)
+{
+    if(!hwm_plane_scroll_claim(s,phase,momentum,eligible)) return HWM_SCROLL_PASS;
+    HWMScrollPanPhase state=hwm_scroll_pan_phase(phase,momentum);
+    if(state==HWM_SCROLL_CANCEL) return HWM_SCROLL_ABORT;
+    if(eligible) return HWM_SCROLL_DELIVER;
+    return state==HWM_SCROLL_END ? HWM_SCROLL_LIFT : HWM_SCROLL_SUPPRESS;
+}
+
 typedef struct { int id; double x,y; } HWMPlaneContact;
 typedef struct {
     bool active;

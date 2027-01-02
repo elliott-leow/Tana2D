@@ -76,8 +76,8 @@ static inline HWMPlaneCamera hwm_plane_camera_mix(HWMPlaneCamera from,HWMPlaneCa
  * whole points make slow motion advance in two-pixel steps. */
 #ifndef HWM_SURFACE_SCALE_DEFINED
 #define HWM_SURFACE_SCALE_DEFINED
-static double hwm_surface_scale=1;
-static inline double hwm_pixel(double v) { return round(v*hwm_surface_scale)/hwm_surface_scale; }
+static _Atomic double hwm_surface_scale=1;
+static inline double hwm_pixel(double v) { double scale=hwm_surface_scale; return round(v*scale)/scale; }
 #endif
 static inline double hwm_plane_project_physical(double world,double camera,double origin,double scale)
 {
@@ -151,10 +151,12 @@ static inline bool hwm_plane_reveal(HWMPlaneCamera camera,HWMPlaneRect world,HWM
     if(!isfinite(visible_w) || !isfinite(visible_h) ||
        !isfinite(camera.x+visible_w) || !isfinite(camera.y+visible_h)) return false;
     HWMPlaneCamera next=camera;
-    if(world.x<camera.x) next.x=world.x;
-    else if(world.x+world.width>camera.x+visible_w) next.x=world.x+world.width-visible_w;
-    if(world.y<camera.y) next.y=world.y;
-    else if(world.y+world.height>camera.y+visible_h) next.y=world.y+world.height-visible_h;
+    // For oversized windows the viewport may already fit inside the
+    // window. Revealing it again must not toggle between opposite edges.
+    double right=world.x+world.width-visible_w,bottom=world.y+world.height-visible_h;
+    if(!isfinite(right) || !isfinite(bottom)) return false;
+    next.x=fmax(fmin(world.x,right),fmin(camera.x,fmax(world.x,right)));
+    next.y=fmax(fmin(world.y,bottom),fmin(camera.y,fmax(world.y,bottom)));
     if(!hwm_plane_camera_valid(next)) return false;
     *out=next;
     return next.x!=camera.x || next.y!=camera.y;
@@ -172,25 +174,6 @@ static inline double hwm_plane_overlap_area(HWMPlaneRect a,HWMPlaneRect b)
     return fmax(0,fmin(a.x+a.width,b.x+b.width)-fmax(a.x,b.x))*
            fmax(0,fmin(a.y+a.height,b.y+b.height)-fmax(a.y,b.y));
 }
-static inline bool hwm_plane_snap_candidate_clear(HWMPlaneRect moving,HWMPlanePoint point,
-                                                  const HWMPlaneRect *neighbors,size_t count,size_t anchor)
-{
-    HWMPlaneRect candidate={point.x,point.y,moving.width,moving.height};
-    for(size_t i=0;i<count;i++) {
-        if(!hwm_plane_rect_valid(neighbors[i])) continue;
-        /* Windows already stacked with the chosen neighbor are not separate
-         * docking obstacles. Otherwise approaching that neighbor from outside
-         * would require overshooting its edge before the magnet could engage. */
-        if(i!=anchor && hwm_plane_rects_overlap(neighbors[i],neighbors[anchor])) continue;
-        /* An existing overlap must not disable docking that reduces it.
-         * Reject new or deeper overlap; do not move unrelated windows. */
-        double before=hwm_plane_overlap_area(moving,neighbors[i]);
-        double after=hwm_plane_overlap_area(candidate,neighbors[i]);
-        if(after>before+1e-8) return false;
-    }
-    return true;
-}
-
 typedef struct {
     HWMPlanePoint point;
     size_t neighbor;
@@ -245,14 +228,18 @@ static inline bool hwm_plane_snap_anchor_matches(HWMPlaneRect moving,const HWMPl
     return hwm_plane_snap_coordinate_equal(axis==0 ? point.x : point.y,target,extent,range);
 }
 
+static inline bool hwm_plane_snap_span_overlaps(HWMPlaneRect moving,HWMPlaneRect other,HWMPlanePoint point,int axis)
+{
+    return axis==0 ? point.y<other.y+other.height && point.y+moving.height>other.y
+                   : point.x<other.x+other.width && point.x+moving.width>other.x;
+}
+
 static inline bool hwm_plane_snap_contact_matches(HWMPlaneRect moving,const HWMPlaneRect *neighbors,
                                                   size_t count,size_t index,double gap,double range,
                                                   HWMPlanePoint point,int axis,int side)
 {
     if(!hwm_plane_snap_anchor_matches(moving,neighbors,count,index,gap,range,point,axis,side)) return false;
-    HWMPlaneRect other=neighbors[index];
-    return axis==0 ? point.y<other.y+other.height && point.y+moving.height>other.y
-                   : point.x<other.x+other.width && point.x+moving.width>other.x;
+    return hwm_plane_snap_span_overlaps(moving,neighbors[index],point,axis);
 }
 
 static inline size_t hwm_plane_snap_contact_count(HWMPlaneRect moving,const HWMPlaneRect *neighbors,
@@ -319,11 +306,12 @@ static inline void hwm_plane_snap_consider(HWMPlaneRect moving,const HWMPlaneRec
        fmax(fabs(candidate.x-moving.x),fabs(candidate.y-moving.y))>range ||
        !hwm_plane_snap_candidate_cache_add(cache,candidate) ||
        !hwm_plane_snap_candidate_clear_contacts(moving,candidate,neighbors,count,gap,range)) return;
-    size_t contacts=hwm_plane_snap_contact_count(moving,neighbors,count,gap,range,candidate);
+    size_t contacts=0;
     bool has_preferred=false,have_primary=false;
     size_t primary=0; int primary_axis=0,primary_side=0;
     for(size_t i=0;i<count;i++) for(int axis=0;axis<2;axis++) for(int side=0;side<2;side++) {
         if(!hwm_plane_snap_anchor_matches(moving,neighbors,count,i,gap,range,candidate,axis,side)) continue;
+        contacts+=hwm_plane_snap_span_overlaps(moving,neighbors[i],candidate,axis);
         bool match=preferred && preferred->neighbor==i && preferred->axis==axis && preferred->side==side;
         if(match || (!has_preferred && (!have_primary || axis<primary_axis ||
            (axis==primary_axis && (side<primary_side || (side==primary_side && i<primary)))))) {
@@ -342,7 +330,16 @@ static inline void hwm_plane_snap_consider(HWMPlaneRect moving,const HWMPlaneRec
     }
 }
 
-/* World-space geometry with a radial movement bound. Prefer the engaged edge
+/* Identical stacked rectangles generate identical single-axis and paired
+ * landings. Only skip generation: all peers still count in collision checks,
+ * scoring, primary selection and seams. The first copy can pair with a
+ * second copy, so the distinct-neighbour rule still holds. */
+static inline bool hwm_plane_snap_repeat(HWMPlaneRect r,const HWMPlaneRect *last)
+{
+    return last && r.x==last->x && r.y==last->y && r.width==last->width && r.height==last->height;
+}
+
+/* World-space geometry with a per-axis movement bound. Prefer the engaged edge
  * while it remains valid, so crossing a near-tie cannot flicker the preview. */
 static inline bool hwm_plane_snap_choose(HWMPlaneRect moving,const HWMPlaneRect *neighbors,
                                         size_t count,double gap,double range,
@@ -357,9 +354,12 @@ static inline bool hwm_plane_snap_choose(HWMPlaneRect moving,const HWMPlaneRect 
     /* Candidates are edge coordinates, never triples: one X and one Y edge
      * express a corner, a two-sided fit, or a natural four-contact landing.
      * Edges outside the small radial range never enter the paired scan. */
+    const HWMPlaneRect *last_x=NULL,*last_y=NULL;
     for(size_t xi=0;xi<count;xi++) for(int xs=0;xs<2;xs++) {
+        if(!xs && hwm_plane_snap_repeat(neighbors[xi],last_x)) break;
         double x=0;
         if(!hwm_plane_snap_edge_target(moving,neighbors[xi],0,xs,gap,range,&x)) continue;
+        last_x=&neighbors[xi];
         double a=neighbors[xi].y-moving.y;
         double b=neighbors[xi].y+neighbors[xi].height-moving.height-moving.y;
         double align=fabs(a)<=fabs(b) ? a : b;
@@ -381,8 +381,10 @@ static inline bool hwm_plane_snap_choose(HWMPlaneRect moving,const HWMPlaneRect 
     }
     /* A y-only proposal is still needed when no horizontal edge is near. */
     for(size_t yi=0;yi<count;yi++) for(int ys=0;ys<2;ys++) {
+        if(!ys && hwm_plane_snap_repeat(neighbors[yi],last_y)) break;
         double y=0;
         if(!hwm_plane_snap_edge_target(moving,neighbors[yi],1,ys,gap,range,&y)) continue;
+        last_y=&neighbors[yi];
         double a=neighbors[yi].x-moving.x;
         double b=neighbors[yi].x+neighbors[yi].width-moving.width-moving.x;
         double align=fabs(a)<=fabs(b) ? a : b;
@@ -505,36 +507,56 @@ static inline HWMPlanePoint hwm_plane_snap_neighbor(HWMPlaneRect moving,HWMPlane
  * of the screen) has not asked for anything: on each axis the depth the
  * pointer began at counts as none, and only going deeper pans. Leaving the
  * band clears that, so coming back pans as usual. */
+static inline double hwm_drop_camera_axis(double camera,double local,double scale,double start,double length,double viewport)
+{
+    double anchored=camera+local*(1/scale-1),end=start+length-viewport;
+    return fmax(fmin(start,end),fmin(fmax(start,end),anchored));
+}
 #define HWM_EDGE_PAN_BAND 44.0
 #define HWM_EDGE_PAN_DELAY .18
 #define HWM_EDGE_PAN_RAMP .25
 #define HWM_EDGE_PAN_SLOW 220.0
 #define HWM_EDGE_PAN_FAST 1500.0
-typedef struct { int side; double began; bool started; double floor_x,floor_y; } HWMPlaneEdgePan;
+static double hwm_edge_pan_delay=HWM_EDGE_PAN_DELAY, hwm_edge_pan_sensitivity=1;
+typedef struct { int side; double began; bool started; double floor_x,floor_y;
+                 double peak_x,peak_y; } HWMPlaneEdgePan;
 static inline double hwm_plane_edge_depth(double position,double low,double high,double band)
 {
     if(position<low+band) return -fmin(1,(low+band-position)/band);
     if(position>high-band) return fmin(1,(position-high+band)/band);
     return 0;
 }
+/* A large window can be half off screen with its grab point still near
+ * the middle. Count only new overhang on the side being pushed. Pulling
+ * back even a little brakes the carry without having to bring the whole
+ * window back first. The pointer band still owns the faster speeds. */
+static inline double hwm_plane_overhang(double start,double size,double low,double high,double travel,double *peak)
+{
+    double excess=travel>0 ? start+size+travel-fmax(high,start+size) : start+travel-fmin(low,start);
+    if(excess*travel<=0 || fabs(excess)<=24) { *peak=0; return 0; }
+    if(excess*(*peak)<0 || fabs(excess)>fabs(*peak)) *peak=excess;
+    if(fabs(*peak-excess)>8) return 0;
+    return copysign(fmin(.55,(fabs(excess)-24)/240),travel);
+}
 /* `display` is the whole display the plane is on (menu bar and Dock
  * included). A pointer past its edge is on another display: that edge
  * leads somewhere, a window is being carried there, and the camera does
  * not move that way. An invalid rect (the plain function) means no other
  * display is known. */
-static inline HWMPlanePoint hwm_plane_edge_pan_on(HWMPlaneEdgePan *state,HWMPlaneRect bounds,HWMPlaneRect display,
-                                                  HWMPlanePoint pointer,double now,double scale)
+static inline HWMPlanePoint hwm_plane_drag_pan(HWMPlaneEdgePan *state,HWMPlaneRect bounds,HWMPlaneRect display,
+                                                  HWMPlanePoint pointer,double now,double scale,
+                                                  HWMPlaneRect start,HWMPlanePoint press,bool carry)
 {
     const double band=HWM_EDGE_PAN_BAND;
     if(!state || !hwm_plane_rect_valid(bounds) || !isfinite(pointer.x) || !isfinite(pointer.y) ||
        !isfinite(now) || !isfinite(scale) || scale<=0) return (HWMPlanePoint){0,0};
     double x=hwm_plane_edge_depth(pointer.x,bounds.x,bounds.x+bounds.width,band);
     double y=hwm_plane_edge_depth(pointer.y,bounds.y,bounds.y+bounds.height,band);
-    if(hwm_plane_rect_valid(display)) {
-        if(pointer.x<display.x || pointer.x>=display.x+display.width) x=0;
-        if(pointer.y<display.y || pointer.y>=display.y+display.height) y=0;
+    if(!state->started) {
+        state->started=true;
+        state->floor_x=hwm_plane_edge_depth(press.x,bounds.x,bounds.x+bounds.width,band);
+        state->floor_y=hwm_plane_edge_depth(press.y,bounds.y,bounds.y+bounds.height,band);
     }
-    if(!state->started) { state->started=true; state->floor_x=x; state->floor_y=y; }
     // The floor lasts while the pointer stays on the side of the band it began in.
     if(x*state->floor_x<=0) state->floor_x=0;
     if(y*state->floor_y<=0) state->floor_y=0;
@@ -543,6 +565,16 @@ static inline HWMPlanePoint hwm_plane_edge_pan_on(HWMPlaneEdgePan *state,HWMPlan
      * away: 16 points of travel reached full speed. */
     if(state->floor_x) x=fabs(x)>fabs(state->floor_x) ? x-state->floor_x : 0;
     if(state->floor_y) y=fabs(y)>fabs(state->floor_y) ? y-state->floor_y : 0;
+    if(carry && hwm_plane_rect_valid(start)) {
+        double dx=hwm_plane_overhang(start.x,start.width,bounds.x,bounds.x+bounds.width,pointer.x-press.x,&state->peak_x);
+        double dy=hwm_plane_overhang(start.y,start.height,bounds.y,bounds.y+bounds.height,pointer.y-press.y,&state->peak_y);
+        if(fabs(dx)>fabs(x)) x=dx;
+        if(fabs(dy)>fabs(y)) y=dy;
+    }
+    if(hwm_plane_rect_valid(display)) {
+        if(pointer.x<display.x || pointer.x>=display.x+display.width) x=0;
+        if(pointer.y<display.y || pointer.y>=display.y+display.height) y=0;
+    }
     int sx=x<0?-1:x>0?1:0,sy=y<0?-1:y>0?1:0,side=sx+3*sy;
     int previous_y=(int)lround(state->side/3.0),previous_x=state->side-3*previous_y;
     /* The delay starts again only when the pan stops or turns back. Gaining
@@ -552,12 +584,17 @@ static inline HWMPlanePoint hwm_plane_edge_pan_on(HWMPlaneEdgePan *state,HWMPlan
     if(!side || !state->side || reversed || !isfinite(state->began)) state->began=now;
     state->side=side;
     double held=now-state->began;
-    if(!side || held<=HWM_EDGE_PAN_DELAY) return (HWMPlanePoint){0,0};
-    double ramp=fmin(1,(held-HWM_EDGE_PAN_DELAY)/HWM_EDGE_PAN_RAMP);
+    if(!side || held<=hwm_edge_pan_delay) return (HWMPlanePoint){0,0};
+    double ramp=fmin(1,(held-hwm_edge_pan_delay)/HWM_EDGE_PAN_RAMP);
     double depth=fmax(fabs(x),fabs(y));
-    double rate=(HWM_EDGE_PAN_SLOW+(HWM_EDGE_PAN_FAST-HWM_EDGE_PAN_SLOW)*depth*depth)*ramp/scale;
+    double rate=(HWM_EDGE_PAN_SLOW+(HWM_EDGE_PAN_FAST-HWM_EDGE_PAN_SLOW)*depth*depth)*ramp*hwm_edge_pan_sensitivity/scale;
     double length=hypot(x,y);
     return (HWMPlanePoint){x/length*rate,y/length*rate};
+}
+static inline HWMPlanePoint hwm_plane_edge_pan_on(HWMPlaneEdgePan *state,HWMPlaneRect bounds,HWMPlaneRect display,
+                                                  HWMPlanePoint pointer,double now,double scale)
+{
+    return hwm_plane_drag_pan(state,bounds,display,pointer,now,scale,(HWMPlaneRect){0},pointer,false);
 }
 static inline HWMPlanePoint hwm_plane_edge_pan(HWMPlaneEdgePan *state,HWMPlaneRect bounds,HWMPlanePoint pointer,double now,double scale)
 {
@@ -614,6 +651,19 @@ static inline bool hwm_focus_intent_sample(HWMFocusIntent *s,uint32_t window,dou
     hwm_focus_intent_note(s,x,y,now);
     if(s->window!=window) { s->window=window; s->entered=now; }
     return now-s->entered>=HWM_FOCUS_DWELL || hwm_focus_intent_speed(s,now)<=HWM_FOCUS_SETTLE_SPEED;
+}
+/* Always record speed, even while crossing the focused window. A delayed
+ * hit test is useful only if the pointer might hand focus to another window.
+ * Confirm a first sparse sample after rest before switching applications. */
+static inline double hwm_focus_intent_delay(HWMFocusIntent *s,uint32_t window,uint32_t focused,
+                                           double x,double y,double now,double last_focus)
+{
+    bool entered=s->window!=window;
+    bool settled=hwm_focus_intent_sample(s,window,x,y,now);
+    if(window==focused) return 0;
+    if(entered || !settled) return HWM_FOCUS_SETTLE+.004;
+    double wait=last_focus+HWM_FOCUS_INTERVAL-now;
+    return wait>0 ? wait+.002 : 0;
 }
 /* A check after the pointer went quiet: nothing new is noted. */
 static inline bool hwm_focus_intent_settled(const HWMFocusIntent *s,uint32_t window,double now)
@@ -721,6 +771,16 @@ static inline double hwm_plane_camera_launch(HWMPlaneCamera from,HWMPlaneCamera 
     return fmin(along,.8*hstrip_spring_omega(duration,1));
 }
 
+/* Explicit selection keeps the group's framing on axes where it fits.
+ * On a smaller display show the selected member, leaving even a very
+ * large window's title bar and controls within reach. */
+static inline HWMPlanePoint hwm_plane_explicit_camera(HWMPlaneRect group,HWMPlaneRect member,double width,double height)
+{
+    HWMPlaneRect x=group.width<=width ? group : member;
+    HWMPlaneRect y=group.height<=height ? group : member;
+    return (HWMPlanePoint){x.x-fmax(0,width-x.width)*.5,y.y-fmax(0,height-y.height)*.5};
+}
+
 /* Camera that centers a plane rectangle at 100%: centered horizontally and
  * vertically when it fits, top-aligned when taller than the viewport. A
  * rectangle wider than the viewport has no single centered view. */
@@ -766,7 +826,9 @@ static inline long hwm_plane_auto_center(HWMPlaneCamera start,HWMPlaneCamera end
     long best=-1; double nearest=radius;
     for(size_t i=0;i<count;i++) {
         double distance=hypot(targets[i].x-end.x,targets[i].y-end.y);
-        if(!isfinite(distance) || distance<.5 || distance>=nearest ||
+        // A perfect landing wins even when another center falls within reach.
+        if(distance<.5) return -1;
+        if(!isfinite(distance) || distance>=nearest ||
            !hwm_plane_center_approached(start,end,targets[i],distance)) continue;
         nearest=distance; best=(long)i;
     }

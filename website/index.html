@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Tana2D — An infinite desktop for Mac</title>
+  <meta name="description" content="Pan and zoom between your Mac windows on an infinite desktop. Download the Tana2D preview for macOS 14 or later.">
+  <meta name="theme-color" content="#f8f9fb">
+  <meta property="og:title" content="Tana2D">
+  <meta property="og:description" content="An infinite desktop for Mac.">
+  <meta property="og:type" content="website">
+  <link rel="icon" href="./assets/tana2d.png">
+  <link rel="stylesheet" href="./site.css">
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
+    <symbol id="apple" viewBox="0 0 24 24">
+      <path fill="currentColor" stroke="none" d="M17.05 12.63c-.03-2.76 2.26-4.1 2.36-4.17-1.3-1.9-3.33-2.16-4.05-2.19-1.72-.18-3.34 1.01-4.21 1.01-.86 0-2.2-.99-3.62-.96-1.86.03-3.57 1.08-4.53 2.74-1.93 3.35-.49 8.3 1.4 11.02.92 1.33 2.02 2.83 3.47 2.78 1.39-.05 1.92-.9 3.62-.9s2.18.9 3.65.88c1.5-.03 2.45-1.36 3.37-2.7a12 12 0 0 0 1.52-3.12c-.04-.02-2.95-1.13-2.98-4.39zM14.23 4.46c.77-.93 1.29-2.23 1.15-3.51-1.11.04-2.46.74-3.26 1.67-.71.82-1.34 2.13-1.17 3.38 1.24.1 2.51-.63 3.28-1.54z" transform="translate(.8)"/>
+    </symbol>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M6 18 18 6M6 6h12v12"/></symbol>
+    <symbol id="book" viewBox="0 0 24 24"><path d="M12 6.2Q7.7 3 2 4.7v14q5.7-1.7 10 1.5 4.3-3.2 10-1.5v-14Q16.3 3 12 6.2Zm0 0v14"/></symbol>
+    <symbol id="github" viewBox="0 0 24 24">
+      <path fill="currentColor" stroke="none" d="M12 .7a11.6 11.6 0 0 0-3.67 22.6c.58.1.79-.25.79-.56v-2.16c-3.23.7-3.91-1.37-3.91-1.37-.53-1.34-1.29-1.7-1.29-1.7-1.05-.72.08-.71.08-.71 1.17.08 1.78 1.2 1.78 1.2 1.04 1.77 2.72 1.26 3.39.96.11-.75.41-1.26.74-1.55-2.58-.29-5.29-1.29-5.29-5.74 0-1.27.45-2.3 1.2-3.12-.12-.3-.52-1.48.12-3.08 0 0 .98-.31 3.2 1.2a11.1 11.1 0 0 1 5.82 0c2.22-1.51 3.19-1.2 3.19-1.2.64 1.6.24 2.78.12 3.08a4.5 4.5 0 0 1 1.2 3.12c0 4.46-2.72 5.44-5.31 5.73.42.36.79 1.07.79 2.15v3.19c0 .31.21.67.8.56A11.6 11.6 0 0 0 12 .7Z"/>
+    </symbol>
+    <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></symbol>
+  </svg>
+
+  <main>
+    <div id="desktop" aria-hidden="true">
+      <div id="canvas">
+        <div class="window mountains">
+          <div class="bar"><i></i>Alps.jpg</div>
+          <img src="./assets/mountains.webp" alt="" draggable="false">
+        </div>
+        <div class="window sketch">
+          <div class="bar"><i></i>Sketch</div>
+          <img src="./assets/orbit.svg" alt="" draggable="false">
+        </div>
+        <div class="window editor">
+          <div class="bar"><i></i>Workspace.swift</div>
+          <pre><code><b>import</b> SwiftUI
+
+<b>struct</b> <em>Workspace</em>: <em>View</em> {
+    <b>var</b> body: <b>some</b> <em>View</em> {
+        <em>Canvas</em> { context, size <b>in</b>
+            <span>// Room to explore</span>
+            <u>draw</u>(windows)
+        }
+    }
+}</code></pre>
+        </div>
+        <div class="window poppy">
+          <div class="bar"><i></i>Poppy.jpg</div>
+          <img src="./assets/poppy.webp" alt="" draggable="false">
+        </div>
+      </div>
+    </div>
+
+    <section class="hero" aria-labelledby="name">
+      <img class="icon" src="./assets/tana2d.png" width="128" height="128" alt="" draggable="false">
+      <h1 id="name">Tana2D</h1>
+      <p class="tagline">An infinite desktop for Mac.</p>
+      <a class="primary" id="get" href="#install" aria-haspopup="dialog">
+        <svg aria-hidden="true"><use href="#apple"/></svg>Download for Mac
+      </a>
+      <p class="meta">v0.7.0 Preview <span>·</span> macOS 14+</p>
+    </section>
+
+    <footer>
+      <a href="https://github.com/elliott-leow/Tana2D/blob/d2030a14ce80a6b5fa43b016e46af33be73d6f11/docs/INSTALL.md" target="_blank" rel="noopener">
+        <svg aria-hidden="true"><use href="#book"/></svg>Setup guide
+      </a>
+      <div class="tools" role="group" aria-label="Interactive desktop" hidden>
+        <button id="out" aria-label="Zoom out" title="Zoom out"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
+        <button id="scale" aria-label="Actual size" title="Actual size">100%</button>
+        <button id="in" aria-label="Zoom in" title="Zoom in"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></svg></button>
+        <span class="divider"></span>
+        <button id="reset" aria-label="Reset desktop" title="Reset desktop"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 .8 6.2M4 4v6h6"/></svg></button>
+      </div>
+      <a href="https://github.com/elliott-leow/Tana2D/tree/fix/default-float-rejoin" target="_blank" rel="noopener">
+        <svg aria-hidden="true"><use href="#github"/></svg>GitHub
+      </a>
+    </footer>
+  </main>
+  <dialog id="install" aria-labelledby="install-title">
+    <div class="sheet">
+      <a href="#" class="close" aria-label="Close" autofocus><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></a>
+      <img src="./assets/tana2d.png" alt="" width="68" height="68">
+      <h2 id="install-title">Install Tana2D</h2>
+      <p id="steps">Open the disk image, drag Tana2D to Applications, then open the app.</p>
+      <p id="build" hidden>With Xcode Command Line Tools installed, unzip the source and run <code>./scripts/install.sh</code> from that folder in Terminal.</p>
+      <div class="notice">
+        <strong id="warning">Unnotarized preview</strong>
+        <p><span id="block">macOS may block this build. </span>Setup requires Accessibility, admin approval and reduced System Integrity Protection in Recovery.</p>
+      </div>
+      <a id="disk" class="primary" href="./Tana2D-0.7.0.dmg" download>
+        <svg aria-hidden="true"><use href="#download"/></svg>Download .dmg
+      </a>
+      <a class="primary" id="source" href="https://codeload.github.com/elliott-leow/Tana2D/zip/d2030a14ce80a6b5fa43b016e46af33be73d6f11" hidden>
+        <svg aria-hidden="true"><use href="#download"/></svg>Download source
+      </a>
+      <div class="details">
+        <a href="https://github.com/elliott-leow/Tana2D/blob/d2030a14ce80a6b5fa43b016e46af33be73d6f11/docs/INSTALL.md" target="_blank" rel="noopener">Setup guide<svg aria-hidden="true"><use href="#arrow"/></svg></a>
+        <a href="https://github.com/elliott-leow/Tana2D/blob/d2030a14ce80a6b5fa43b016e46af33be73d6f11/docs/INSTALL.md#build-from-source" id="switch" target="_blank" rel="noopener">Build from source</a>
+      </div>
+    </div>
+  </dialog>
+</body>
+</html>

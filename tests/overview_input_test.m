@@ -61,6 +61,14 @@ int main(void)
         assert([[card accessibilityLabel] isEqual:@"Window"]);
         assert([view accessibilityChildren].count==2U);
 
+        /* A retained accessibility card must not target a replacement card. */
+        selected=0U; begin(overview,&selected,&cancelled);
+        view=[overview valueForKey:@"_view"]; card=[[[view accessibilityChildren] objectAtIndex:0] retain];
+        NSArray *reordered=@[test_windows()[1],test_windows()[0],test_windows()[2]];
+        [overview updateWindows:reordered];
+        assert(![card accessibilityPerformPress] && selected==0U);
+        [card release];
+
         /* Search matches title and app names without regard to case. */
         selected=0U; begin(overview,&selected,&cancelled);
         type(overview,@"pRoJeCt");
@@ -70,6 +78,30 @@ int main(void)
         type(overview,@"fIgMa");
         assert([overview keyCode:36 characters:@"\r" modifiers:0]);
         assert(selected==12U);
+
+        /* A title arriving after search must not leave a hidden card selected. */
+        selected=0U; begin(overview,&selected,&cancelled);
+        type(overview,@"project");
+        [overview setTitle:@"Renamed" forWindow:11U];
+        assert([overview keyCode:36 characters:@"\r" modifiers:0]);
+        assert(selected==0U);
+
+        /* Delete removes one user-perceived character, including surrogate pairs. */
+        selected=0U; begin(overview,&selected,&cancelled);
+        assert([overview keyCode:0 characters:@"😀" modifiers:0]);
+        assert([overview keyCode:51 characters:@"\x7f" modifiers:0]);
+        assert([[overview valueForKey:@"_query"] length]==0U);
+
+        /* Return while carrying a card must not activate it mid-drag. */
+        selected=0U; begin(overview,&selected,&cancelled);
+        [overview setDragHandler:^(uint32_t wid, int phase, NSPoint point) { (void)wid; (void)phase; (void)point; }];
+        [overview setProgress:1.0];
+        [overview pressAt:NSMakePoint(50,50)];
+        [overview dragAt:NSMakePoint(70,50)];
+        assert([overview keyCode:36 characters:@"\r" modifiers:0]);
+        assert(selected==0U);
+        [overview keyCode:53 characters:@"\033" modifiers:0];
+        [overview setDragHandler:nil];
 
         /* Arrow navigation applies to the filtered order. */
         selected=0U; begin(overview,&selected,&cancelled);

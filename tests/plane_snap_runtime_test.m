@@ -361,10 +361,104 @@ static void test_magnet_eases_onto_landing(void)
     hwm_drag_release(&view,moving);
 }
 
+static void test_spatial_index_rebuilds_after_peer_moves(void)
+{
+    snap_scene(1,6);
+    struct window *moving=&windows[0]; HWMDragSnap snap;
+    windows[1].strip_world_x=500;
+    assert(!hwm_drag_snap_proposal_at(&view,moving,CGPointMake(194,100),&snap));
+    windows[1].strip_world_x=300;
+    hwm_snap_index_invalidate();
+    assert(hwm_drag_snap_proposal_at(&view,moving,CGPointMake(194,100),&snap));
+    assert(snap.peer==windows[1].id && snap.point.x==188);
+}
+
+static void test_confirmed_native_snap_commits_on_release(bool delayed)
+{
+    snap_scene(1,6);
+    struct window *w=&windows[0];
+    hwm_drag_native=hwm_drag_native_moved=hwm_drag_native_projected=true;
+    hwm_drag_scale=1;
+    actual[0]=w->frame=CGRectMake(206,151,100,100);
+    assert(hwm_drag_submit_plane(&view,w,CGPointMake(194,100)));
+    assert(hwm_snap_neighbor==windows[1].id && hwm_snap_point.x==188);
+    atomic_store(&hwm_drag_release_pending,true);
+    presentation_unavailable=delayed;
+    hwm_drag_release(&view,w);
+    if(delayed) {
+        assert(hwm_drag_native_finishing && !test_haptic_commits);
+        presentation_unavailable=false;
+        clock_now+=1.0/60;
+        hwm_drag_native_finish_tick(&view,w,clock_now);
+    }
+    assert(!hwm_drag_native_finishing && !hwm_drag_window && test_haptic_commits==1);
+    assert(w->strip_world_x==188 && w->strip_world_y==100);
+    hwm_drag_native_projected=false;
+}
+
+static void test_sliding_keeps_up_with_pointer(void)
+{
+    for(int vertical=0;vertical<2;vertical++) {
+        snap_scene(1,6); hwm_motion_scale=1; hwm_snap_ease_reset();
+        struct window *moving=&windows[0];
+        if(!vertical) { windows[1].strip_world_x=100; windows[1].strip_world_y=300; }
+        for(int i=0;i<12;i++) {
+            double along=120+4*i;
+            CGPoint raw=vertical ? CGPointMake(194,along) : CGPointMake(along,194);
+            clock_now+=1.0/120;
+            assert(hwm_drag_submit_plane(&view,moving,raw));
+            assert(hwm_snap_contact_count==1);
+            assert((vertical ? moving->strip_world_y : moving->strip_world_x)==along);
+        }
+        assert((vertical ? moving->strip_world_x : moving->strip_world_y)==188);
+        hwm_drag_release(&view,moving);
+    }
+    hwm_motion_scale=0;
+}
+
+static void test_snap_speed_tracks_pointer_during_camera_pan(void)
+{
+    snap_scene(1,6);
+    HWMDragSnap snap;
+    (void)hwm_drag_snap_proposal_at(&view,&windows[0],CGPointMake(160,100),&snap);
+    clock_now+=.01;
+    view.strip_offset=30; /* Pointer travels four screen points, not 34. */
+    assert(hwm_drag_snap_proposal_at(&view,&windows[0],CGPointMake(194,100),&snap));
+    assert(snap.point.x==188);
+    snap_scene(1,6);
+    (void)hwm_drag_snap_proposal_at(&view,&windows[0],CGPointMake(194,100),&snap);
+    clock_now+=.01;
+    view.strip_offset=30; /* Same world point moved rapidly on screen. */
+    assert(!hwm_drag_snap_proposal_at(&view,&windows[0],CGPointMake(194,100),&snap));
+}
+
+static void test_snap_speed_samples_while_modifier_is_held(void)
+{
+    snap_scene(1,6);
+    HWMDragSnap snap;
+    (void)hwm_drag_snap_proposal_at(&view,&windows[0],CGPointMake(100,100),&snap);
+    hwm_snap_free=true;
+    clock_now+=.01; assert(!hwm_drag_snap_proposal_at(&view,&windows[0],CGPointMake(194,100),&snap));
+    clock_now+=.01; assert(!hwm_drag_snap_proposal_at(&view,&windows[0],CGPointMake(194,100),&snap));
+    hwm_snap_free=false; clock_now+=.01;
+    assert(hwm_drag_snap_proposal_at(&view,&windows[0],CGPointMake(194,100),&snap));
+}
+
+static void test_destroying_neighbor_without_application(void)
+{
+    snap_scene(1,6);
+    windows[1].application=NULL; /* App teardown can detach the application before the window is removed. */
+    HWMDragSnap snap;
+    assert(!hwm_drag_snap_proposal_at(&view,&windows[0],CGPointMake(194,100),&snap));
+}
+
 int main(void)
 {
     hwm_motion_scale=0; // These check where the magnet places, not how it gets there.
     test_magnet_eases_onto_landing();
+    test_sliding_keeps_up_with_pointer();
+    test_confirmed_native_snap_commits_on_release(false);
+    test_confirmed_native_snap_commits_on_release(true);
     @autoreleasepool {
         test_held_magnet_releases_without_accumulating();
         test_held_drag_and_preview_target();
@@ -378,6 +472,10 @@ int main(void)
         test_release_hysteresis_holds_then_lets_go();
         test_every_contact_gets_a_seam();
         test_command_places_freely();
+        test_spatial_index_rebuilds_after_peer_moves();
+        test_destroying_neighbor_without_application();
+        test_snap_speed_tracks_pointer_during_camera_pan();
+        test_snap_speed_samples_while_modifier_is_held();
         puts("plane snap runtime tests passed");
     }
     return 0;

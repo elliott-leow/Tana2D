@@ -33,6 +33,7 @@ bool scripting_addition_set_plane_transform_xy(uint32_t wid, double x, double y,
 bool scripting_addition_plane_supported(void);
 bool scripting_addition_plane_native_supported(void);
 bool scripting_addition_plane_alpha_supported(void);
+bool scripting_addition_ordered_fade_supported(void);
 bool scripting_addition_set_plane_native(uint32_t wid, double x, double y);
 bool scripting_addition_plane_document_supported(void);
 bool scripting_addition_set_document(uint32_t wid, bool document);

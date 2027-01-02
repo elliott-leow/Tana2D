@@ -35,13 +35,15 @@ void window_manager_query_windows_for_spaces(FILE *rsp, uint64_t *space_list, in
 {
     TIME_FUNCTION;
 
+    struct window_query query = {0};
     int window_count = 0;
     uint32_t *window_list = space_window_list_for_connection(space_list, space_count, 0, &window_count, true);
 
     fprintf(rsp, "[");
     for (int i = 0; i < window_count; ++i) {
         struct window *window = window_manager_find_window(&g_window_manager, window_list[i]);
-        if (window) window_serialize(rsp, window, flags); else window_nonax_serialize(rsp, window_list[i], flags);
+        if (window) window_serialize_with_query(rsp, window, flags, &query);
+        else window_nonax_serialize(rsp, window_list[i], flags, &query);
         if (i < window_count - 1) fprintf(rsp, ",");
     }
     fprintf(rsp, "]\n");
@@ -147,7 +149,7 @@ void window_manager_apply_rule_effects_to_window(struct space_manager *sm, struc
         window_manager_set_opacity(wm, window, effects->opacity);
     }
 
-    if (effects->fullscreen == RULE_PROP_ON) {
+    if (window->ref && effects->fullscreen == RULE_PROP_ON) {
         AXUIElementSetAttributeValue(window->ref, kAXFullscreenAttribute, kCFBooleanTrue);
         window_set_rule_flag(window, WINDOW_RULE_FULLSCREEN);
     }
@@ -214,14 +216,8 @@ void window_manager_apply_rules_to_window(struct space_manager *sm, struct windo
 
 void window_manager_set_focus_follows_mouse(struct window_manager *wm, enum ffm_mode mode)
 {
-    mouse_handler_end(&g_mouse_state);
-
-    if (mode == FFM_DISABLED) {
-        mouse_handler_begin(&g_mouse_state, MOUSE_EVENT_MASK);
-    } else {
-        mouse_handler_begin(&g_mouse_state, MOUSE_EVENT_MASK_FFM);
-    }
-
+    // MOUSE_EVENT_MASK already includes movement for monitor crossings.
+    // Recreating the tap here loses events and can split a down/up pair.
     wm->ffm_mode = mode;
 }
 
@@ -400,6 +396,7 @@ enum window_op_error window_manager_resize_window_relative(struct window_manager
 
 void window_manager_move_window(struct window *window, float x, float y)
 {
+    if (!window->ref) return;
     CGPoint position = CGPointMake(x, y);
     CFTypeRef position_ref = AXValueCreate(kAXValueTypeCGPoint, (void *) &position);
     if (!position_ref) return;
@@ -410,6 +407,7 @@ void window_manager_move_window(struct window *window, float x, float y)
 
 void window_manager_resize_window(struct window *window, float width, float height)
 {
+    if (!window->ref) return;
     CGSize size = CGSizeMake(width, height);
     CFTypeRef size_ref = AXValueCreate(kAXValueTypeCGSize, (void *) &size);
     if (!size_ref) return;
@@ -715,6 +713,7 @@ void window_manager_animate_window(struct window_capture capture)
 
 void window_manager_set_window_frame(struct window *window, float x, float y, float width, float height)
 {
+    if (!window->ref) return;
     //
     // NOTE(asmvik): Attempting to check the window frame cache to prevent unnecessary movement and resize calls to the AX API
     // is not reliable because it is possible to perform operations that should be applied, at a higher rate than the AX API events
@@ -938,11 +937,13 @@ struct window *window_manager_find_window_at_point_filtering_window(struct windo
     if (g_connection == window_cid &&
         (SLSFindWindowAndOwner(g_connection, window_id, -1, 0, &point, &window_point, &window_id, &window_cid) != kCGErrorSuccess || !window_id)) return NULL;
 
-    if (window_manager_window_connection_is_jankyborders(window_cid)) {
-        if (SLSFindWindowAndOwner(g_connection, window_id, -1, 0, &point, &window_point, &window_id, &window_cid) != kCGErrorSuccess || !window_id) return NULL;
-        if (g_connection == window_cid &&
-            (SLSFindWindowAndOwner(g_connection, window_id, -1, 0, &point, &window_point, &window_id, &window_cid) != kCGErrorSuccess || !window_id)) return NULL;
-    }
+    // A window tracked here is an application's, never a JankyBorders border:
+    // that check is a WindowServer round trip and a process lookup.
+    struct window *window = window_manager_find_window(wm, window_id);
+    if (window || !window_manager_window_connection_is_jankyborders(window_cid)) return window;
+    if (SLSFindWindowAndOwner(g_connection, window_id, -1, 0, &point, &window_point, &window_id, &window_cid) != kCGErrorSuccess || !window_id) return NULL;
+    if (g_connection == window_cid &&
+        (SLSFindWindowAndOwner(g_connection, window_id, -1, 0, &point, &window_point, &window_id, &window_cid) != kCGErrorSuccess || !window_id)) return NULL;
 
     return window_manager_find_window(wm, window_id);
 }
@@ -957,11 +958,13 @@ struct window *window_manager_find_window_at_point(struct window_manager *wm, CG
     if (g_connection == window_cid &&
         (SLSFindWindowAndOwner(g_connection, window_id, -1, 0, &point, &window_point, &window_id, &window_cid) != kCGErrorSuccess || !window_id)) return NULL;
 
-    if (window_manager_window_connection_is_jankyborders(window_cid)) {
-        if (SLSFindWindowAndOwner(g_connection, window_id, -1, 0, &point, &window_point, &window_id, &window_cid) != kCGErrorSuccess || !window_id) return NULL;
-        if (g_connection == window_cid &&
-            (SLSFindWindowAndOwner(g_connection, window_id, -1, 0, &point, &window_point, &window_id, &window_cid) != kCGErrorSuccess || !window_id)) return NULL;
-    }
+    // A window tracked here is an application's, never a JankyBorders border:
+    // that check is a WindowServer round trip and a process lookup.
+    struct window *window = window_manager_find_window(wm, window_id);
+    if (window || !window_manager_window_connection_is_jankyborders(window_cid)) return window;
+    if (SLSFindWindowAndOwner(g_connection, window_id, -1, 0, &point, &window_point, &window_id, &window_cid) != kCGErrorSuccess || !window_id) return NULL;
+    if (g_connection == window_cid &&
+        (SLSFindWindowAndOwner(g_connection, window_id, -1, 0, &point, &window_point, &window_id, &window_cid) != kCGErrorSuccess || !window_id)) return NULL;
 
     return window_manager_find_window(wm, window_id);
 }
@@ -1259,6 +1262,10 @@ struct window *window_manager_find_second_cousin_for_managed_window(struct windo
 
 static void window_manager_make_key_window(ProcessSerialNumber *window_psn, uint32_t window_id)
 {
+    // In Mouse Mode, rely on the activation and focus calls at the call
+    // sites. These legacy records reach AppKit as a second mouse click
+    // with NaN coordinates, even when selecting the already active window.
+    if (horizontal_mouse_mode()) return;
     uint8_t event_bytes[0xf8];
     //
     // :SynthesizedEvent
@@ -1283,14 +1290,15 @@ static void window_manager_make_key_window(ProcessSerialNumber *window_psn, uint
 }
 
 static _Atomic uint64_t window_manager_hover_epoch;
-static void window_manager_focus_window_immediate(ProcessSerialNumber *window_psn, uint32_t window_id, AXUIElementRef ref)
+static void window_manager_focus_window_immediate(pid_t pid, uint32_t window_id, AXUIElementRef ref)
 {
     // AX focus reaches AppKit's actual key window. Old private key records can
     // arrive as invalid mouse events on newer macOS. Keep AX off the renderer,
     // and supersede queued work when the pointer moves to another window.
+    // The pid is the application's own (GetProcessPID asked the Process
+    // Manager for it again on every hover handoff).
     (void)window_id;
     uint64_t epoch=atomic_fetch_add(&window_manager_hover_epoch,1)+1;
-    pid_t pid=0;GetProcessPID(window_psn,&pid);
     if(!ref || !pid)return;
     CFRetain(ref);
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE,0),^{ @autoreleasepool {
@@ -1337,6 +1345,22 @@ void window_manager_focus_window_without_raise(ProcessSerialNumber *window_psn, 
     window_manager_make_key_window(window_psn, window_id);
 }
 
+/* No AX focus notification will follow a switch between two recovered
+ * Firefox windows within one process. Record the handoff only on success.
+ * WINDOW_FOCUSED checks the foreground process again before applying it. */
+static void window_manager_focus_recovered(struct window *w, bool raise)
+{
+    if (!w || !w->application || !w->id_ptr) return;
+    atomic_fetch_add(&window_manager_hover_epoch, 1);
+    ProcessSerialNumber psn = w->application->psn;
+    bool same_app = application_is_frontmost(w->application);
+    if (_SLPSSetFrontProcessWithOptions(&psn, w->id, kCPSUserGenerated) != kCGErrorSuccess) return;
+    window_manager_make_key_window(&psn, w->id);
+    if (raise && !scripting_addition_order_window(w->id, 1, 0)) return;
+    if (same_app && w->id != g_window_manager.focused_window_id)
+        event_loop_post(&g_event_loop, WINDOW_FOCUSED, (void *)(intptr_t)w->id, 0);
+}
+
 void window_manager_focus_window_with_raise(ProcessSerialNumber *window_psn, uint32_t window_id, AXUIElementRef window_ref)
 {
     TIME_FUNCTION;
@@ -1350,7 +1374,11 @@ void window_manager_focus_window_with_raise(ProcessSerialNumber *window_psn, uin
     static dispatch_queue_t focus_queue; static dispatch_once_t focus_once;
     dispatch_once(&focus_once, ^{ focus_queue = dispatch_queue_create("tana.focus", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0)); });
     ProcessSerialNumber psn = *window_psn;
-    if (!window_ref) return;
+    struct window *target = window_manager_find_window(&g_window_manager, window_id);
+    if (!window_ref || (target && target->application && target->application->firefox_ax_unavailable)) {
+        window_manager_focus_recovered(target, true);
+        return;
+    }
     CFRetain(window_ref);
     dispatch_async(focus_queue, ^{
         ProcessSerialNumber target_psn = psn;
@@ -1499,8 +1527,8 @@ struct window *window_manager_create_and_add_window(struct space_manager *sm, st
     if (!observed) {
         debug("%s: could not observe %s %d\n", __FUNCTION__, window->application->name, window->id);
         window_manager_remove_lost_focused_event(wm, window->id);
-        window_unobserve(window);
-        window_destroy(window);
+        // Parked, not freed, while a registration may still name it.
+        window_release(window);
         return NULL;
     }
 
@@ -1545,11 +1573,18 @@ struct window *window_manager_create_and_add_window(struct space_manager *sm, st
             }
 
             if (window_manager_should_float_by_default(window)) {
+                // Decided on what the window is as it appears, which its
+                // application may still change: looked at again (admit_float).
+                // A rule's float is the rule's.
+                if (!window_check_flag(window, WINDOW_FLOAT)) window->admit_float = window_manager_may_settle_as_plane_window(window);
                 window_set_flag(window, WINDOW_FLOAT);
             }
         } else {
             debug("%s ignoring incorrectly marked window %s %d\n", __FUNCTION__, window->application->name, window->id);
             window_set_flag(window, WINDOW_FLOAT);
+            // A custom-role window raised as it appeared, or one whose
+            // application did not say what it is: looked at again.
+            window->admit_float = window_manager_may_settle_as_plane_window(window);
 
             //
             // NOTE(asmvik): Print window information when debug_output is enabled.
@@ -1643,6 +1678,32 @@ static uint32_t *window_manager_existing_application_window_list(struct applicat
     return space_list ? space_window_list_for_connection(space_list, space_count, application ? application->connection : 0, window_count, true) : NULL;
 }
 
+#include "../../../src/firefox_recovery.h"
+/* Called only with a document candidate from the normal desktop list.
+ * Never manufacture a window AX reference. WindowServer can place the
+ * existing surface, but resizing and AX actions wait for a real element. */
+static struct window *window_manager_recover_firefox(struct window_manager *wm,struct application *app,uint32_t wid)
+{
+    if(!app || !app->firefox_ax_unavailable || window_manager_find_window(wm,wid)) return NULL;
+    int owner=0,level=0; pid_t pid=0; CGRect frame=CGRectNull;
+    if(SLSGetWindowOwner(g_connection,wid,&owner)!=kCGErrorSuccess ||
+       SLSConnectionGetPID(owner,&pid)!=kCGErrorSuccess || pid!=app->pid ||
+       SLSGetWindowLevel(g_connection,wid,&level)!=kCGErrorSuccess ||
+       SLSGetWindowBounds(g_connection,wid,&frame)!=kCGErrorSuccess ||
+       !hwm_firefox_document(pid==app->pid,level,window_parent(wid)!=0,frame.size.width,frame.size.height) ||
+       space_is_fullscreen(window_space(wid)) || window_is_sticky(wid)) return NULL;
+    struct window *w=calloc(1,sizeof(*w));
+    if(!w) return NULL;
+    w->application=app; w->id=wid; w->id_ptr=&w->id;
+    w->is_root=w->is_eligible=true;
+    w->frame=frame;
+    w->role=CFRetain(kAXWindowRole); w->subrole=CFRetain(kAXStandardWindowSubrole);
+    window_set_flag(w,WINDOW_MOVABLE);
+    if(window_shadow(wid)) window_set_flag(w,WINDOW_SHADOW);
+    window_manager_add_window(wm,w);
+    horizontal_window_added(w);
+    return w;
+}
 bool window_manager_add_existing_application_windows(struct space_manager *sm, struct window_manager *wm, struct application *application, int refresh_index)
 {
     bool result = false;
@@ -1650,6 +1711,11 @@ bool window_manager_add_existing_application_windows(struct space_manager *sm, s
     int global_window_count;
     uint32_t *global_window_list = window_manager_existing_application_window_list(application, &global_window_count);
     if (!global_window_list) return result;
+    if(application->firefox_ax_unavailable) {
+        for(int i=0;i<global_window_count;i++)
+            if(window_manager_recover_firefox(wm,application,global_window_list[i])) result=true;
+        return result;
+    }
 
     CFArrayRef window_list_ref = application_window_list(application);
     int window_count = window_list_ref ? CFArrayGetCount(window_list_ref) : 0;
@@ -2106,6 +2172,7 @@ enum window_op_error window_manager_minimize_window(struct window *window)
 
 enum window_op_error window_manager_deminimize_window(struct window *window)
 {
+    if (!window->ref) return WINDOW_OP_ERROR_DEMINIMIZE_FAILED;
     TIME_FUNCTION;
 
     if (!window_check_flag(window, WINDOW_MINIMIZE)) return WINDOW_OP_ERROR_NOT_MINIMIZED;
@@ -2116,6 +2183,7 @@ enum window_op_error window_manager_deminimize_window(struct window *window)
 
 bool window_manager_close_window(struct window *window)
 {
+    if (!window->ref) return false;
     horizontal_removing(window,false);
     TIME_FUNCTION;
 
@@ -2237,6 +2305,10 @@ void window_manager_make_window_floating(struct space_manager *sm, struct window
     // Cleared, the flag would only drop them below the plane's tiles.
     if (!should_float && !window_manager_may_tile(window)) return;
 
+    // Floated or tiled on purpose (the user, a rule, a saved layout): no
+    // longer the default's to take back.
+    window->admit_float = false;
+
     if (should_float) {
         struct view *view = window_manager_find_managed_window(wm, window);
         if (view) {
@@ -2261,6 +2333,75 @@ void window_manager_make_window_floating(struct space_manager *sm, struct window
     }
 }
 
+/* Not taken for a window as it appeared (its application did not say what
+ * it was, or a custom role was raised), it is one now: Tana sees it as a
+ * new window (its app's rules, the frame it is given back on quit) that
+ * has been on screen since it appeared. */
+static void window_manager_identify_window(struct window *window)
+{
+    if (window->is_eligible || !window->is_root || !window_manager_is_window_eligible(window)) return;
+    window->is_eligible = true;
+    double shown = window->admit_since ? (double) (read_os_timer() - window->admit_since) / (double) read_os_freq() : 0;
+    horizontal_window_identified(window, shown);
+}
+
+/* Admission for a new window, or one floated by default as it appeared
+ * (admit_float): decided once its application has settled it. One whose
+ * application did not say what it is is asked that first (WINDOW_REREAD). */
+void window_manager_arm_admission(struct window *window)
+{
+    if (!window->ref) return;
+    window->admit_since = read_os_timer();
+    if (window->admit_unread) {
+        window->admit_rereading = true;
+        ax_window_reread(window->ref, window->id);
+    } else {
+        ax_window_admit_after(window->ref, window->id, 0);
+    }
+}
+
+/* WINDOW_REREAD: what window_create could not read, now answered. The window
+ * takes the answers in place of what it was given for want of them (no
+ * roles, not movable), and is decided again: like any window floated by
+ * default as it appeared, or like any new window if it was not floated. */
+void window_manager_reread_window(struct window_manager *wm, struct window *window, struct window_reread *reread)
+{
+    window->admit_rereading = false;
+    if (!reread->answered) return;
+    window->admit_unread = false;
+
+    if (window->role) CFRelease(window->role);
+    window->role = reread->role;
+    reread->role = NULL;
+    if (window->subrole) CFRelease(window->subrole);
+    window->subrole = reread->subrole;
+    reread->subrole = NULL;
+
+    if (reread->movable) window_set_flag(window, WINDOW_MOVABLE);
+    else window_clear_flag(window, WINDOW_MOVABLE);
+    if (reread->resizable) window_set_flag(window, WINDOW_RESIZABLE);
+    else window_clear_flag(window, WINDOW_RESIZABLE);
+    if (reread->has_frame) window->frame = reread->frame;
+    if (reread->minimized) window_set_flag(window, WINDOW_MINIMIZE);
+    if (reread->fullscreen) window_set_flag(window, WINDOW_FULLSCREEN);
+    if (reread->modal) window->is_modal = true;
+    // The title is WindowServer's (window_title): fetched when next needed.
+    window->title_stale = true;
+
+    window_manager_identify_window(window);
+
+    debug("%s: %s %d is %s\n", __FUNCTION__, window->application->name, window->id,
+          window_manager_may_settle_as_plane_window(window) ? "possibly a main window" : "not a main window");
+    if (window_manager_find_managed_window(wm, window)) return;
+    if (window->admit_float && window_check_flag(window, WINDOW_FLOAT)) {
+        window->admit_float = window_manager_may_settle_as_plane_window(window);
+        if (!window->admit_float) return;
+    } else if (!window_manager_should_manage_window(window)) {
+        return;
+    }
+    window_manager_arm_admission(window);
+}
+
 /* WINDOW_ADMIT: a new window has settled, and is decided again on what it
  * is now (see ax_window_admit_after). */
 void window_manager_admit_settled_window(struct space_manager *sm, struct window_manager *wm, struct window *window, bool modal)
@@ -2270,7 +2411,18 @@ void window_manager_admit_settled_window(struct space_manager *sm, struct window
     window_refresh_admission(window, modal);
 
     switch (window_manager_settled_admission(window)) {
+    case WINDOW_ADMISSION_JOIN:
+        // Floated by default as it appeared, a main window now: it takes the
+        // normal level back from the floating one and becomes a tile.
+        debug("%s: %s %d settled as a main window\n", __FUNCTION__, window->application->name, window->id);
+        window_manager_identify_window(window);
+        window_clear_flag(window, WINDOW_FLOAT);
+        window->layer = LAYER_AUTO;
+        window_manager_adjust_layer(window, LAYER_BELOW);
+        horizontal_window_joins(window);
+        // fallthrough
     case WINDOW_ADMISSION_TILE: {
+        window->admit_float = false;
         uint64_t sid;
 
         if (wm->window_origin_mode == WINDOW_ORIGIN_DEFAULT) {
@@ -2286,6 +2438,8 @@ void window_manager_admit_settled_window(struct space_manager *sm, struct window
     } break;
     case WINDOW_ADMISSION_FLOAT: {
         debug("%s: %s %d settled as a floating window\n", __FUNCTION__, window->application->name, window->id);
+        // Raised or attached for a moment is possible here too: looked at again.
+        window->admit_float = window_manager_may_settle_as_plane_window(window);
         window_set_flag(window, WINDOW_FLOAT);
         if (window_manager_is_window_eligible(window)) scripting_addition_set_layer(window->id, LAYER_ABOVE);
         horizontal_window_settled_float(window);
@@ -2377,6 +2531,7 @@ void window_manager_wait_for_native_fullscreen_transition(struct window *window)
 
 void window_manager_toggle_window_native_fullscreen(struct window *window)
 {
+    if (!window->ref) return;
     TIME_FUNCTION;
 
     uint32_t sid = window_space(window->id);
@@ -2637,6 +2792,7 @@ static void window_manager_validate_windows_on_space(struct window_manager *wm, 
         if (!found) {
             struct window *window = window_manager_find_window(wm, view_window_list[i]);
             if (!window) continue;
+            if (horizontal_keep_plane_owner(window, view, 0)) continue;
 
             //
             // @cleanup
@@ -2665,8 +2821,8 @@ static void window_manager_check_for_windows_on_space(struct window_manager *wm,
         if (!window || !window_manager_should_manage_window(window)) continue;
 
         struct view *existing_view = window_manager_find_managed_window(wm, window);
+        if (existing_view != view && horizontal_keep_plane_owner(window, existing_view, view->sid)) continue;
         if (existing_view && existing_view->layout != VIEW_FLOAT && existing_view != view) {
-
             //
             // @cleanup
             //

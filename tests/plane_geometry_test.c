@@ -303,11 +303,27 @@ static void test_simultaneous_multi_neighbor_snap(void)
     for(size_t i=40;i<80;i++) dense[i]=(HWMPlaneRect){200,0,100,188};
     assert(hwm_plane_snap_choose(moving,dense,80,12,12,NULL,&target));
     near(target.point.x,200); near(target.point.y,200); assert(target.contact_count==80);
+    for(size_t i=0;i<80;i++) dense[i]=i%2 ? (HWMPlaneRect){0,200,188,100} : (HWMPlaneRect){200,0,100,188};
+    HWMPlaneSnapTarget last={{200,200},78,1,1,80};
+    assert(hwm_plane_snap_choose(moving,dense,80,12,12,&last,&target));
+    assert(target.neighbor==78 && target.contact_count==80 && target.axis==1 && target.side==1);
 }
 
 /* A quick sweep focuses nothing on the way; slowing, stopping or staying does. */
 static void test_focus_intent(void)
 {
+    // Moving fast within the focused tile should never enqueue extra
+    // WindowServer lookups. Carry speed into a crossing, then confirm at rest.
+    HWMFocusIntent sweep={0};
+    for(int i=0;i<60;i++)
+        near(hwm_focus_intent_delay(&sweep,11,11,150+12*i,300,1+i*.008,1),0);
+    assert(hwm_focus_intent_speed(&sweep,1.472)>HWM_FOCUS_SETTLE_SPEED);
+    double delay=hwm_focus_intent_delay(&sweep,12,11,870,300,1.48,1);
+    assert(delay>=HWM_FOCUS_SETTLE);
+    near(hwm_focus_intent_delay(&sweep,12,11,870,300,1.48+delay,1),0);
+    // A recent handoff still enforces the rate limit on the next target.
+    assert(hwm_focus_intent_delay(&sweep,12,11,870,300,1.6,1.55)>.09);
+    near(hwm_focus_intent_delay(&sweep,12,12,870,300,1.61,1.55),0);
     HWMFocusIntent s={0}; double t=10,x=0;
     // 4800 points per second, a report every 8 ms, across windows 1..4.
     // The sweep starts in window 1, already focused; it crosses 2, 3 and 4.
@@ -377,6 +393,16 @@ static void test_auto_center(void)
     assert(hwm_plane_center_camera((HWMPlaneRect){1000,300,600,1400},1200,900,&target));
     near(target.y,300); // Taller than the viewport: top-aligned.
     assert(!hwm_plane_center_camera((HWMPlaneRect){1000,300,1600,400},1200,900,&target));
+    // Wheel and explicit selection can recover a wide window without
+    // making passive panning snap to the same window.
+    HWMPlaneRect codex={498,-989,1758,1047};
+    target=hwm_plane_explicit_camera(codex,codex,1686,1047);
+    near(target.x,498); near(target.y,-989);
+    HWMPlaneRect group={0,10,2000,700}, member={1400,10,600,350};
+    target=hwm_plane_explicit_camera(group,member,1200,900);
+    near(target.x,1100); near(target.y,-90);
+    target=hwm_plane_explicit_camera(group,member,2200,900);
+    near(target.x,-100); near(target.y,-90);
     HWMPlanePoint targets[]={{700,50},{1400,50}};
     HWMPlaneCamera start={400,50,1};
     assert(hwm_plane_auto_center(start,(HWMPlaneCamera){640,80,1},targets,2,120)==0);
@@ -386,6 +412,9 @@ static void test_auto_center(void)
     assert(hwm_plane_auto_center((HWMPlaneCamera){700,50,1},(HWMPlaneCamera){760,50,1},targets,2,120)==-1); // Escape.
     assert(hwm_plane_auto_center((HWMPlaneCamera){640,50,1},(HWMPlaneCamera){642,50,1},targets,2,120)==-1); // A touch.
     assert(hwm_plane_auto_center(start,(HWMPlaneCamera){700,50,1},targets,2,120)==-1); // Already centered.
+    HWMPlanePoint neighbors[]={{745,50},{700,50}};
+    assert(hwm_plane_auto_center(start,(HWMPlaneCamera){700,50,1},neighbors,2,120)==-1);
+    assert(hwm_plane_auto_center(start,(HWMPlaneCamera){745,50,1},neighbors,2,120)==-1);
     assert(hwm_plane_auto_center(start,(HWMPlaneCamera){640,80,1},NULL,2,120)==-1);
     // A modest crossing near center still captures; leaving center does not.
     assert(hwm_plane_auto_center((HWMPlaneCamera){684,50,1},(HWMPlaneCamera){718,50,1},targets,2,120)==0);
@@ -476,8 +505,47 @@ static void test_zoom_detent(void)
     assert(!hwm_plane_zoom_detent(camera,anchor,true,NULL));
 }
 
+static void test_drag_overhang(void)
+{
+    HWMPlaneRect b={0,0,1200,900}, start={500,200,600,500};
+    HWMPlanePoint origin={600,250},held={800,250},v;
+    HWMPlaneEdgePan state={0};
+    // First coalesced event is already across the edge. The pointer is far inside.
+    v=hwm_plane_drag_pan(&state,b,b,held,1,.5,start,origin,true); near(v.x,0);
+    v=hwm_plane_drag_pan(&state,b,b,held,1.5,.5,start,origin,true);
+    assert(v.x>440 && v.x<1300 && !v.y);
+    v=hwm_plane_drag_pan(&state,b,b,(HWMPlanePoint){788,250},1.55,.5,start,origin,true);
+    assert(!v.x && !v.y); // Pull back without returning the whole window.
+    v=hwm_plane_drag_pan(&state,b,b,held,2,.5,start,origin,false);
+    assert(!v.x && !v.y); // Active split.
+    start=(HWMPlaneRect){-200,-150,800,1100};
+    for(int i=0;i<2;i++) {
+        v=hwm_plane_drag_pan(&state,b,b,(HWMPlanePoint){630,250},3+i,1,start,origin,true);
+        assert(!v.x && !v.y); // Already outside, moving inward.
+    }
+    for(int i=0;i<2;i++)
+        v=hwm_plane_drag_pan(&state,b,b,(HWMPlanePoint){500,150},5+i,1,start,origin,true);
+    assert(v.x<0 && v.y<0);
+    v=hwm_plane_drag_pan(&state,b,b,(HWMPlanePoint){-100,250},7,1,start,origin,true);
+    assert(!v.x && !v.y); // On the next display.
+    state=(HWMPlaneEdgePan){0};
+    for(int i=0;i<2;i++)
+        v=hwm_plane_drag_pan(&state,b,b,(HWMPlanePoint){1199,250},9+i,1,start,origin,false);
+    assert(v.x>1300); // Seed the band from the press, not the first tick.
+}
+
 int main(void)
 {
+    near(hwm_drop_camera_axis(0,900,1,860,480,1200),140);
+    near(hwm_drop_camera_axis(0,70,1,-300,450,1200),-300);
+    near(hwm_drop_camera_axis(0,480,.5,820,480,1200),480);
+    HWMPlaneEdgePan slow={0}; HWMPlaneRect display={0,0,1200,900};
+    hwm_edge_pan_delay=.45; hwm_edge_pan_sensitivity=.5;
+    hwm_plane_edge_pan(&slow,display,(HWMPlanePoint){500,500},1,1);
+    hwm_plane_edge_pan(&slow,display,(HWMPlanePoint){0,500},1.1,1);
+    near(hwm_plane_edge_pan(&slow,display,(HWMPlanePoint){0,500},1.5,1).x,0);
+    near(hwm_plane_edge_pan(&slow,display,(HWMPlanePoint){0,500},1.9,1).x,-750);
+    hwm_edge_pan_delay=HWM_EDGE_PAN_DELAY; hwm_edge_pan_sensitivity=1;
     const double requested_zooms[]={.000001,.001,.1,.25,.5,1,1.001,2,4,DBL_MAX};
     for(size_t i=0;i<sizeof(requested_zooms)/sizeof(requested_zooms[0]);i++)
         near(hwm_plane_zoom_clamp(requested_zooms[i]),fmin(1,requested_zooms[i]));
@@ -515,6 +583,7 @@ int main(void)
     near(fallback.x,from.x); near(fallback.y,from.y); near(fallback.scale,from.scale);
     fallback=hwm_plane_camera_mix(from,to,1200,900,NAN);
     near(fallback.x,from.x); near(fallback.y,from.y); near(fallback.scale,from.scale);
+    test_drag_overhang();
     test_edge_pan_hold();
     test_edge_pan_other_display();
     test_camera_launch();
@@ -544,6 +613,13 @@ int main(void)
     HWMPlaneCamera revealed={0,0,1}, next;
     assert(hwm_plane_reveal(revealed,(HWMPlaneRect){1300,-400,400,300},viewport,&next));
     near(next.x,700); near(next.y,-400);
+    HWMPlaneRect oversized={-10,-20,1800,1000};
+    assert(!hwm_plane_reveal(revealed,oversized,viewport,&next));
+    assert(hwm_plane_reveal((HWMPlaneCamera){1000,-100,1},oversized,viewport,&next));
+    near(next.x,790); near(next.y,-20);
+    assert(!hwm_plane_reveal(next,oversized,viewport,&revealed));
+    assert(!hwm_plane_reveal((HWMPlaneCamera){0,0,1},(HWMPlaneRect){0,0,1000,727},viewport,&next));
+    revealed=(HWMPlaneCamera){0,0,1};
     next=(HWMPlaneCamera){7,9,1};
     assert(!hwm_plane_reveal(revealed,(HWMPlaneRect){DBL_MAX,0,DBL_MAX,1},viewport,&next));
     near(next.x,revealed.x); near(next.y,revealed.y); near(next.scale,revealed.scale);

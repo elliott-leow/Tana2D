@@ -19,19 +19,86 @@ if [ -e "$destination" ]; then
     existing_identifier=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$info_plist" 2>/dev/null || true)
     case "$existing_identifier" in dev.tana2d.manager) ;; *) printf '%s\n' "install.sh: refusing to replace an unrelated app at $destination" >&2; exit 1 ;; esac
 fi
-# A running Tana2D keeps the bundle that is about to be moved aside and
-# deleted; "open" below would only bring that instance forward, and from a
-# deleted bundle it can neither register as a login item nor relaunch. Ask it
-# to quit (it restores the desktop first) and start the new one afresh.
-if [ -e "$destination" ] && pgrep -q -x tana2d; then
-    "$destination/Contents/MacOS/tana2d" -m strip quit >/dev/null 2>&1 || true
-    i=0; while pgrep -q -x tana2d && [ "$i" -lt 50 ]; do sleep .1; i=$((i+1)); done
-    if pgrep -q -x tana2d; then pkill -TERM -x tana2d || true; sleep 1; fi
-fi
-stage_dir=$(mktemp -d "$parent_dir/.Tana2D.install.XXXXXX"); backup="${parent_dir}/.Tana2D.previous.$$.app"; installed=0
-cleanup() { rm -rf "$stage_dir"; if [ "$installed" -eq 0 ] && [ -e "$backup" ] && [ ! -e "$destination" ]; then mv "$backup" "$destination"; fi; }; trap cleanup EXIT HUP INT TERM
+stage_dir=$(mktemp -d "$parent_dir/.Tana2D.install.XXXXXX"); backup="$stage_dir/previous.app"; installed=0; pids=
+cleanup() {
+    if [ "$installed" -eq 0 ] && [ -e "$backup" ] && [ ! -e "$destination" ]; then
+        if ! mv "$backup" "$destination"; then printf '%s\n' "install.sh: restore failed; previous app remains at $backup" >&2; return; fi
+        printf '%s\n' "install.sh: previous app restored at $destination" >&2
+        if [ -n "$pids" ] && [ "$no_open" -eq 0 ] && ! "$open_command" "$destination"; then
+            printf '%s\n' "install.sh: could not restart the previous app. Open $destination manually." >&2
+        fi
+    fi
+    if [ "$installed" -eq 0 ] && [ -e "$backup" ]; then
+        printf '%s\n' "install.sh: previous app remains at $backup; destination is occupied." >&2; return
+    fi
+    rm -rf "$stage_dir"
+}; trap cleanup EXIT; trap 'exit 1' HUP INT TERM
 cp -R "$app_source" "$stage_dir/Tana2D.app"
+# The app handles SIGTERM as a graceful shutdown and restores its windows.
+# Target only a process owned by this user whose executable is this bundle;
+# the shared message socket could belong to a different checkout.
+processes() {
+    listing=$(ps -axo pid=,uid=,comm=) || return 1
+    printf '%s\n' "$listing" | awk -v uid="$(id -u)" -v executable="$destination/Contents/MacOS/tana2d" '
+        { pid=$1; owner=$2; sub(/^[[:space:]]*[0-9]+[[:space:]]+[0-9]+[[:space:]]+/, ""); if ($0 == executable) { if (owner != uid) { print "install.sh: destination is running as another user; quit it and retry." > "/dev/stderr"; failed=1 } else print pid } } END { if (failed) exit 1 }
+    '
+}
+if [ -e "$destination" ]; then
+    pids=$(processes) || { printf '%s\n' 'install.sh: cannot inspect running processes; quit Tana2D and retry.' >&2; exit 1; }
+    for pid in $pids; do
+        # Recheck immediately before signalling, in case it has already exited.
+        current=$(processes) || { printf '%s\n' 'install.sh: cannot inspect running processes; retry.' >&2; exit 1; }
+        if ! printf '%s\n' "$current" | grep -Fx -- "$pid" >/dev/null; then continue; fi
+        if ! "${TANA2D_KILL_COMMAND:-/bin/kill}" -TERM "$pid"; then
+            printf '%s\n' "install.sh: could not stop Tana2D at $destination; quit it and retry." >&2; exit 1
+        fi
+    done
+    i=0
+    while :; do
+        remaining=$(processes) || { printf '%s\n' 'install.sh: cannot inspect running processes; retry.' >&2; exit 1; }
+        [ -z "$remaining" ] && break
+        if [ "$i" -ge 50 ]; then printf '%s\n' "install.sh: Tana2D at $destination did not quit; quit it and retry." >&2; exit 1; fi
+        sleep .1; i=$((i+1))
+    done
+fi
 if [ -e "$destination" ]; then mv "$destination" "$backup"; fi
-if ! mv "$stage_dir/Tana2D.app" "$destination"; then printf '%s\n' "install.sh: could not replace $destination; the previous app will be restored." >&2; exit 1; fi
+if ! mv "$stage_dir/Tana2D.app" "$destination"; then printf '%s\n' "install.sh: could not replace $destination." >&2; exit 1; fi
+if [ "$no_open" -eq 0 ] && ! "$open_command" "$destination"; then
+    printf '%s\n' "install.sh: could not open $destination." >&2
+    # On a first install keep the signed app available for manual launch.
+    # On upgrade the EXIT handler can now put the previous bundle back.
+    if [ -e "$backup" ]; then mv "$destination" "$stage_dir/failed.app"; fi
+    exit 1
+fi
+if [ "$no_open" -eq 0 ] && [ -n "$pids" ] && [ -e "$backup" ]; then
+    # Launch Services can accept an update that immediately exits. Only
+    # require a persistent process when replacing an already running copy.
+    # The message socket may belong to a different installation or to setup.
+    previous=; stable=0; attempts=0
+    while [ "$attempts" -lt 24 ]; do
+        current=$(processes) || {
+            printf '%s\n' 'install.sh: cannot check the new process. Keeping both copies.' >&2
+            exit 1
+        }
+        if [ -n "$current" ] && [ "$current" = "$previous" ]; then
+            stable=$((stable+1))
+            [ "$stable" -lt 4 ] || break
+        else
+            stable=0
+        fi
+        previous=$current; attempts=$((attempts+1))
+        sleep .15
+    done
+    if [ "$stable" -lt 4 ]; then
+        # Do not replace a bundle that may still be in use.
+        current=$(processes) || { printf '%s\n' 'install.sh: process check failed. Keeping both copies.' >&2; exit 1; }
+        if [ -n "$current" ]; then
+            printf '%s\n' 'install.sh: new process is unstable. Keeping both copies.' >&2
+        else
+            printf '%s\n' 'install.sh: new app did not stay open. Rolling back.' >&2
+            mv "$destination" "$stage_dir/failed.app"
+        fi
+        exit 1
+    fi
+fi
 installed=1; rm -rf "$backup"; printf '%s\n' "installed $destination"
-if [ "$no_open" -eq 0 ] && ! "$open_command" "$destination"; then printf '%s\n' "install.sh: installed Tana2D, but could not open it. Open $destination manually." >&2; exit 1; fi

@@ -11,7 +11,7 @@ static void hwm_fixture_pointer(FILE *rsp,char *message)
     double id,mode,phase,x,y;
     if(!hwm_number(get_token(&message),&id) || !hwm_number(get_token(&message),&mode) ||
        !hwm_number(get_token(&message),&phase) || !hwm_number(get_token(&message),&x) || !hwm_number(get_token(&message),&y) ||
-       id<1 || id>UINT32_MAX || mode<0 || mode>4 || phase<0 || phase>2) { daemon_fail(rsp,"expected fixture id, mode 0..4, phase 0..2, x, y\n"); return; }
+       !hwm_id_valid(id) || mode!=floor(mode) || phase!=floor(phase) || mode<0 || mode>4 || phase<0 || phase>2) { daemon_fail(rsp,"expected fixture id, mode 0..4, phase 0..2, x, y\n"); return; }
     struct window *w=window_manager_find_window(&g_window_manager,(uint32_t)id);
     struct view *view=w?window_manager_find_managed_window(&g_window_manager,w):NULL;
     if(!w || !view || !w->application->name || strcmp(w->application->name,"Tana2DFixture") || hwm_paused || hwm_suspended) {

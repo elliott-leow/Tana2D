@@ -37,7 +37,7 @@ static inline void hwm_plane_tile_intent_reset(HWMPlaneTileIntent *state)
 {
     if(state) *state=(HWMPlaneTileIntent){0};
 }
-/* Display points per second over roughly the last 60 ms, or -1 while there
+/* Display points per second over roughly the last 25 ms, or -1 while there
  * is not yet enough history to tell. */
 static inline double hwm_plane_tile_intent_speed(const HWMPlaneTileIntent *state,double now)
 {
@@ -45,7 +45,7 @@ static inline double hwm_plane_tile_intent_speed(const HWMPlaneTileIntent *state
     unsigned last=state->count-1;
     for(unsigned i=0;i<state->count;i++) {
         double elapsed=now-state->time[i];
-        if(elapsed>.06 && i<last) continue;
+        if(elapsed>.025 && i<last) continue;
         // The newest sample at least 16 ms old, so equal frame samples are not mistaken for rest.
         unsigned from=i;
         while(from>0 && now-state->time[from]<.016) --from;
@@ -73,6 +73,9 @@ static inline bool hwm_plane_tile_intent_update(HWMPlaneTileIntent *state,double
     for(unsigned i=0;i<state->count;i++) if(now-state->time[i]<=.1) {
         state->time[keep]=state->time[i]; state->x[keep]=state->x[i]; state->y[keep]=state->y[i]; ++keep;
     }
+    // A 1 kHz mouse fills 16 slots in 15 ms, too short to measure speed.
+    // Keep the latest position live, spacing historical samples by ~4 ms.
+    if(keep>=2 && state->time[keep-1]-state->time[keep-2]<.004 && now-state->time[keep-1]<.004) --keep;
     if(keep==HWM_PLANE_TILE_SAMPLES) {
         memmove(state->time,state->time+1,(HWM_PLANE_TILE_SAMPLES-1)*sizeof(double));
         memmove(state->x,state->x+1,(HWM_PLANE_TILE_SAMPLES-1)*sizeof(double));

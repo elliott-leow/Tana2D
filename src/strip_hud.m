@@ -24,6 +24,7 @@ static NSScreen *hwm_pointer_screen(void)
     return [NSScreen mainScreen] ?: [[NSScreen screens] firstObject];
 }
 
+static const CGFloat TanaPanelRadius=14, TanaPanelPadding=16, TanaBodySize=14;
 static NSVisualEffectView *hwm_glass(NSRect frame,CGFloat radius)
 {
     NSVisualEffectView *glass=[[[NSVisualEffectView alloc] initWithFrame:frame] autorelease];
@@ -33,7 +34,7 @@ static NSVisualEffectView *hwm_glass(NSRect frame,CGFloat radius)
     glass.material=opaque ? NSVisualEffectMaterialWindowBackground : NSVisualEffectMaterialHUDWindow;
     glass.blendingMode=opaque ? NSVisualEffectBlendingModeWithinWindow : NSVisualEffectBlendingModeBehindWindow;
     glass.state=NSVisualEffectStateActive; glass.wantsLayer=YES;
-    glass.layer.cornerRadius=radius; glass.layer.masksToBounds=YES;
+    glass.layer.cornerCurve=kCACornerCurveContinuous; glass.layer.cornerRadius=radius; glass.layer.masksToBounds=YES;
     if(opaque) glass.layer.backgroundColor=[NSColor colorWithCalibratedWhite:.12 alpha:1].CGColor;
     glass.layer.borderWidth=hwm_accessibility_high_contrast() ? 2 : 1;
     glass.layer.borderColor=[NSColor colorWithCalibratedWhite:1 alpha:hwm_accessibility_high_contrast() ? .72 : .14].CGColor;
@@ -50,28 +51,31 @@ static NSVisualEffectView *hwm_glass(NSRect frame,CGFloat radius)
 + (instancetype)shared;
 - (void)show:(NSString *)text;
 @end
-static const CGFloat TanaHUDMargin=18; // Room for the pill's shadow.
+static const CGFloat TanaHUDMargin=18, TanaHUDHeight=40;
 @implementation TanaHUD
 + (instancetype)shared { static TanaHUD *instance; if(!instance) instance=[TanaHUD new]; return instance; }
 - (void)show:(NSString *)text
 {
     if(!text.length) return;
     if(!self.panel) {
-        self.panel=[[[NSPanel alloc] initWithContentRect:NSMakeRect(0,0,200,40) styleMask:NSWindowStyleMaskBorderless|NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO] autorelease];
+        // AppKit resizes a new content view to the panel immediately. Include
+        // the shadow margin from the start so resizing preserves all four insets.
+        NSRect bounds=NSMakeRect(0,0,200+2*TanaHUDMargin,TanaHUDHeight+2*TanaHUDMargin);
+        self.panel=[[[NSPanel alloc] initWithContentRect:bounds styleMask:NSWindowStyleMaskBorderless|NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO] autorelease];
         /* The shadow belongs to a layer that fades and rises with the pill;
          * a window-server shadow would sit still at full strength. */
         self.panel.opaque=NO; self.panel.backgroundColor=NSColor.clearColor; self.panel.hasShadow=NO;
         self.panel.ignoresMouseEvents=YES; self.panel.level=NSStatusWindowLevel;
         self.panel.collectionBehavior=NSWindowCollectionBehaviorCanJoinAllSpaces|NSWindowCollectionBehaviorStationary|NSWindowCollectionBehaviorIgnoresCycle;
-        NSView *container=[[[NSView alloc] initWithFrame:NSMakeRect(0,0,200+2*TanaHUDMargin,40+2*TanaHUDMargin)] autorelease];
+        NSView *container=[[[NSView alloc] initWithFrame:bounds] autorelease];
         container.wantsLayer=YES;
         container.layer.shadowColor=NSColor.blackColor.CGColor; container.layer.shadowOpacity=.32;
         container.layer.shadowRadius=10; container.layer.shadowOffset=CGSizeMake(0,-3);
         self.panel.contentView=container;
-        NSVisualEffectView *glass=hwm_glass(NSMakeRect(TanaHUDMargin,TanaHUDMargin,200,40),14);
+        NSVisualEffectView *glass=hwm_glass(NSInsetRect(bounds,TanaHUDMargin,TanaHUDMargin),TanaPanelRadius);
         [container addSubview:glass];
         self.label=[NSTextField labelWithString:@""];
-        self.label.font=[NSFont systemFontOfSize:14 weight:NSFontWeightMedium]; self.label.textColor=NSColor.whiteColor;
+        self.label.font=[NSFont systemFontOfSize:TanaBodySize weight:NSFontWeightMedium]; self.label.textColor=NSColor.whiteColor;
         self.label.alignment=NSTextAlignmentCenter; self.label.lineBreakMode=NSLineBreakByTruncatingMiddle;
         [glass addSubview:self.label];
     }
@@ -84,9 +88,8 @@ static const CGFloat TanaHUDMargin=18; // Room for the pill's shadow.
         fade.type=kCATransitionFade; fade.duration=.12;
         [self.label.layer addAnimation:fade forKey:@"text"];
     }
-    CGFloat width=fmax(1,fmin(fmax(1,visible.size.width-24),ceil([self.label.attributedStringValue size].width)+44));
-    NSRect frame=NSInsetRect(NSMakeRect(NSMidX(visible)-width/2,NSMinY(visible)+56,width,40),-TanaHUDMargin,-TanaHUDMargin);
-    self.label.frame=NSMakeRect(16,10,width-32,20);
+    CGFloat width=fmax(1,fmin(visible.size.width-2*TanaHUDMargin,ceil([self.label.attributedStringValue size].width)+44));
+    NSRect frame=NSInsetRect(NSMakeRect(round(NSMidX(visible)-width/2),NSMinY(visible)+56,width,TanaHUDHeight),-TanaHUDMargin,-TanaHUDMargin);
     BOOL reduce=[NSWorkspace sharedWorkspace].accessibilityDisplayShouldReduceMotion;
     CALayer *layer=self.panel.contentView.layer;
     BOOL visibleNow=self.panel.visible && layer.presentationLayer.opacity>.05;
@@ -96,9 +99,10 @@ static const CGFloat TanaHUDMargin=18; // Room for the pill's shadow.
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     if(!NSEqualRects(self.panel.frame,frame)) {
         [self.panel setFrame:frame display:NO];
-        CGPathRef shadow=CGPathCreateWithRoundedRect(CGRectMake(TanaHUDMargin,TanaHUDMargin,width,40),14,14,NULL);
+        CGPathRef shadow=CGPathCreateWithRoundedRect(self.label.superview.frame,TanaPanelRadius,TanaPanelRadius,NULL);
         layer.shadowPath=shadow; CGPathRelease(shadow);
     }
+    self.label.frame=NSInsetRect(self.label.superview.bounds,TanaPanelPadding,10);
     self.panel.alphaValue=1;
     CGFloat from=visibleNow ? layer.presentationLayer.opacity : 0;
     [layer removeAnimationForKey:@"hide"];
@@ -160,7 +164,8 @@ static NSInteger hwm_fuzzy_match(NSString *query,NSString *candidate,NSMutableIn
         }
         if(!found) { [matched removeAllIndexes]; return -1; }
     }
-    return score-(NSInteger)c.length/4;
+    /* Negative is reserved for a failed match, even for very long titles. */
+    return MAX(0,score-(NSInteger)c.length/4);
 }
 static NSInteger hwm_fuzzy_score(NSString *query,NSString *candidate) { return hwm_fuzzy_match(query,candidate,nil); }
 
@@ -181,6 +186,7 @@ static NSInteger hwm_fuzzy_score(NSString *query,NSString *candidate) { return h
 @property(nonatomic) BOOL pressValid;
 @property(nonatomic) NSPoint pressPoint;
 - (NSInteger)first;
+- (NSInteger)visibleRowCount;
 - (NSRect)rectForRow:(NSInteger)row;
 @end
 
@@ -192,8 +198,16 @@ static NSInteger hwm_fuzzy_score(NSString *query,NSString *candidate) { return h
 @property(nonatomic,retain) NSMutableArray *recent; /* command names, most recent first */
 @property(nonatomic,retain) NSArray *commands; /* @[name,title,hint] */
 @property(nonatomic,copy) void (^run)(NSString *name);
+/* YES while it lists windows to go to (hwm_find_window_open) rather than
+ * commands: rows keep the order given (most recently used first) until a
+ * query is typed, and what is chosen is not a command to remember. */
+@property(nonatomic) BOOL windows;
+@property(nonatomic,copy) void (^matches)(NSArray *rows,NSInteger selected);
+- (void)publishMatches;
 + (instancetype)shared;
 - (void)toggleWithCommands:(NSArray *)commands run:(void (^)(NSString *name))run;
+- (void)toggleWithCommands:(NSArray *)commands windows:(BOOL)windows run:(void (^)(NSString *name))run;
+- (void)retitle:(NSString *)name title:(NSString *)title;
 - (void)activate:(NSInteger)row;
 - (void)moveHighlightAnimated:(BOOL)animated;
 - (void)close;
@@ -213,12 +227,12 @@ static const NSInteger TanaPaletteVisible=9;
     NSString *hint=entry.count>2 ? entry[2] : @"";
     return hint.length ? [NSString stringWithFormat:@"%@, %@",title,hint] : title;
 }
-- (NSString *)accessibilityHelp { return @"Runs this Tana2D command"; }
+- (NSString *)accessibilityHelp { return self.list.owner.windows ? @"Shows this window" : @"Runs this Tana2D command"; }
 - (id)accessibilityParent { return self.list; }
 - (NSRect)accessibilityFrame
 {
     NSInteger first=[self.list first];
-    if(self.row<first || self.row>=first+TanaPaletteVisible) return NSZeroRect;
+    if(self.row<first || self.row>=first+[self.list visibleRowCount]) return NSZeroRect;
     NSRect local=NSMakeRect(8,(self.row-first)*TanaPaletteRow,MAX(1,self.list.bounds.size.width-16),TanaPaletteRow-2);
     return [self.list.window convertRectToScreen:[self.list convertRect:local toView:nil]];
 }
@@ -234,7 +248,7 @@ static const NSInteger TanaPaletteVisible=9;
 - (BOOL)isFlipped { return YES; }
 - (BOOL)isAccessibilityElement { return YES; }
 - (id)accessibilityRole { return NSAccessibilityListRole; }
-- (NSString *)accessibilityLabel { return @"Tana2D commands"; }
+- (NSString *)accessibilityLabel { return self.owner.windows ? @"Windows" : @"Tana2D commands"; }
 - (NSArray *)accessibilityChildren
 {
     if(!self.axElements || self.axElements.count!=self.rows.count) {
@@ -254,16 +268,35 @@ static const NSInteger TanaPaletteVisible=9;
         if(element.row==self.selected) return @[element];
     return @[];
 }
-- (void)setRows:(NSArray *)rows { self.pressValid=NO; self.scrollCarry=0; [_rows release]; _rows=[rows retain]; self.axElements=nil; [self setNeedsDisplay:YES]; NSAccessibilityPostNotification(self,NSAccessibilityLayoutChangedNotification); }
+- (void)invalidateAccessibilityRows
+{
+    for(TanaPaletteRowAccessibilityElement *element in _axElements) element.list=nil;
+    self.axElements=nil;
+}
+- (void)dealloc
+{
+    [self invalidateAccessibilityRows];
+    [_rows release]; [_query release];
+    [super dealloc];
+}
+- (void)setRows:(NSArray *)rows
+{
+    self.pressValid=NO; self.scrollCarry=0;
+    [rows retain]; [_rows release]; _rows=rows;
+    [self invalidateAccessibilityRows];
+    [self setNeedsDisplay:YES]; NSAccessibilityPostNotification(self,NSAccessibilityLayoutChangedNotification);
+}
 - (void)setSelected:(NSInteger)selected
 {
     if(_selected==selected) return;
     _selected=selected; [self setNeedsDisplay:YES];
     [self.owner moveHighlightAnimated:YES];
+    [self.owner publishMatches];
     NSAccessibilityPostNotification(self,NSAccessibilitySelectedChildrenChangedNotification);
     NSAccessibilityPostNotification(self,NSAccessibilityLayoutChangedNotification);
 }
-- (NSInteger)first { return MAX(0,MIN(self.selected-TanaPaletteVisible/2,(NSInteger)self.rows.count-TanaPaletteVisible)); }
+- (NSInteger)visibleRowCount { return MAX(1,MIN(TanaPaletteVisible,(NSInteger)floor(NSHeight(self.bounds)/TanaPaletteRow))); }
+- (NSInteger)first { NSInteger visible=[self visibleRowCount]; return MAX(0,MIN(self.selected-visible/2,(NSInteger)self.rows.count-visible)); }
 - (NSRect)rectForRow:(NSInteger)row { return NSMakeRect(8,(row-[self first])*TanaPaletteRow,MAX(1,self.bounds.size.width-16),TanaPaletteRow-2); }
 - (void)drawRect:(NSRect)dirty
 {
@@ -272,11 +305,11 @@ static const NSInteger TanaPaletteVisible=9;
     /* The selection itself is a separate layer-backed view behind this one,
      * so moving it animates without redrawing any text. */
     NSColor *dim=[NSColor colorWithCalibratedWhite:1 alpha:contrast ? .92 : .78];
-    NSDictionary *title=@{NSFontAttributeName:[NSFont systemFontOfSize:14],NSForegroundColorAttributeName:dim};
-    NSDictionary *strong=@{NSFontAttributeName:[NSFont systemFontOfSize:14 weight:NSFontWeightSemibold],NSForegroundColorAttributeName:NSColor.whiteColor};
+    NSDictionary *title=@{NSFontAttributeName:[NSFont systemFontOfSize:TanaBodySize],NSForegroundColorAttributeName:dim};
+    NSDictionary *strong=@{NSFontAttributeName:[NSFont systemFontOfSize:TanaBodySize weight:NSFontWeightSemibold],NSForegroundColorAttributeName:NSColor.whiteColor};
     NSDictionary *hint=@{NSFontAttributeName:[NSFont monospacedSystemFontOfSize:12 weight:NSFontWeightRegular],NSForegroundColorAttributeName:[NSColor colorWithCalibratedWhite:1 alpha:contrast ? .9 : .55]};
     NSInteger first=[self first];
-    for(NSInteger i=first;i<(NSInteger)self.rows.count && i<first+TanaPaletteVisible;i++) {
+    for(NSInteger i=first;i<(NSInteger)self.rows.count && i<first+[self visibleRowCount];i++) {
         NSRect row=[self rectForRow:i];
         NSArray *entry=self.rows[i];
         NSString *name=entry[1];
@@ -294,14 +327,14 @@ static const NSInteger TanaPaletteVisible=9;
                    options:NSStringDrawingUsesLineFragmentOrigin|NSStringDrawingTruncatesLastVisibleLine];
         [entry[2] drawAtPoint:NSMakePoint(NSMaxX(row)-12-size.width,NSMinY(row)+9) withAttributes:hint];
     }
-    if(!self.rows.count) [@"No matching command" drawAtPoint:NSMakePoint(20,8) withAttributes:hint];
+    if(!self.rows.count) [(self.owner.windows ? @"No matching window" : @"No matching command") drawAtPoint:NSMakePoint(20,8) withAttributes:hint];
 }
 - (NSInteger)rowAtEvent:(NSEvent *)event
 {
     NSPoint p=[self convertPoint:event.locationInWindow fromView:nil];
-    if(p.x<0 || p.x>self.bounds.size.width || p.y<0) return -1;
+    if(p.x<0 || p.x>self.bounds.size.width || p.y<0 || p.y>=self.bounds.size.height) return -1;
     NSInteger slot=(NSInteger)floor(p.y/TanaPaletteRow), row=[self first]+slot;
-    return slot<TanaPaletteVisible && row>=0 && row<(NSInteger)self.rows.count ? row : -1;
+    return slot<[self visibleRowCount] && row>=0 && row<(NSInteger)self.rows.count ? row : -1;
 }
 - (void)updateTrackingAreas
 {
@@ -357,11 +390,11 @@ static const NSInteger TanaPaletteVisible=9;
     self.panel.opaque=NO; self.panel.backgroundColor=NSColor.clearColor; self.panel.hasShadow=YES;
     self.panel.level=NSStatusWindowLevel+2; self.panel.floatingPanel=YES; self.panel.hidesOnDeactivate=NO;
     self.panel.collectionBehavior=NSWindowCollectionBehaviorCanJoinAllSpaces|NSWindowCollectionBehaviorFullScreenAuxiliary|NSWindowCollectionBehaviorIgnoresCycle;
-    NSVisualEffectView *glass=hwm_glass(NSMakeRect(0,0,TanaPaletteWidth,TanaPaletteHeader),16);
+    NSVisualEffectView *glass=hwm_glass(NSMakeRect(0,0,TanaPaletteWidth,TanaPaletteHeader),TanaPanelRadius);
     self.panel.contentView=glass;
     self.field=[[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
     self.field.bordered=NO; self.field.drawsBackground=NO; self.field.focusRingType=NSFocusRingTypeNone;
-    self.field.font=[NSFont systemFontOfSize:20 weight:NSFontWeightLight]; self.field.textColor=NSColor.whiteColor;
+    self.field.font=[NSFont systemFontOfSize:20 weight:NSFontWeightRegular]; self.field.textColor=NSColor.whiteColor;
     self.field.placeholderString=@"Run a Tana2D command…"; self.field.delegate=self;
     self.field.accessibilityLabel=@"Search Tana2D commands";
     self.field.accessibilityHelp=@"Type to filter commands. Use Up and Down Arrow to choose a command, then Return to run it.";
@@ -392,8 +425,12 @@ static const NSInteger TanaPaletteVisible=9;
             [[self.panel animator] setFrame:frame display:YES];
         } completionHandler:nil];
     } else [self.panel setFrame:frame display:YES];
-    self.field.frame=NSMakeRect(20,height-TanaPaletteHeader+14,MAX(1,width-40),28);
-    self.list.frame=NSMakeRect(0,4,width,MIN(rows*TanaPaletteRow,MAX(1,height-TanaPaletteHeader-4)));
+    // The window animator changes the content bounds over time. Lay out in
+    // the current bounds and let the autoresizing masks follow each step.
+    // Using the destination here would apply the size change twice.
+    NSRect bounds=self.panel.contentView.bounds;
+    self.field.frame=NSMakeRect(20,NSHeight(bounds)-TanaPaletteHeader+14,MAX(1,NSWidth(bounds)-40),28);
+    self.list.frame=NSMakeRect(0,4,NSWidth(bounds),MAX(1,NSHeight(bounds)-TanaPaletteHeader-8));
     [self moveHighlightAnimated:NO];
 }
 /* The selection glides between rows instead of jumping, which keeps the eye on
@@ -416,16 +453,27 @@ static const NSInteger TanaPaletteVisible=9;
         [[self.highlight animator] setFrame:frame];
     } completionHandler:nil];
 }
+- (void)publishMatches
+{
+    if(self.matches) self.matches(self.list.query.length ? self.list.rows : @[],self.list.selected);
+}
 - (void)filter
 {
     NSString *query=self.field.stringValue;
     NSMutableArray *scored=[NSMutableArray array];
     for(NSArray *command in self.commands) {
-        NSInteger score=MAX(hwm_fuzzy_score(query,command[1]),hwm_fuzzy_score(query,command[0])-2);
+        if([command[0] isEqualToString:@"save-place:"]) {
+            [scored addObject:@[@1,@[command[0],query.length ? query : command[1],command[2]]]];
+            continue;
+        }
+        NSInteger titleScore=hwm_fuzzy_score(query,command[1]);
+        NSInteger nameScore=hwm_fuzzy_score(query,command[0]);
+        if(nameScore>=0) nameScore=MAX(0,nameScore-2);
+        NSInteger score=MAX(titleScore,nameScore);
         if(score>=0) [scored addObject:@[@(score),command]];
     }
     if(query.length) [scored sortWithOptions:NSSortStable usingComparator:^NSComparisonResult(NSArray *a,NSArray *b) { return [b[0] compare:a[0]]; }];
-    else if(self.recent.count) {
+    else if(self.recent.count && !self.windows) {
         /* With nothing typed, what was run last is one Return away. */
         NSArray *recent=self.recent;
         [scored sortWithOptions:NSSortStable usingComparator:^NSComparisonResult(NSArray *a,NSArray *b) {
@@ -439,23 +487,39 @@ static const NSInteger TanaPaletteVisible=9;
      * key, so opening the palette aborts with an NSUndefinedKeyException. */
     NSMutableArray *rows=[NSMutableArray arrayWithCapacity:scored.count];
     for(NSArray *scoredCommand in scored) [rows addObject:scoredCommand[1]];
-    self.list.query=query; self.list.rows=rows; self.list.selected=0;
-    NSString *announcement=self.list.rows.count ? [NSString stringWithFormat:@"%ld commands available",(long)self.list.rows.count] : @"No matching commands";
+    self.list.query=query; self.list.rows=rows;
+    if(self.list.selected) self.list.selected=0;
+    else [self publishMatches];
+    NSString *noun=self.windows ? @"windows" : @"commands";
+    NSString *announcement=self.list.rows.count ? [NSString stringWithFormat:@"%ld %@ available",(long)self.list.rows.count,noun] : [NSString stringWithFormat:@"No matching %@",noun];
     NSAccessibilityPostNotificationWithUserInfo(self.field,NSAccessibilityAnnouncementRequestedNotification,@{NSAccessibilityAnnouncementKey:announcement,NSAccessibilityPriorityKey:@(NSAccessibilityPriorityLow)});
     [self layoutAnimated:self.panel.visible];
 }
 - (void)toggleWithCommands:(NSArray *)commands run:(void (^)(NSString *))run
 {
-    if(self.panel.visible) { [self close]; return; }
+    [self toggleWithCommands:commands windows:NO run:run];
+}
+- (void)toggleWithCommands:(NSArray *)commands windows:(BOOL)windows run:(void (^)(NSString *))run
+{
+    if(self.panel.visible && self.windows==windows) { [self close]; return; }
     if(!self.panel) [self build];
+    BOOL switching=self.panel.visible;
+    if(self.matches) { self.matches(@[],0); self.matches=nil; }
+    self.windows=windows;
+    self.field.placeholderString=windows ? @"Find a window…    ⌥ Return to summon" : @"Run a Tana2D command…";
+    self.field.accessibilityLabel=windows ? @"Search windows" : @"Search Tana2D commands";
+    self.field.accessibilityHelp=windows ? @"Type part of an application name or window title. Use Up and Down Arrow to choose a window, then Return to show it or Option Return to summon it." :
+                                           @"Type to filter commands. Use Up and Down Arrow to choose a command, then Return to run it.";
     self.commands=commands; self.run=run; self.field.stringValue=@"";
     [self filter];
+    // Already open with the other list: it changes in place.
+    if(switching) { self.panel.accessibilityLabel=windows ? @"Tana2D window finder" : @"Tana2D command palette"; return; }
     BOOL reduce=[NSWorkspace sharedWorkspace].accessibilityDisplayShouldReduceMotion;
     NSRect frame=self.panel.frame;
     if(!reduce) { [self.panel setFrame:NSOffsetRect(frame,0,12) display:YES]; self.panel.alphaValue=0; }
     [self.panel makeKeyAndOrderFront:nil]; [self.panel makeFirstResponder:self.field];
     [self moveHighlightAnimated:NO];
-    self.panel.accessibilityLabel=@"Tana2D command palette";
+    self.panel.accessibilityLabel=windows ? @"Tana2D window finder" : @"Tana2D command palette";
     [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
         context.duration=reduce ? 0 : .16; context.timingFunction=[CAMediaTimingFunction functionWithControlPoints:.22 :1 :.36 :1];
         [[self.panel animator] setFrame:frame display:YES]; [[self.panel animator] setAlphaValue:1];
@@ -467,18 +531,44 @@ static const NSInteger TanaPaletteVisible=9;
      * the command runs, so no fade may keep this panel key. */
     self.list.pressValid=NO;
     if(!self.panel.visible) return;
+    if(self.matches) { self.matches(@[],0); self.matches=nil; }
     [self.panel orderOut:nil]; self.run=nil;
 }
 - (void)activate:(NSInteger)row
 {
     if(row<0 || row>=(NSInteger)self.list.rows.count) return;
     NSString *name=[[self.list.rows[row][0] retain] autorelease];
+    BOOL alternate=(NSApp.currentEvent.modifierFlags & NSEventModifierFlagOption)!=0;
+    if([name isEqualToString:@"save-place:"]) name=[name stringByAppendingString:self.field.stringValue];
+    else if(alternate && [name hasPrefix:@"goto:"]) name=[@"summon:" stringByAppendingString:[name substringFromIndex:5]];
+    else if(alternate && [name hasPrefix:@"visit-place:"]) name=[@"remove-place:" stringByAppendingString:[name substringFromIndex:12]];
     if(!self.recent) self.recent=[NSMutableArray array];
-    [self.recent removeObject:name]; [self.recent insertObject:name atIndex:0];
-    while(self.recent.count>5) [self.recent removeLastObject];
+    // A window is not a command: the window list keeps its own recency.
+    if(!self.windows && ![name containsString:@"-place:"]) {
+        [self.recent removeObject:name]; [self.recent insertObject:name atIndex:0];
+        while(self.recent.count>5) [self.recent removeLastObject];
+    }
     void (^run)(NSString *)=[[self.run copy] autorelease];
     [self close];
     if(run) run(name);
+}
+/* A window's title arrived after the list was shown (titles are fetched off
+ * the frame thread): the row says it now, and the selection stays put. */
+- (void)retitle:(NSString *)name title:(NSString *)title
+{
+    if(!name || !title.length || !self.panel.visible) return;
+    NSMutableArray *commands=[[self.commands mutableCopy] autorelease];
+    BOOL changed=NO;
+    for(NSUInteger i=0;i<commands.count;i++) {
+        NSArray *entry=commands[i];
+        if(![entry[0] isEqual:name] || [entry[1] isEqual:title]) continue;
+        commands[i]=@[entry[0],title,entry.count>2 ? entry[2] : @""]; changed=YES;
+    }
+    if(!changed) return;
+    self.commands=commands;
+    NSString *selected=self.list.selected>=0 && self.list.selected<(NSInteger)self.list.rows.count ? [[self.list.rows[self.list.selected][0] retain] autorelease] : nil;
+    [self filter];
+    for(NSInteger i=0;selected && i<(NSInteger)self.list.rows.count;i++) if([self.list.rows[i][0] isEqual:selected]) { self.list.selected=i; break; }
 }
 - (void)controlTextDidChange:(NSNotification *)note { (void)note; [self filter]; }
 - (BOOL)control:(NSControl *)control textView:(NSTextView *)textView doCommandBySelector:(SEL)command
@@ -487,7 +577,7 @@ static const NSInteger TanaPaletteVisible=9;
     NSInteger count=(NSInteger)self.list.rows.count;
     if(command==@selector(moveDown:) || command==@selector(insertTab:)) { if(count) self.list.selected=(self.list.selected+1)%count; return YES; }
     if(command==@selector(moveUp:) || command==@selector(insertBacktab:)) { if(count) self.list.selected=(self.list.selected+count-1)%count; return YES; }
-    if(command==@selector(insertNewline:)) { [self activate:self.list.selected]; return YES; }
+    if(command==@selector(insertNewline:) || command==@selector(insertNewlineIgnoringFieldEditor:) || command==@selector(insertLineBreak:)) { [self activate:self.list.selected]; return YES; }
     if(command==@selector(cancelOperation:)) { [self close]; return YES; }
     return NO;
 }

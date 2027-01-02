@@ -32,6 +32,7 @@ static inline void event_section_end(const char *name, uint64_t began)
 #define EVENT_SECTION(name, ...) do { uint64_t event_section_began_ = event_section_begin(); __VA_ARGS__; event_section_end(name, event_section_began_); } while (0)
 
 static EVENT_HANDLER(HORIZONTAL_RECONCILE) { (void)context; (void)param1; horizontal_reconcile(); }
+static EVENT_HANDLER(HORIZONTAL_ORDER_RESULT) { (void)param1; horizontal_order_result(context); }
 static EVENT_HANDLER(HORIZONTAL_RESUME) { (void)context; (void)param1; horizontal_resume(); }
 static EVENT_HANDLER(HORIZONTAL_BEGIN) { (void)context; (void)param1; horizontal_begin(); }
 static EVENT_HANDLER(HORIZONTAL_TICK) { (void)context; (void)param1; horizontal_tick(); }
@@ -113,6 +114,25 @@ static void window_did_receive_focus(struct window_manager *wm, struct mouse_sta
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunused-parameter"
+// The event loop owns the process and window tables. Registration can take
+// seconds in an unresponsive app. Until publication the observer is detached,
+// so its callbacks cannot race admission or run against a dead process.
+struct application_observation {
+    struct application *application;
+    struct process *process;
+    bool observed;
+};
+
+static void application_observation_discard(struct application_observation *job)
+{
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        application_unobserve(job->application);
+        application_destroy(job->application);
+        free(job);
+    });
+}
+
+static EVENT_HANDLER(APPLICATION_OBSERVED);
 static EVENT_HANDLER(APPLICATION_LAUNCHED)
 {
     struct process *process = context;
@@ -204,28 +224,55 @@ static EVENT_HANDLER(APPLICATION_LAUNCHED)
     // simply ignore the event..
     //
 
-    struct application *application = window_manager_find_application(&g_window_manager, process->pid);
-    if (application) { return; } else { application = application_create(process); }
-
-    bool observed;
-    EVENT_SECTION("application_observe", observed = application_observe(application));
-    if (!observed) {
-        bool ax_retry = application->ax_retry;
-
-        application_unobserve(application);
-        application_destroy(application);
-        debug("%s: could not observe notifications for %s (%d) (%d)\n", __FUNCTION__, process->name, process->pid, ax_retry);
-
-        if (ax_retry) {
-            __block ProcessSerialNumber psn = process->psn;
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 0.1f * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-                struct process *_process = process_manager_find_process(&g_process_manager, &psn);
-                if (_process) event_loop_post(&g_event_loop, APPLICATION_LAUNCHED, _process, 0);
-            });
-        }
-
+    if (process->observation_pending || window_manager_find_application(&g_window_manager, process->pid)) return;
+    struct application_observation *job = calloc(1, sizeof(*job));
+    if (!job) return;
+    job->application = application_create(process);
+    process->observation_pending = true;
+    // An initial restore must discover its windows before loading the layout.
+    if (param1) {
+        job->process = process;
+        job->observed = application_prepare_observer(job->application);
+        EVENT_HANDLER_APPLICATION_OBSERVED(job, 0);
         return;
     }
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ @autoreleasepool {
+        job->observed = application_prepare_observer(job->application);
+        // Only the main thread adds/removes processes. Post in order with
+        // termination, with a fresh lookup instead of a borrowed pointer.
+        dispatch_async(dispatch_get_main_queue(), ^{
+            struct application *app = job->application;
+            job->process = process_manager_find_process(&g_process_manager, &app->psn);
+            if (!job->process || job->process->pid != app->pid) {
+                application_observation_discard(job);
+                return;
+            }
+            event_loop_post(&g_event_loop, APPLICATION_OBSERVED, job, 0);
+        });
+    }});
+}
+
+static EVENT_HANDLER(APPLICATION_OBSERVED)
+{
+    struct application_observation *job = context;
+    struct process *process = job->process;
+    struct application *application = job->application;
+    process->observation_pending = false;
+    if (__atomic_load_n(&process->terminated, __ATOMIC_ACQUIRE) ||
+        window_manager_find_application(&g_window_manager, process->pid) || !job->observed) {
+        if (!job->observed && application->ax_retry) {
+            __block ProcessSerialNumber psn = application->psn;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 0.1f * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+                struct process *live = process_manager_find_process(&g_process_manager, &psn);
+                if (live) event_loop_post(&g_event_loop, APPLICATION_LAUNCHED, live, 0);
+            });
+        }
+        application_observation_discard(job);
+        return;
+    }
+    free(job);
+    application->is_hidden = application_is_hidden(application);
+    application_attach_observer(application);
 
     if (window_manager_find_lost_front_switched_event(&g_window_manager, process->pid)) {
         event_loop_post(&g_event_loop, APPLICATION_FRONT_SWITCHED, process, 0);
@@ -284,6 +331,10 @@ static EVENT_HANDLER(APPLICATION_LAUNCHED)
             }
         }
 
+        // A launching application is still setting its first windows up:
+        // one floated by default is decided again once it has settled.
+        if (window->admit_float) window_manager_arm_admission(window);
+
         if (window_manager_is_window_eligible(window)) {
             event_signal_push(SIGNAL_WINDOW_CREATED, window);
         }
@@ -318,6 +369,7 @@ static EVENT_HANDLER(APPLICATION_LAUNCHED)
 static EVENT_HANDLER(APPLICATION_TERMINATED)
 {
     struct process *process = context;
+    horizontal_gesture_app_exited(process->pid);
     struct application *application = window_manager_find_application(&g_window_manager, process->pid);
 
     if (!application) {
@@ -350,7 +402,7 @@ static EVENT_HANDLER(APPLICATION_TERMINATED)
             continue;
         }
 
-        horizontal_removing(window,true);
+        horizontal_destroying(window,true);
         struct view *view = window_manager_find_managed_window(&g_window_manager, window);
         if (view) {
 
@@ -433,8 +485,7 @@ static EVENT_HANDLER(APPLICATION_FRONT_SWITCHED)
         uint64_t psn_sid = process_manager_active_space_for_psn(application->connection);
 
         uint64_t last_cmd_tab_time = __atomic_load_n(&__last_cmd_tab_time, __ATOMIC_RELAXED);
-        float dt = ((float) read_os_timer() - last_cmd_tab_time) * (1000.0f / (float)read_os_freq());
-        if (dt > 1500.0f) {
+        if (input_event_age_ns(read_os_timer(), last_cmd_tab_time) > 1500ULL * NSEC_PER_MSEC) {
             CFTypeRef dummy = NULL;
             AXUIElementCopyAttributeValue(application->ref, CFSTR("__fence"), &dummy);
         }
@@ -644,6 +695,19 @@ static EVENT_HANDLER(WINDOW_ADMIT)
     window_manager_admit_settled_window(&g_space_manager, &g_window_manager, window, modal);
 }
 
+/* What a window's application did not say as the window appeared (ax_window_reread). */
+static EVENT_HANDLER(WINDOW_REREAD)
+{
+    struct window_reread *reread = context;
+    struct window *window = window_manager_find_window(&g_window_manager, reread->wid);
+    if (window && __sync_bool_compare_and_swap(&window->id_ptr, &window->id, &window->id)) {
+        window_manager_reread_window(&g_window_manager, window, reread);
+    }
+    if (reread->role) CFRelease(reread->role);
+    if (reread->subrole) CFRelease(reread->subrole);
+    free(reread);
+}
+
 static EVENT_HANDLER(WINDOW_CREATED)
 {
     // Asked off this thread by every poster (ax_window_created, the Firefox
@@ -656,7 +720,29 @@ static EVENT_HANDLER(WINDOW_CREATED)
     if (!window_id) { CFRelease(context); return; }
 
     struct window *existing_window = window_manager_find_window(&g_window_manager, window_id);
-    if (existing_window) { CFRelease(context); return; }
+    if (existing_window) {
+        // Promote the same tile in place when Firefox starts answering
+        // again. Never give it a new slot or overwrite a live registration.
+        struct application *app=existing_window->application;
+        if(app && (!existing_window->ref || app->firefox_ax_unavailable) && app->pid==ax_window_pid(context) && app->observer_ref) {
+            if(app->firefox_ax_unavailable) {
+                for(int i=0;i<array_count(ax_application_notification);i++) {
+                    if(app->notification & (1<<i)) continue;
+                    AXError result=AXObserverAddNotification(app->observer_ref,app->ref,ax_application_notification[i],app);
+                    if(result==kAXErrorSuccess || result==kAXErrorNotificationAlreadyRegistered) app->notification|=1<<i;
+                }
+                if((app->notification & AX_APPLICATION_ALL)==AX_APPLICATION_ALL) app->firefox_ax_unavailable=false;
+            }
+            if(!app->firefox_ax_unavailable && !existing_window->ref && existing_window->id_ptr) {
+                existing_window->ref=context;
+                if(window_ax_can_resize(existing_window)) window_set_flag(existing_window,WINDOW_RESIZABLE);
+                window_observe(existing_window);
+                existing_window->title_stale=true;
+                return;
+            }
+        }
+        CFRelease(context); return;
+    }
 
     pid_t window_pid = ax_window_pid(context);
     if (!window_pid) { CFRelease(context); return; }
@@ -678,10 +764,11 @@ static EVENT_HANDLER(WINDOW_CREATED)
         }
     }
 
-    // Not a tile yet: what it was announced with is confirmed first.
-    if (window_manager_should_manage_window(window) && !window_manager_find_managed_window(&g_window_manager, window)) {
-        window->admit_since = read_os_timer();
-        ax_window_admit_after(window->ref, window->id, 0);
+    // Not a tile yet: what it was announced with is confirmed first. So is a
+    // float that was only the default's (admit_float).
+    if ((window_manager_should_manage_window(window) && !window_manager_find_managed_window(&g_window_manager, window)) ||
+        window->admit_float) {
+        window_manager_arm_admission(window);
     }
 
     // Asked off this thread; WINDOW_FOCUSED brings the answer if it is this window.
@@ -706,7 +793,7 @@ static EVENT_HANDLER(WINDOW_DESTROYED)
 
     debug("%s: %s %d\n", __FUNCTION__, window->application ? window->application->name : "<unknown>", window->id);
 
-    EVENT_SECTION("horizontal_removing", horizontal_removing(window,false));
+    EVENT_SECTION("horizontal_removing", horizontal_destroying(window,false));
     struct view *view = window_manager_find_managed_window(&g_window_manager, window);
     if (view) {
         EVENT_SECTION("untile", space_manager_untile_window(view, window));
@@ -737,6 +824,7 @@ static EVENT_HANDLER(WINDOW_FOCUSED)
     struct window *window = window_manager_find_window(&g_window_manager, window_id);
     if (!window) {
         window_manager_add_lost_focused_event(&g_window_manager, window_id);
+        horizontal_window_unknown(window_id);
         return;
     }
 
@@ -1183,7 +1271,11 @@ static EVENT_HANDLER(DISPLAY_CHANGED)
     debug("%s: %d %lld\n", __FUNCTION__, g_display_manager.current_display_id, g_space_manager.current_space_id);
     struct view *view = space_manager_find_view(&g_space_manager, g_space_manager.current_space_id);
 
-    if (space_manager_refresh_application_windows(&g_space_manager)) {
+    // Crossing between two already visible planes changes focus only. Retain
+    // full discovery for new Spaces, invalid views and missed focus events.
+    bool known = view && !view_is_invalid(view) && !g_window_manager.window_lost_focused_event.count &&
+                 horizontal_known_display(new_did, g_space_manager.current_space_id);
+    if (!known && space_manager_refresh_application_windows(&g_space_manager)) {
         struct window *focused_window = window_manager_focused_window(&g_window_manager);
         if (focused_window && window_manager_find_lost_focused_event(&g_window_manager, focused_window->id)) {
             window_did_receive_focus(&g_window_manager, &g_mouse_state, focused_window);
@@ -1192,7 +1284,7 @@ static EVENT_HANDLER(DISPLAY_CHANGED)
     }
 
     if (!mission_control_is_active() && space_is_user(g_space_manager.current_space_id)) {
-        window_manager_validate_and_check_for_windows_on_space(&g_space_manager, &g_window_manager, g_space_manager.current_space_id);
+        if (!known) window_manager_validate_and_check_for_windows_on_space(&g_space_manager, &g_window_manager, g_space_manager.current_space_id);
 
         if (view_is_invalid(view)) {
             view_update(view);
@@ -1220,6 +1312,7 @@ static EVENT_HANDLER(DISPLAY_REMOVED)
 {
     uint32_t did = (uint32_t)(intptr_t) context;
     debug("%s: %d\n", __FUNCTION__, did);
+    horizontal_display_removing(did);
     display_manager_remove_label_for_display(&g_display_manager, did);
     window_manager_handle_display_add_and_remove(&g_space_manager, &g_window_manager, display_manager_main_display_id());
     event_signal_push(SIGNAL_DISPLAY_REMOVED, context);
@@ -1260,6 +1353,11 @@ static EVENT_HANDLER(MOUSE_DOWN)
     debug("%s: %.2f, %.2f\n", __FUNCTION__, point.x, point.y);
 
     struct window *window = window_manager_find_window_at_point(&g_window_manager, point);
+    // The popup can disappear as soon as a drag starts. A delayed lookup
+    // would then assign its drag to the managed window behind it.
+    uint32_t pressed=(uint32_t)CGEventGetIntegerValueField(context,kCGMouseEventWindowUnderMousePointer);
+    if(button==kCGMouseButtonLeft && window && pressed && pressed!=window->id &&
+       !window_manager_find_window(&g_window_manager,pressed) && !hwm_plane_overlay_owns(pressed)) goto out;
     struct application *drag_application = window ? window->application : window_manager_find_application(&g_window_manager, g_process_manager.front_pid);
     firefox_discovery_begin(drag_application, CGEventGetIntegerValueField(context, kCGMouseEventButtonNumber) == kCGMouseButtonLeft);
     if (!window || window_check_flag(window, WINDOW_FULLSCREEN)) goto out;
@@ -1421,8 +1519,7 @@ static EVENT_HANDLER(MOUSE_DRAGGED)
         }
     } else if (g_mouse_state.current_action == MOUSE_MODE_RESIZE) {
         uint64_t event_time = read_os_timer();
-        float dt = ((float) event_time - g_mouse_state.last_moved_time) * (1000.0f / (float)read_os_freq());
-        if (dt < 67.67f) goto out;
+        if (input_event_age_ns(event_time, g_mouse_state.last_moved_time) < 67670ULL * NSEC_PER_USEC) goto out;
 
         int dx = point.x - g_mouse_state.down_location.x;
         int dy = point.y - g_mouse_state.down_location.y;
@@ -1520,8 +1617,7 @@ static EVENT_HANDLER(MOUSE_MOVED)
 
     if (__atomic_load_n(&__pending_gesture, __ATOMIC_RELAXED)) goto out;
     uint64_t last_gesture_time = __atomic_load_n(&__last_gesture_time, __ATOMIC_RELAXED);
-    float dt = ((float) read_os_timer() - last_gesture_time) * (1000.0f / (float)read_os_freq());
-    if (dt < 120.0f) goto out;
+    if (input_event_age_ns(read_os_timer(), last_gesture_time) < 120ULL * NSEC_PER_MSEC) goto out;
 
     if (!horizontal_hover_allowed(point)) goto out;
     uint64_t section = event_section_begin();
@@ -1774,40 +1870,29 @@ static EVENT_HANDLER(SYSTEM_WOKE)
     event_signal_push(SIGNAL_SYSTEM_WOKE, NULL);
 }
 
+#include "daemon_response.h"
+
 static EVENT_HANDLER(DAEMON_MESSAGE)
 {
     TIME_FUNCTION;
-
-    FILE *rsp         = NULL;
-    int bytes_read    = 0;
-    int bytes_to_read = 0;
-
-    struct timeval timeout = { .tv_sec = 0, .tv_usec = 100000 };
-    setsockopt(param1, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-    if (read(param1, &bytes_to_read, sizeof(int)) == sizeof(int) && bytes_to_read >= 2 && bytes_to_read <= 65536) {
-        char *message = ts_alloc_unaligned(bytes_to_read);
-
-        do {
-            int cur_read = read(param1, message+bytes_read, bytes_to_read-bytes_read);
-            if (cur_read <= 0) break;
-
-            bytes_read += cur_read;
-        } while (bytes_read < bytes_to_read);
-
-        if (bytes_read == bytes_to_read && message[bytes_read-1] == 0 && message[bytes_read-2] == 0 && (rsp = fdopen(param1, "w"))) {
-            debug_message(__FUNCTION__, message);
-            handle_message(rsp, message);
-
-            fflush(rsp);
-            fclose(rsp);
-
-            return;
-        }
-    }
-
-    socket_close(param1);
+    char *message = context;
+    debug_message(__FUNCTION__, message);
+    daemon_respond(param1, message, handle_message);
+    free(message);
 }
 #pragma clang diagnostic pop
+
+/* Count queued input without changing FIFO ordering. Producers increment
+ * before publishing the event, so housekeeping errs on the side of yielding. */
+static unsigned event_loop_urgent_input;
+static bool event_loop_is_urgent(int type)
+{
+    return type==HORIZONTAL_INPUT || type==MOUSE_DOWN || type==MOUSE_UP || type==MOUSE_DRAGGED;
+}
+bool event_loop_has_urgent_input(void)
+{
+    return __atomic_load_n(&event_loop_urgent_input,__ATOMIC_ACQUIRE)!=0;
+}
 
 static void *event_loop_run(void *context)
 {
@@ -1827,6 +1912,7 @@ static void *event_loop_run(void *context)
             } while (!__sync_bool_compare_and_swap(&event_loop->head, head, next));
 
             int type = __atomic_load_n(&next->type, __ATOMIC_RELAXED);
+            if(event_loop_is_urgent(type)) __atomic_fetch_sub(&event_loop_urgent_input,1,__ATOMIC_RELEASE);
             if (horizontal_event_settles(type, __atomic_load_n(&next->context, __ATOMIC_RELAXED),
                                          __atomic_load_n(&next->param1, __ATOMIC_RELAXED))) horizontal_event_settle();
             event_section_name = NULL; event_section_ms = 0;
@@ -1857,6 +1943,7 @@ void event_loop_post(struct event_loop *event_loop, enum event_type type, void *
     bool success;
     struct event *tail, *new_tail;
 
+    if(event_loop_is_urgent(type)) __atomic_fetch_add(&event_loop_urgent_input,1,__ATOMIC_RELEASE);
     new_tail = memory_pool_push(&event_loop->pool, sizeof(struct event));
     __atomic_store_n(&new_tail->type, type, __ATOMIC_RELEASE);
     __atomic_store_n(&new_tail->param1, param1, __ATOMIC_RELEASE);

@@ -215,8 +215,8 @@ struct view
     int window_gap;
     uint32_t auto_balance;
     uint64_t flags;
-    double strip_offset, strip_from_offset, strip_target_offset, strip_scroll_start;
-    double strip_gesture_origin, strip_last_progress, strip_last_time, strip_velocity;
+    double strip_offset, strip_from_offset, strip_target_offset, strip_scroll_start, strip_last_time;
+    double strip_projected_until;
     bool strip_scrolling;
 };
 

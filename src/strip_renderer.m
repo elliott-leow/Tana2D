@@ -2,11 +2,28 @@
 #include "plane_geometry.h"
 static bool hwm_view_in_motion(struct view *view,double now);
 static void horizontal_event_settle(void);
-static double hwm_rendered_offset, hwm_rendered_camera_y; // The camera of the frame last drawn.
+static void hwm_drag_native_pending_pan(struct view *view,struct window *window,double now);
+static bool hwm_tile_split_begin_renderer_adoption(struct view *view,struct window *window);
+static void hwm_tile_split_end_renderer_adoption(struct view *view);
+static uint64_t hwm_middle_draw_space;
+static double hwm_rendered_offset, hwm_rendered_camera_y, hwm_rendered_plane_scale; // The camera of the frame last drawn.
+#include "plane_projection.h"
+// A layout animation already drawn in motion must finish before native
+// landing, which uses the final world coordinates without interpolation.
+static bool hwm_native_placement_ready(struct view *view,double now)
+{
+    bool carrying=(hwm_drag_window || hwm_item_drag.confirmed) && now-hwm_drag_edge_panned_at<.05;
+    return hwm_plane_scale==1 && !carrying && !hwm_wheel_projecting(now) && !hwm_camera_animating && !view->strip_scrolling &&
+           now>=view->strip_projected_until &&
+           !hwm_plane_y_scrolling && !__atomic_load_n(&__pending_gesture,__ATOMIC_RELAXED) && !hwm_mouse_pan_active(now);
+}
 static bool hwm_render(struct view *view, double now)
 {
+    // Display changes and drawing share the model loop. Keep ownership
+    // through the tick that presents the final direct-pan sample.
+    if(view->sid==hwm_middle_draw_space) hwm_middle_draw_space=0;
 #ifdef HWM_NATIVE_ZOOM
-    if(hwm_plane_scale==1 && !hwm_camera_animating && !view->strip_scrolling && !hwm_plane_y_scrolling && !__atomic_load_n(&__pending_gesture,__ATOMIC_RELAXED)) {
+    if(hwm_native_placement_ready(view,now)) {
         hwm_zoom_workspace=false;
         hwm_zoom_rest_focus(view);
         bool pending=hwm_zoom_render_native(view,now);
@@ -20,17 +37,34 @@ static bool hwm_render(struct view *view, double now)
     CGRect bounds = hwm_bounds(view);
     double offset = hwm_offset(view, now);
     double camera_y=hwm_plane_camera_y(now), plane_scale=hwm_plane_scale;
-    hwm_rendered_offset = offset; hwm_rendered_camera_y = camera_y;
+    // At actual size a mouse held on a half point must draw the exact
+    // placement AppKit will use on release. Round only the presentation.
+    // The grab still accumulates the full displacement from its origin.
+    bool direct_pan=hwm_mouse_pan_active(now);
+    if(plane_scale==1 && !hwm_camera_animating && !view->strip_scrolling && !hwm_plane_y_scrolling &&
+       (direct_pan || hwm_middle_protects_camera(now))) {
+        offset=round(offset);
+        camera_y=round(camera_y);
+    }
+    double leadX=fmax(-240,fmin(240,3*(offset-hwm_rendered_offset)*plane_scale));
+    double leadY=fmax(-240,fmin(240,3*(camera_y-hwm_rendered_camera_y)*plane_scale));
+    hwm_rendered_offset = offset; hwm_rendered_camera_y = camera_y; hwm_rendered_plane_scale=plane_scale;
     bool active = hwm_camera_animating || view->strip_scrolling || hwm_plane_y_scrolling;
     bool batched=false;
     // While the strip is travelling, a window that is off screen before and
     // after a frame does not need that frame: only what can be seen is moved.
     // Everything is brought up to date once the strip rests.
     bool travelling=hwm_view_in_motion(view,now);
+    // Use a single presentation path throughout a grab, including when a
+    // window crosses the menu bar or the boundary between two displays.
+    view->strip_projected_until=0;
     if(hwm_shelf_moving(now)) active=true;
     hwm_visibility_prepare(view,now);
-    CGRect screen=hwm_screen(view);
-    CGRect visible=CGRectInset(bounds,-HSTRIP_OFFSCREEN_MARGIN,-HSTRIP_OFFSCREEN_MARGIN);
+    CGRect screen=hwm_screen(view),surface=hwm_display_surface(view);
+    CGRect visible=CGRectInset(surface,-HSTRIP_OFFSCREEN_MARGIN,-HSTRIP_OFFSCREEN_MARGIN);
+    // Warm only the leading edge for up to three frames. A projected
+    // offscreen window keeps its hidden flag until it actually enters.
+    if(travelling) visible=CGRectUnion(visible,CGRectOffset(visible,leadX,leadY));
     for (struct window_node *node = window_node_find_first_leaf(view->root); node; node = window_node_find_next_leaf(node)) {
         for (int i = 0; i < node->window_count; ++i) {
             struct window *window = window_manager_find_window(&g_window_manager, node->window_list[i]);
@@ -39,6 +73,7 @@ static bool hwm_render(struct view *view, double now)
              * AppKit's final surface. Never overwrite that surface with an old
              * model point while CGWindowList is unavailable. Adopt it using
              * the last displayed camera before applying any newer camera. */
+            if(direct_pan && window->strip_native_move_pending) hwm_drag_native_pending_pan(view,window,now);
             if(window->strip_native_move_pending) {
                 CGRect shown=CGRectNull,native=CGRectNull;
                 double old_scale=window->strip_last_plane_scale;
@@ -52,23 +87,20 @@ static bool hwm_render(struct view *view, double now)
                 window->strip_height=window->strip_from_height=native.size.height;
                 window->strip_last_frame=native; window->strip_last_frame.origin=shown.origin;
                 window->strip_start=now-hwm_duration;
-                window->strip_native_move_pending=false; window->strip_transform_dirty=true;
+                window->strip_native_move_pending=window->strip_native_move_confirmed=false; window->strip_transform_dirty=true;
             }
             if(hwm_workflow_tab_hidden(window)) {
                 if(!batched) { hwm_batch_begin_plane(); batched=true; }
                 hwm_visibility_set(window,true,CGRectNull);
                 // Hidden tabs need opacity only. Never move a native anchor
                 // offscreen just to park its displayed surface.
-                window->strip_tab_parked=true; window->strip_size_pending=false;
+                window->strip_size_pending=false;
                 if(now-window->strip_start<hwm_duration+.5) active=true;
                 continue;
             }
-            if(window->strip_tab_parked && hwm_duration>.01) {
-                // A tab arrives in place, so it is revealed with a fade rather than a flight.
-                scripting_addition_set_opacity(window->id,0,0);
-                scripting_addition_set_opacity(window->id,hwm_window_alpha(window),.16);
-            }
-            window->strip_tab_parked=false;
+            // The visibility transaction below reveals a restored tab
+            // together with its new placement. An independent fade from
+            // zero can blink a tab already revealed by the native path.
             // AX notifications can arrive after mouse-up or during a camera
             // animation. Defer reconciliation while our own resize is in flight,
             // but never discard the application's final accepted geometry.
@@ -76,7 +108,7 @@ static bool hwm_render(struct view *view, double now)
                 active=true;
                 bool size_animation=now-window->strip_start<hwm_duration &&
                     (fabs(window->strip_width-window->strip_from_width)>.5 || fabs(window->strip_height-window->strip_from_height)>.5);
-                if(!size_animation && !window->strip_size_pending && !hwm_resize_busy(window)) {
+                if(!direct_pan && !hwm_camera_animating && !size_animation && !window->strip_size_pending && !hwm_resize_busy(window)) {
                     CGRect measured=CGRectNull;
                     horizontal_event_settle();
                     // A display-sized frame may be native fullscreen; the resize
@@ -99,7 +131,12 @@ static bool hwm_render(struct view *view, double now)
             double y = hwm_window_sample(window->strip_from_y,window->strip_world_y,window->strip_vel_y,elapsed,hwm_window_zeta,&unused);
             double height = hwm_window_sample(window->strip_from_height,window->strip_height,window->strip_vel_height,elapsed,1,&unused);
             double width = hwm_window_sample(window->strip_from_width,window->strip_width,window->strip_vel_width,elapsed,1,&unused);
-            if (t < 1) active = true;
+            if(t<1) {
+                active=true;
+                if(fabs(x-window->strip_world_x)>.5 || fabs(y-window->strip_world_y)>.5 ||
+                   fabs(width-window->strip_width)>.5 || fabs(height-window->strip_height)>.5)
+                    view->strip_projected_until=fmax(view->strip_projected_until,window->strip_start+hwm_duration);
+            }
             /* The application's native frame stays fixed. Only its compositor
              * transform projects it onto the plane, so AppKit cannot clamp a
              * pan back onto the menu-bar edge. strip_last_frame stores displayed
@@ -124,6 +161,14 @@ static bool hwm_render(struct view *view, double now)
                 x+=(round(window->strip_world_x)-window->strip_world_x)*grid;
                 y+=(round(window->strip_world_y)-window->strip_world_y)*grid;
             }
+            // A save sheet can cancel the close. Slide only the image, so
+            // neither the layout nor a saved camera inherits the effect.
+            bool sliding=window->strip_close_pending && window->strip_close_ghost && hwm_close_style==1 && hwm_duration>.01;
+            if(sliding) {
+                double progress=fmax(0,fmin(1,(now-window->strip_close_start)/HWMCloseDuration));
+                y+=fmin(120,height*.12)*progress*progress;
+                view->strip_projected_until=fmax(view->strip_projected_until,window->strip_close_start+HWMCloseDuration);
+            }
             x=hwm_pixel(x*plane_scale)/plane_scale; y=hwm_pixel(y*plane_scale)/plane_scale;
             own_offset=hwm_pixel(own_offset*plane_scale)/plane_scale; own_y=hwm_pixel(own_y*plane_scale)/plane_scale;
             CGRect base=CGRectMake(round(hwm_plane_project_physical(x,own_offset,bounds.origin.x,plane_scale)),
@@ -137,12 +182,14 @@ static bool hwm_render(struct view *view, double now)
              * exactly where the window is drawn. Its size stays whole points. */
             base.origin=frame.origin;
             CGRect last = window->strip_last_frame;
-            bool hidden=!CGRectIntersectsRect(frame,screen);
+            bool hidden=!CGRectIntersectsRect(frame,surface);
             bool revealing=window->strip_offscreen && !hidden;
             // Drawn off screen it is already out of sight. Hiding it waits
             // for rest, so a window that the camera sweeps out of view and
             // back costs no helper command in the middle of the motion.
-            if(hidden && travelling && !window->strip_offscreen) active=true;
+            // Off this display can still mean on the adjacent desktop.
+            // Hide in the movement transaction before skipping distant frames.
+            if(hidden && travelling && !window->strip_offscreen && !hwm_planes_overlaps_other(frame)) active=true;
             else if(hidden && (!window->strip_offscreen || hwm_visibility_has_companion(window->id))) {
                 if(!batched) { hwm_batch_begin_plane(); batched=true; }
                 hwm_visibility_set(window,true,frame);
@@ -178,14 +225,19 @@ static bool hwm_render(struct view *view, double now)
              * menu bar AppKit would push the frame back down, and a window
              * completely off screen is pulled back to the edge: those, and
              * any resize, keep the presentation transform. */
-            bool ride=plane_scale==1 && !resize && !anchor_moved && !hidden && !window->strip_size_pending &&
+            bool restore_size=!resize && window->frame.size.width>0 && window->frame.size.height>0 &&
+                hwm_zoom_size_restoring(window->id) &&
+                (fabs(base.size.width-window->frame.size.width)>1 || fabs(base.size.height-window->frame.size.height)>1);
+            bool ride=!sliding && !restore_size && !direct_pan && !hwm_wheel_projecting(now) && !(hwm_camera_wheel && hwm_camera_animating) && plane_scale==1 && !resize && !anchor_moved && !hidden && !window->strip_size_pending &&
                       !window->strip_native_resize_pending && frame.origin.y>=screen.origin.y-.5 &&
-                      !hwm_planes_spills(frame) && scripting_addition_plane_native_supported();
+                      !hwm_planes_spills(frame) && !hwm_planes_overlaps_other(frame) && scripting_addition_plane_native_supported();
             bool send=ride ? move || window->strip_transform_dirty || !window->strip_native_riding :
                              move || window->strip_transform_dirty || !window->strip_plane_scaled || window->strip_last_plane_scale!=plane_scale;
             if(send) {
                 if(!batched) { hwm_batch_begin_plane(); batched=true; }
                 if(ride ? !scripting_addition_set_plane_native(window->id,frame.origin.x,frame.origin.y) :
+                   restore_size ? !scripting_addition_set_plane_transform_xy(window->id,frame.origin.x,frame.origin.y,
+                            base.size.width*plane_scale/window->frame.size.width,base.size.height*plane_scale/window->frame.size.height) :
                           !scripting_addition_set_plane_transform(window->id,frame.origin.x,frame.origin.y,plane_scale)) {
                     ++hwm_move_failures; hwm_backend_ok=false;
                     hwm_batch_end(); return false;
@@ -215,7 +267,7 @@ static bool hwm_render(struct view *view, double now)
             }
             node->area = (struct area) { frame.origin.x, frame.origin.y, frame.size.width, frame.size.height };
             if (window->strip_size_pending) {
-                if (now-window->strip_size_sent_at < .25 || t < 1 || hwm_resize_busy(window)) {
+                if (direct_pan || hwm_camera_animating || now-window->strip_size_sent_at < .25 || t < 1 || hwm_resize_busy(window)) {
                     active = true;
                 } else {
                     window->strip_size_pending = false;
@@ -241,8 +293,10 @@ static bool hwm_render(struct view *view, double now)
                         // about minimum width. Learn only a rejected shrink.
                         if(actual.size.width>window->strip_width+1)
                             window->strip_min_width=fmax(window->strip_min_width,actual.size.width);
+                        bool tiling_adoption=hwm_tile_split_begin_renderer_adoption(view,window);
                         hwm_column_width(view,window,actual.size.width);
                         if(isfinite(actual.size.height) && actual.size.height>=100) window->strip_height=actual.size.height;
+                        if(tiling_adoption) hwm_tile_split_end_renderer_adoption(view);
                         window->strip_full_width = false;
                         window->strip_last_frame.size = actual.size;
                         if(batched) hwm_batch_end();
@@ -268,12 +322,16 @@ static bool hwm_render(struct view *view, double now)
 
 static bool hwm_view_in_motion(struct view *view,double now)
 {
-    return hwm_camera_animating || view->strip_scrolling || hwm_plane_y_scrolling || __atomic_load_n(&__pending_gesture,__ATOMIC_ACQUIRE) ||
-           now-hwm_last_input<.15 || hwm_shelf_moving(now);
+    return hwm_camera_animating || ((hwm_drag_window || hwm_item_drag.confirmed) && now-hwm_drag_edge_panned_at<.05) ||
+           view->strip_scrolling || hwm_plane_y_scrolling || __atomic_load_n(&__pending_gesture,__ATOMIC_ACQUIRE) ||
+           hwm_mouse_pan_active(now) || now-hwm_last_input<.15 || hwm_shelf_moving(now);
 }
 
 static bool horizontal_window_changed(struct window *window, struct view *view, bool resized)
 {
+#ifdef HWM_PLANE_GROUPS_H
+    if(window && window->id!=hwm_drag_window) hwm_snap_index_invalidate();
+#endif
     if (!hwm_ready || !view || view->layout != VIEW_STRIP) return false;
     if (hwm_paused || hwm_overview_active) return true;
 #ifdef HWM_NATIVE_ZOOM
@@ -337,6 +395,9 @@ static bool horizontal_window_changed(struct window *window, struct view *view, 
 
 static bool horizontal_window_moved(struct window *window)
 {
+#ifdef HWM_PLANE_GROUPS_H
+    if(window && window->id!=hwm_drag_window) hwm_snap_index_invalidate();
+#endif
     struct view *view = window_manager_find_managed_window(&g_window_manager,window);
     // A floating window is moved by its application; one tick re-seats its border.
     if (hwm_ready && !view && window->id==hwm_feedback_focus_id) hwm_wake();
@@ -363,9 +424,15 @@ static bool horizontal_resize_event(struct window *window)
     if (window->id==hwm_edge_window) { hwm_edge_update(window,view); hwm_wake(); return true; }
     // Entering native fullscreen is a resize too. The tile is handed to
     // macOS here: the engine's own check can find this frame already cached.
-    if (hwm_fullscreen_began(window,view)) return true;
-    // A window moved to another Space is the engine's to handle.
-    if (hwm_window_left_strip(window)) return false;
+    if(hwm_mouse_pan_active(hwm_now())) {
+        // Querying a busy app about fullscreen can stall every tile. The
+        // drain checks the current Space and frame after the grab is over.
+        hwm_fullscreen_defer(window);
+    } else {
+        if(hwm_fullscreen_began(window,view)) return true;
+        // A window moved to another Space is the engine's to handle.
+        if(hwm_window_left_strip(window)) return false;
+    }
     window->strip_native_resize_pending=true;
     // AppKit may notify before WindowServer publishes the new bounds. Keep
     // sampling briefly so the first, still-old read cannot end reconciliation.

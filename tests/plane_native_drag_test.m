@@ -114,6 +114,69 @@ static void test_native_deadline_does_not_snap_without_a_displayed_sample(void)
     assert(w->strip_world_x==888 && w->strip_world_y==249);
 }
 
+/* A timed-out confirmed native release must follow a later camera pan at
+ * its last accepted world point, rather than stay at the old screen point. */
+static void test_unsampled_confirmed_drop_follows_camera(void)
+{
+    reset(); hwm_render(&view,clock_now);
+    struct window *w=&windows[0];
+    native_begin(w,CGPointMake(220,170),CGPointMake(530,410));
+    assert(hwm_drag_native_moved);
+    atomic_store(&hwm_drag_release_pending,true);
+    assert(horizontal_drop(w,CGPointZero));
+    double world=w->strip_world_x;
+    presentation_unavailable=true;
+    clock_now+=.151; hwm_drag_autoscroll(&view,clock_now);
+    assert(!hwm_drag_window && w->strip_native_move_pending);
+    hwm_plane_set_camera(&view,150,test_camera_y,false);
+    atomic_store(&hwm_middle_state,HWM_MIDDLE_PANNING);
+    hwm_render(&view,clock_now+.01);
+    atomic_store(&hwm_middle_state,HWM_MIDDLE_IDLE);
+    assert(!w->strip_native_move_pending);
+    assert(fabs(projected[0].origin.x-(12+world-150))<=1);
+    presentation_unavailable=false;
+    hwm_render(&view,clock_now+.02);
+    assert(fabs(projected[0].origin.x-(12+world-150))<=1);
+}
+
+/* If the final pair becomes available before a pan, prefer its real shown
+ * position, including at native 100% zoom. */
+static void test_pending_pan_uses_fresh_frame_and_ignores_unconfirmed(void)
+{
+    for(int mode=0;mode<2;mode++) {
+        reset(); hwm_plane_scale=mode ? 1 : .5; hwm_render(&view,clock_now);
+        struct window *w=&windows[0];
+        if(mode) w->strip_plane_scaled=false;
+        native_begin(w,CGPointMake(220,170),CGPointMake(530,410));
+        if(mode) assert(hwm_drag_native_unscaled);
+        assert(hwm_drag_native_moved);
+        atomic_store(&hwm_drag_release_pending,true);
+        assert(horizontal_drop(w,CGPointZero));
+        presentation_unavailable=true; clock_now+=.151;
+        hwm_drag_autoscroll(&view,clock_now);
+        assert(w->strip_native_move_pending);
+        double old_x=w->strip_last_offset,old_y=w->strip_last_camera_y,scale=w->strip_last_plane_scale;
+        projected[0].origin=CGPointMake(770,250);
+        presentation_unavailable=false;
+        hwm_plane_set_camera(&view,150,50,false);
+        atomic_store(&hwm_middle_state,HWM_MIDDLE_PANNING);
+        hwm_render(&view,clock_now+.01);
+        atomic_store(&hwm_middle_state,HWM_MIDDLE_IDLE);
+        assert(!w->strip_native_move_pending);
+        assert(fabs(w->strip_world_x-((770-12)/scale+old_x))<.001);
+        assert(fabs(w->strip_world_y-((250-51)/scale+old_y))<.001);
+        hwm_render(&view,clock_now+.01);
+        assert(fabs(projected[0].origin.x-(12+(w->strip_world_x-150)*scale))<=1);
+    }
+    reset(); hwm_render(&view,clock_now);
+    struct window *w=&windows[0];
+    w->strip_native_move_pending=true; w->strip_native_move_confirmed=false;
+    double x=w->strip_world_x,y=w->strip_world_y;
+    hwm_drag_native_pending_pan(&view,w,clock_now);
+    assert(w->strip_native_move_pending && w->strip_world_x==x && w->strip_world_y==y);
+    w->strip_native_move_pending=false;
+}
+
 static void native_press_and_motion(struct window *w,CGPoint point)
 {
     g_mouse_state.window=w; g_mouse_state.window_frame=actual[w->id-1];
@@ -326,6 +389,24 @@ static void test_native_finish_is_bounded_and_never_edgepans(void)
     assert(!hwm_drag_window && !hwm_drag_native);
 }
 
+static void test_late_drag_read_uses_only_a_confirmed_press(void)
+{
+    reset(); hwm_render(&view,clock_now);
+    struct window *w=&windows[0];
+    CGPoint shown=projected[0].origin;
+    drag_read_late=true;
+    native_press_and_motion(w,CGPointMake(shown.x+70,shown.y+14));
+    assert(!hwm_drag_native_moved && !hwm_drag_native_projected);
+    drag_read_late=false;
+    actual[0].origin.x+=8; projected[0].origin.x+=8;
+    assert(hwm_drag_native_sync(&view,w) && hwm_drag_native_moved && !hwm_drag_native_projected);
+    drag_read_late=true;
+    assert(hwm_drag_native_sync(&view,w) && hwm_drag_native_projected);
+    assert(fabs(projected[0].origin.x-shown.x-20)<1 && fabs(projected[0].origin.y-shown.y-10)<1);
+    drag_read_late=false;
+    hwm_drag_force_finalize(&view,false);
+}
+
 static void test_locked_native_surface_tracks_recorded_pointer(void)
 {
     reset(); hwm_render(&view,clock_now);
@@ -406,8 +487,11 @@ int main(void)
     test_unscaled_native_drag_ignores_camera_paint_lag();
     test_locked_native_without_pointer_uses_anchor_delta();
     test_locked_native_recovery_uses_anchor_delta();
+    test_late_drag_read_uses_only_a_confirmed_press();
     test_locked_native_surface_tracks_recorded_pointer();
     @autoreleasepool {
+        test_unsampled_confirmed_drop_follows_camera();
+        test_pending_pan_uses_fresh_frame_and_ignores_unconfirmed();
         test_next_native_press_finishes_the_previous_release();
         test_interrupted_native_settle_never_snaps();
         test_native_deadline_does_not_snap_without_a_displayed_sample();

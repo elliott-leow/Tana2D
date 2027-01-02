@@ -9,8 +9,8 @@ struct view { int unused; };
 static struct view view;
 static struct view *hwm_view(void) { return &view; }
 
-static uint32_t hwm_drag_window,hwm_plane_pick_window,hwm_edge_window,hwm_drop_target;
-static bool hwm_plane_pick_automatic,hwm_plane_select_click,hwm_drag_cancelled;
+static uint32_t hwm_drag_window,hwm_plane_pick_window,hwm_edge_window;
+static bool hwm_plane_background_dragged,hwm_plane_pick_automatic,hwm_plane_select_click,hwm_drag_cancelled;
 static _Atomic bool hwm_drag_native,hwm_resize_captured;
 static _Atomic bool hwm_plane_pick_drag_queued;
 static int drag_finalizations,native_recoveries,resize_aborts,pointer_aborts;
@@ -54,12 +54,14 @@ static void hwm_plane_clear_legacy_pointer(struct window *w)
     legacy_pointer_generation=0; legacy_pointer_button=-1;
 }
 
+static bool hwm_scroll_pan_held,hwm_settle_pending;
+static double hwm_scroll_pan_until;
 static void hwm_workspace_cancel(void) {}
 #include "../src/plane_interaction_lifecycle.m"
 
 static void reset(void)
 {
-    hwm_drag_window=hwm_plane_pick_window=hwm_edge_window=hwm_drop_target=0;
+    hwm_drag_window=hwm_plane_pick_window=hwm_edge_window=0;
     hwm_plane_pick_automatic=hwm_plane_select_click=hwm_drag_cancelled=false;
     atomic_store(&hwm_plane_pick_drag_queued,false);
     atomic_store(&hwm_drag_native,false);
@@ -78,7 +80,7 @@ static void test_tap_disabled_invalidates_on_tap_and_finalizes_on_event_loop(voi
 {
     reset(); struct window w={.id=7};
     hwm_drag_window=hwm_plane_pick_window=hwm_edge_window=w.id;
-    hwm_drop_target=99; hwm_plane_pick_automatic=hwm_plane_select_click=true;
+    hwm_plane_background_dragged=hwm_plane_pick_automatic=hwm_plane_select_click=true;
     hwm_drag_cancelled=true; atomic_store(&hwm_plane_pick_drag_queued,true);
     legacy_window=&w; legacy_action=1; legacy_direction=3;
     legacy_pointer_generation=44; legacy_pointer_button=0;
@@ -92,8 +94,8 @@ static void test_tap_disabled_invalidates_on_tap_and_finalizes_on_event_loop(voi
     hwm_plane_abort_interaction(&w,HWM_PLANE_INTERRUPT_TAP_DISABLED);
     hwm_plane_abort_interaction(&w,HWM_PLANE_INTERRUPT_TAP_DISABLED);
     assert(drag_finalizations==1 && resize_aborts==1 && pointer_aborts==1);
-    assert(!hwm_drag_window && !hwm_plane_pick_window && !hwm_edge_window && !hwm_drop_target);
-    assert(!hwm_plane_pick_automatic && !hwm_plane_select_click && !hwm_drag_cancelled);
+    assert(!hwm_drag_window && !hwm_plane_pick_window && !hwm_edge_window);
+    assert(!hwm_plane_background_dragged && !hwm_plane_pick_automatic && !hwm_plane_select_click && !hwm_drag_cancelled);
     assert(!atomic_load(&hwm_plane_pick_drag_queued));
     assert(last_resize_window==&w && last_resize_kept_capture);
     assert(legacy_clears==1 && !legacy_window && !legacy_action && !legacy_direction);
@@ -123,7 +125,9 @@ static void test_tap_disabled_native_drag_defers_finalization_to_native_recovery
     assert(!legacy_clears);
 
     /* A real lifecycle boundary still owns an immediate model finalization. */
+    hwm_scroll_pan_held=hwm_settle_pending=true; hwm_scroll_pan_until=123;
     hwm_plane_abort_interaction(NULL,HWM_PLANE_INTERRUPT_SUSPEND);
+    assert(!hwm_scroll_pan_held && !hwm_settle_pending && !hwm_scroll_pan_until);
     assert(drag_finalizations==1 && !hwm_drag_window);
     assert(legacy_clears==1 && !legacy_window);
 }

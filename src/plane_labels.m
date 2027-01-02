@@ -21,7 +21,7 @@
  * text changes swaps faces by alpha in the frame's transaction once the new
  * one is ready, so it never blinks. */
 #include <stdatomic.h>
-enum { HWM_LABELS=32, HWM_LABEL_TEXT=512 };
+enum { HWM_LABELS=96, HWM_LABEL_TEXT=512 };
 #define HWM_LABEL_HEIGHT 26.0
 #define HWM_LABEL_MAX_WIDTH 280.0
 #define HWM_LABEL_MARGIN 10.0 /* from the edges of the window's visible part */
@@ -41,7 +41,7 @@ static dispatch_queue_t hwm_label_queue(void)
 }
 #endif
 /* What a pill says, and the widest it may be in points. */
-typedef struct { char text[HWM_LABEL_TEXT]; pid_t pid; double limit; } HWMLabelContent;
+typedef struct { char text[HWM_LABEL_TEXT]; pid_t pid; double limit; bool iconOnly; } HWMLabelContent;
 typedef struct {
     uint32_t id; CGContextRef context;
     CGSize size;      // The pill as drawn; its surface is exactly this.
@@ -97,7 +97,7 @@ static bool hwm_plane_labels_own(uint32_t id)
     for(int i=0;i<HWM_LABELS*2;i++) if(atomic_load_explicit(&hwm_label_ids[i],memory_order_relaxed)==id) return true;
     return false;
 }
-static bool hwm_plane_overlay_owns(uint32_t id) { return hwm_plane_border_owns(id) || hwm_plane_labels_own(id); }
+static bool hwm_plane_overlay_owns(uint32_t id) { return hwm_plane_border_owns(id) || hwm_plane_labels_own(id) || (id && id==tana_locator_wid); }
 /* Step below our click-through overlays at `point` to the window under them.
  * More than one can lie there: a pill over the edge of the focus outline. */
 static void hwm_plane_overlay_look_through(CGPoint *point,CGPoint *local,uint32_t *id,int *owner)
@@ -139,11 +139,11 @@ static bool hwm_label_paint(HWMLabel *l,HWMLabelJob *job)
     CGImageRef icon=hwm_label_icon(job->content.pid);
     NSFont *font=[NSFont systemFontOfSize:12.5 weight:NSFontWeightMedium];
     NSMutableParagraphStyle *style=[[NSMutableParagraphStyle new] autorelease];
-    style.lineBreakMode=NSLineBreakByTruncatingTail;
+    style.lineBreakMode=NSLineBreakByTruncatingMiddle;
     NSDictionary *attributes=@{NSFontAttributeName:font,NSForegroundColorAttributeName:NSColor.whiteColor,NSParagraphStyleAttributeName:style};
     // The overview's caption pill: icon at 8, words from 32, 12 to spare at the end.
     double inset=icon ? 32 : 12,trail=12;
-    double natural=text.length ? ceil([text sizeWithAttributes:attributes].width)+inset+trail : HWM_LABEL_HEIGHT;
+    double natural=text.length && !(job->content.iconOnly && icon) ? ceil([text sizeWithAttributes:attributes].width)+inset+trail : HWM_LABEL_HEIGHT;
     double width=fmin(natural,job->content.limit);
     // Too narrow for a few letters: the icon alone, in a circle.
     bool words=text.length && width-inset-trail>=24;
@@ -299,12 +299,12 @@ static bool hwm_label_paint_blocked(const HWMLabel *l,const HWMLabelContent *wan
 {
     const HWMLabelContent *failed=&l->paint_failed_want;
     return l->paint_failed>0 && (l->paint_empty || now-l->paint_failed<1) &&
-           failed->pid==want->pid && failed->limit==want->limit && !strcmp(failed->text,want->text);
+           failed->pid==want->pid && failed->iconOnly==want->iconOnly && failed->limit==want->limit && !strcmp(failed->text,want->text);
 }
 /* Still right for what the window wants shown. */
 static bool hwm_label_fits(const HWMLabelFace *f,const HWMLabelContent *want)
 {
-    if(!f->painted || f->scale_generation!=hwm_surface_scale_generation || f->drawn.pid!=want->pid || strcmp(f->drawn.text,want->text)) return false;
+    if(!f->painted || f->scale_generation!=hwm_surface_scale_generation || f->drawn.pid!=want->pid || f->drawn.iconOnly!=want->iconOnly || strcmp(f->drawn.text,want->text)) return false;
     if(f->size.width>want->limit+.5) return false;
     // A truncated pill (or the icon alone) is drawn again when its room changes.
     return !(f->size.width<f->natural-.5 && f->drawn.limit!=want->limit);
@@ -360,7 +360,7 @@ static HWMLabel *hwm_label_claim(uint32_t wid,double now,bool *ok)
 }
 /* `top`: the highest a pill may sit, below the band where a click is still
  * the window's own title bar, so a click on a name always means its window. */
-typedef struct { uint32_t wid; CGRect frame; double top; pid_t pid; char text[HWM_LABEL_TEXT]; } HWMLabelTarget;
+typedef struct { uint32_t wid; CGRect frame; double top; pid_t pid; char text[HWM_LABEL_TEXT]; bool iconOnly; } HWMLabelTarget;
 static bool hwm_label_show(HWMLabel *l,const HWMLabelTarget *t,CGRect screen,double alpha,double now)
 {
     CGRect visible=CGRectIntersection(t->frame,screen);
@@ -369,7 +369,7 @@ static bool hwm_label_show(HWMLabel *l,const HWMLabelTarget *t,CGRect screen,dou
     if(room<HWM_LABEL_HEIGHT || CGRectIsNull(visible) || top+HWM_LABEL_HEIGHT+HWM_LABEL_MARGIN>CGRectGetMaxY(visible) || !t->text[0])
         return hwm_label_hide(l,now,false);
     l->seen=now;
-    HWMLabelContent want; memcpy(want.text,t->text,sizeof(want.text)); want.pid=t->pid;
+    HWMLabelContent want; memcpy(want.text,t->text,sizeof(want.text)); want.pid=t->pid; want.iconOnly=t->iconOnly;
     want.limit=fmax(HWM_LABEL_HEIGHT,floor(room/HWM_LABEL_STEP)*HWM_LABEL_STEP);
     bool ok=true;
     int f=l->front;
@@ -398,7 +398,8 @@ static bool hwm_label_show(HWMLabel *l,const HWMLabelTarget *t,CGRect screen,dou
      * paints land (panned off an edge, a quick pinch) left it spilling over
      * its neighbour for as long as the motion lasted. */
     bool overflow=replacing && front && front->size.width>room+.5;
-    if(front && front->painted && front->ordered && !hwm_label_busy(l,f) && (replacing || hwm_label_fits(front,&want))) {
+    if(front && front->painted && front->ordered && front->order_gen==l->order_gen &&
+       !hwm_label_busy(l,f) && ((replacing && front->drawn.pid==want.pid) || hwm_label_fits(front,&want))) {
         CGPoint at=hwm_label_origin(visible,top,front->size);
         if(!CGPointEqualToPoint(at,front->placed)) {
             bool placed=scripting_addition_set_plane_transform_xy(front->id,at.x,at.y,1,1);
@@ -467,10 +468,10 @@ static void hwm_plane_labels_ordered(uint32_t wid)
 #ifndef HWM_LABELS_CORE_ONLY
 /* What a window's pill says: its title, or its application's name until the
  * title arrives (or when it has none). Titles are fetched off this thread. */
-static bool hwm_plane_label_text(struct window *w,double now,char *out,size_t size)
+static bool hwm_plane_label_text(struct window *w,double now,char *out,size_t size,bool compact)
 {
     bool stale=false;
-    NSString *title=hwm_ax_title_peek(w->id,&stale);
+    NSString *title=hwm_ax_title_peek_window(w->id,w->ref,&stale);
     /* A window retitling itself several times a second (a progress count, a
      * spinner, unread badges) is read and repainted at most twice a second;
      * a wake brings the latest title once the half second is up. */
@@ -492,6 +493,24 @@ static bool hwm_plane_label_text(struct window *w,double now,char *out,size_t si
         title=hwm_ax_title(w->id,w->ref,title ?: @"",now,^(uint32_t wid,NSString *fetched_title) { (void)wid; (void)fetched_title; hwm_wake(); });
     }
     if(title.length) {
+        if(compact && w->application->name) {
+            NSString *app=@(w->application->name);
+            // Browser and editor titles commonly repeat the app name.
+            for(NSString *separator in @[@" — ",@" – ",@" - ",@" | "]) {
+                NSString *suffix=[separator stringByAppendingString:app];
+                if([title hasSuffix:suffix] && title.length>suffix.length) {
+                    title=[title substringToIndex:title.length-suffix.length]; break;
+                }
+                if([title hasPrefix:[app stringByAppendingString:separator]] && title.length>suffix.length) {
+                    title=[title substringFromIndex:suffix.length]; break;
+                }
+            }
+            if(title.length>34) {
+                NSRange left=[title rangeOfComposedCharacterSequencesForRange:NSMakeRange(0,19)];
+                NSRange right=[title rangeOfComposedCharacterSequencesForRange:NSMakeRange(title.length-13,13)];
+                title=[NSString stringWithFormat:@"%@…%@",[title substringWithRange:left],[title substringWithRange:right]];
+            }
+        }
         if(title.length>150) title=[title substringWithRange:[title rangeOfComposedCharacterSequencesForRange:NSMakeRange(0,150)]];
         if([title getCString:out maxLength:size encoding:NSUTF8StringEncoding] && out[0]) return true;
     }
@@ -502,7 +521,7 @@ static bool hwm_plane_label_text(struct window *w,double now,char *out,size_t si
 }
 static bool hwm_plane_label_eligible(struct window *w)
 {
-    return w && w->id!=hwm_drag_window && w->id!=hwm_edge_window && !w->strip_pop && !w->strip_close_ghost && !w->strip_close_pending &&
+    return w && w->id!=hwm_drag_window && w->id!=hwm_edge_window && !w->strip_close_ghost && !w->strip_close_pending &&
            !w->strip_offscreen && !hwm_workflow_tab_hidden(w) && w->application && !w->application->is_hidden &&
            window_manager_is_window_eligible(w) && !window_check_flag(w,WINDOW_FULLSCREEN) && !window_check_flag(w,WINDOW_MINIMIZE);
 }
@@ -511,19 +530,78 @@ static bool hwm_plane_labels_tick(struct view *view,double now)
     static HWMLabelTarget targets[HWM_LABELS];
     size_t count=0;
     double alpha=hwm_paused || hwm_suspended || hwm_overview_active ? 0 : hwm_plane_labels_alpha(hwm_plane_scale);
+    bool marksOnly=alpha<=0 && hwm_label_zoom>0 && !hwm_paused && !hwm_suspended && !hwm_overview_active && hwm_group_any_marked();
+    if(marksOnly) alpha=1;
     CGRect screen=hwm_screen(view);
-    if(alpha>0) for(struct window_node *n=window_node_find_first_leaf(view->root);n && count<HWM_LABELS;n=window_node_find_next_leaf(n)) {
-        for(int j=0;j<n->window_count && count<HWM_LABELS;j++) {
-            struct window *w=hwm_tile(n->window_list[j]);
-            if(!hwm_plane_label_eligible(w)) continue;
-            CGRect frame=hwm_feedback_plane_frame(view,w);
-            if(CGRectIsNull(frame) || !CGRectIntersectsRect(frame,screen)) continue;
-            HWMLabelTarget *t=&targets[count];
-            if(!hwm_plane_label_text(w,now,t->text,sizeof(t->text))) continue;
-            // The title-bar band of hwm_plane_center_click, and a little air.
-            t->wid=w->id; t->frame=frame; t->top=CGRectGetMinY(frame)+fmax(8,32*hwm_plane_scale)+4;
-            t->pid=w->application->pid; ++count;
+    if(alpha>0) {
+        /* Select from the whole viewport, not the first 32 tree entries.
+         * The fixed pool bounds WindowServer resources; focused and hovered
+         * windows win, followed by windows with more visible area. */
+        struct { struct window *window; CGRect frame; double score; bool hovered; } selected[HWM_LABELS];
+        CGPoint cursor=CGPointMake(NAN,NAN);
+        // Only the leading labels need full titles while sweeping. Their
+        // surfaces still move in the same transaction as the windows.
+        bool fast=hwm_plane_gesture.active && hypot(hwm_pan_raw_x-hwm_rendered_offset,hwm_pan_raw_y-hwm_rendered_camera_y)*hwm_plane_scale>12;
+        bool compact=hwm_plane_scale<.45 || fast;
+        if(compact && !fast && !hwm_camera_animating) SLSGetCurrentCursorLocation(g_connection,&cursor);
+        for(struct window_node *n=window_node_find_first_leaf(view->root);n;n=window_node_find_next_leaf(n)) {
+            for(int j=0;j<n->window_count;j++) {
+                struct window *w=hwm_tile(n->window_list[j]);
+                if(!hwm_plane_label_eligible(w) || (marksOnly && !hwm_group_is_marked(w->id))) continue;
+                CGRect frame=hwm_feedback_plane_frame(view,w);
+                if(CGRectIsNull(frame) || !CGRectIntersectsRect(frame,screen)) continue;
+                CGRect visible=CGRectIntersection(frame,screen);
+                bool hovered=CGRectContainsPoint(visible,cursor);
+                double score=visible.size.width*visible.size.height;
+                if(hwm_group_is_marked(w->id)) score+=5e14;
+                if(w->id==g_window_manager.focused_window_id) score+=1e15;
+                if(hovered) score+=2e15;
+                size_t pos=count;
+                while(pos>0 && selected[pos-1].score<score) --pos;
+                if(pos>=HWM_LABELS) continue;
+                size_t end=count<HWM_LABELS ? count : HWM_LABELS-1;
+                for(size_t k=end;k>pos;k--) selected[k]=selected[k-1];
+                selected[pos]=(__typeof__(selected[0])){w,frame,score,hovered};
+                if(count<HWM_LABELS) ++count;
+            }
         }
+        size_t used=0; CGRect occupied[HWM_LABELS];
+        for(size_t i=0;i<count;i++) {
+            struct window *w=selected[i].window;
+            HWMLabelTarget *t=&targets[used];
+            // Keep the name for a missing icon. Hover always gets the full title.
+            t->iconOnly=hwm_plane_scale<.2 && !selected[i].hovered && !hwm_group_is_marked(w->id);
+            if((t->iconOnly || fast) && w->application->name && w->application->name[0])
+                strlcpy(t->text,w->application->name,sizeof(t->text));
+            else if(!hwm_plane_label_text(w,now,t->text,sizeof(t->text),compact && !selected[i].hovered)) continue;
+            if(hwm_group_is_marked(w->id)) {
+                size_t length=strlen(t->text);
+                while(length>sizeof(t->text)-5) {
+                    --length;
+                    while(length>0 && ((unsigned char)t->text[length]&0xc0)==0x80) --length;
+                }
+                memmove(t->text+4,t->text,length);
+                memcpy(t->text,"✓ ",4); t->text[length+4]=0;
+            }
+            t->wid=w->id; t->frame=selected[i].frame;
+            t->top=CGRectGetMinY(t->frame)+fmax(8,32*hwm_plane_scale)+4;
+            t->pid=w->application->pid;
+            if(compact) {
+                CGRect visible=CGRectIntersection(t->frame,screen);
+                double room=fmin(HWM_LABEL_MAX_WIDTH,visible.size.width-2*HWM_LABEL_MARGIN);
+                double top=fmax(t->top,CGRectGetMinY(visible)+HWM_LABEL_MARGIN);
+                if(room<HWM_LABEL_HEIGHT || top+HWM_LABEL_HEIGHT+HWM_LABEL_MARGIN>CGRectGetMaxY(visible)) continue;
+                double width=t->iconOnly ? HWM_LABEL_HEIGHT : fmin(room,44+strlen(t->text)*8);
+                CGPoint origin=hwm_label_origin(visible,t->top,CGSizeMake(width,HWM_LABEL_HEIGHT));
+                CGRect box=CGRectInset(CGRectMake(origin.x,origin.y,width,HWM_LABEL_HEIGHT),-3,-3);
+                bool collision=false;
+                for(size_t j=0;j<used;j++) if(CGRectIntersectsRect(box,occupied[j])) { collision=true; break; }
+                if(collision && !selected[i].hovered && w->id!=g_window_manager.focused_window_id) continue;
+                occupied[used]=box;
+            }
+            ++used;
+        }
+        count=used;
     }
     else {
         // Nothing to show and nothing on screen: skip the walk entirely.

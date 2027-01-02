@@ -2,6 +2,21 @@
 #define TANA_CONFIG_H
 
 #import <Foundation/Foundation.h>
+#include <os/lock.h>
+
+/* A malformed section must not become a fresh set of defaults on reload
+ * or be merged into a subsequent save. Individual bad settings still use
+ * their documented fallbacks. */
+static inline NSString *tana_config_shape_error(id document)
+{
+    if(![document isKindOfClass:NSDictionary.class]) return @"Config root must be an object.";
+    for(NSString *key in @[@"settings",@"shortcuts",@"appRules",@"exec",@"jump",@"commands"])
+        if(document[key] && ![document[key] isKindOfClass:NSDictionary.class])
+            return [NSString stringWithFormat:@"The “%@” section must be an object.",key];
+    if(document[@"windowRules"] && ![document[@"windowRules"] isKindOfClass:NSArray.class])
+        return @"The “windowRules” section must be an array.";
+    return nil;
+}
 
 /* This file intentionally has no yabai types.  A caller supplies defaults and
  * holds a copied snapshot while processing input on another thread. */
@@ -46,6 +61,7 @@ typedef NS_ENUM(NSInteger, TanaAutofocusMode) {
     BOOL _showStripMap;
     NSArray *_stripWidths;
     NSDictionary *_shortcuts;
+    NSDictionary *_actionsByChord;
     NSDictionary *_appRules;
     NSArray *_shortcutConflicts;
     NSDictionary *_settings;
@@ -57,7 +73,7 @@ typedef NS_ENUM(NSInteger, TanaAutofocusMode) {
 @property(nonatomic, readonly) TanaAutofocusMode autofocusMode;
 @property(nonatomic, readonly) BOOL showStripMap;
 @property(nonatomic, readonly, copy) NSArray *stripWidths;
-@property(nonatomic, readonly, copy) NSDictionary *shortcuts; /* action -> TanaShortcutBinding */
+@property(nonatomic, readonly, copy) NSDictionary *shortcuts; /* action -> TanaShortcutBinding; extra exec/jump bindings may use distinct keys */
 @property(nonatomic, readonly, copy) NSArray *shortcutConflicts; /* action names rejected as duplicate */
 /* Human-readable problems found while reading the file: unreadable bindings,
  * duplicate shortcuts, and values of the wrong type. Empty when clean. */
@@ -85,6 +101,7 @@ typedef NS_ENUM(NSInteger, TanaAutofocusMode) {
 @private
     NSString *_path;
     NSDictionary *_defaultShortcuts;
+    os_unfair_lock _snapshotLock;
     TanaConfigSnapshot *_snapshot;
     NSMutableDictionary *_document;
     NSString *_lastError;

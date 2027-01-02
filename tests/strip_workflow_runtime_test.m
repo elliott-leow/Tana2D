@@ -15,7 +15,7 @@
 typedef int HStripPlacement;
 enum window_op_error { WINDOW_OP_ERROR_SUCCESS, WINDOW_OP_ERROR_CANT_MINIMIZE, WINDOW_OP_ERROR_ALREADY_MINIMIZED, WINDOW_OP_ERROR_NOT_MINIMIZED, WINDOW_OP_ERROR_DEMINIMIZE_FAILED };
 
-struct application { pid_t pid; ProcessSerialNumber psn; };
+struct application { pid_t pid; ProcessSerialNumber psn; bool is_hidden; };
 struct window {
     uint32_t id; struct application *application; AXUIElementRef ref; unsigned flags;
     uint64_t strip_column; double strip_width, strip_saved_width, strip_weight, strip_min_width, strip_world_x, strip_world_y, strip_height;
@@ -32,6 +32,9 @@ static struct window windows[4];
 static struct window_node nodes[4];
 static struct view view;
 static int g_connection, layout_calls;
+#include "../src/plane_geometry.h"
+static bool hwm_camera_animating;
+static HWMPlaneCamera hwm_camera_target;
 static double hwm_plane_y_target,hwm_plane_scale=1; static bool hwm_plane_fit_active;
 // The real transition animates; where it ends is what undo is asked for.
 static void hwm_plane_transition_to(struct view *v,double x,double y,double scale,bool animate) { (void)animate; v->strip_target_offset=x; hwm_plane_y_target=y; hwm_plane_scale=scale; }
@@ -52,7 +55,7 @@ static enum window_op_error window_manager_deminimize_window(struct window *w) {
 static struct window_node *window_node_find_first_leaf(struct window_node *n) { return n; }
 static struct window_node *window_node_find_next_leaf(struct window_node *n) { return n ? n->next : NULL; }
 static struct window_node *view_find_window_node(struct view *v, uint32_t id) { for (struct window_node *n = v->root; n; n = n->next) for (int i = 0; i < n->window_count; ++i) if (n->window_list[i] == id) return n; return NULL; }
-static void window_node_swap_window_list(struct window_node *a, struct window_node *b) { uint32_t id = a->window_list[0]; a->window_list[0] = b->window_list[0]; b->window_list[0] = id; }
+static void window_node_swap_window_list(struct window_node *a, struct window_node *b) { uint32_t ids[8]; int count = a->window_count; memcpy(ids,a->window_list,sizeof(ids)); memcpy(a->window_list,b->window_list,sizeof(ids)); a->window_count=b->window_count; memcpy(b->window_list,ids,sizeof(ids)); b->window_count=count; }
 static void hwm_column_width(struct view *v, struct window *w, double width) { (void)v; uint64_t col = w->strip_column; for (int i = 0; i < 4; ++i) if (windows[i].strip_column == col) windows[i].strip_width = width; }
 static bool hwm_place(struct view *v, uint32_t source, uint32_t target, HStripPlacement placement, bool commit, CGRect *preview) { (void)v; (void)preview; if (!commit || source == target) return source != target; struct window *from = window_manager_find_window(&g_window_manager, source); struct window *to = window_manager_find_window(&g_window_manager, target); if (!from || !to) return false; from->strip_column = (placement == HSTRIP_BELOW || placement == HSTRIP_ABOVE) ? to->strip_column : from->id; hwm_layout(&view, true); return true; }
 static void hwm_float_to(struct window *w, CGRect frame) { w->frame = frame; }
@@ -67,6 +70,7 @@ static struct window *hwm_action_window(void) { return window_manager_find_windo
 
 static void reset(void)
 {
+    for(size_t i=0;i<sizeof(hwm_histories)/sizeof(*hwm_histories);i++) hwm_history_reset(&hwm_histories[i]);
     free(hwm_workflow_undo.windows); free(hwm_workflow_undo.tabs); hwm_workflow_undo=(HWMUndoSnapshot){0};
     free(hwm_workflow_tabs); hwm_workflow_tabs=NULL; hwm_workflow_tab_count=0;
     free(hwm_workflow_utilities); hwm_workflow_utilities=NULL; hwm_workflow_utility_count=0; hwm_workflow_utility_cursor=0;
@@ -85,8 +89,11 @@ static void reset(void)
 static void test_plane_undo(void)
 {
     reset(); windows[0].strip_world_x=-300; windows[0].strip_world_y=800; windows[0].strip_height=350;
-    view.strip_target_offset=-500; hwm_plane_y_target=600; hwm_plane_scale=.5;
+    view.strip_target_offset=-500; hwm_plane_y_target=600; hwm_plane_scale=.87;
+    hwm_camera_animating=true;
+    hwm_camera_target=(HWMPlaneCamera){-500,600,.5};
     hwm_undo_capture();
+    hwm_camera_animating=false;
     windows[0].strip_world_x=900; windows[0].strip_world_y=-200; windows[0].strip_height=700;
     hwm_plane_y_target=-700; hwm_plane_scale=2;
     assert(hwm_undo_restore());
@@ -142,21 +149,50 @@ static void test_marked_current_restores_other_window_and_previous_reaches_float
     assert(hwm_workflow_action("utility-mark"));
 }
 
-static void test_workflow_persistence(void)
+static void test_window_removed_tabs(void)
 {
-    reset(); assert(hwm_workflow_action("tabs"));
-    g_window_manager.focused_window_id=2; assert(hwm_workflow_action("utility-mark"));
-    NSDictionary *saved=[hwm_workflow_save() retain];
-    hwm_workflow_load(saved);
-    assert(hwm_workflow_tab_count==1 && hwm_workflow_utility_count==1);
-    hwm_workflow_load(@{@"tabs":@[@{@"id":@1,@"pid":@99999,@"column":@1}],@"utilities":@[@"bad"]});
-    assert(hwm_workflow_tab_count==0 && hwm_workflow_utility_count==0);
-    [saved release];
+    reset();
+    assert(hwm_workflow_set_tab(1,hwm_workflow_identity(&windows[0])));
+    hwm_workflow_window_removed(&windows[0]);
+    assert(!hwm_workflow_tab(1));
+    /* A different app may later receive the same WindowServer ID. */
+    struct application new_app={.pid=99}; windows[0].application=&new_app;
+    assert(!hwm_workflow_tab_hidden(&windows[0]));
+    double y,height;
+    assert(!hwm_workflow_tab_geometry(&view,&windows[0],&y,&height));
+    reset();
+    windows[1].strip_column=1;
+    assert(hwm_workflow_set_tab(1,hwm_workflow_identity(&windows[0])));
+    assert(hwm_workflow_set_tab(3,hwm_workflow_identity(&windows[2])));
+    hwm_workflow_window_removed(&windows[0]);
+    assert(hwm_workflow_tab(1));
+    assert(hwm_workflow_same(hwm_workflow_tab(1)->active,hwm_workflow_identity(&windows[1])));
+    assert(hwm_workflow_tab(3));
+    reset();
+    windows[1].strip_column=1; windows[2].strip_column=1;
+    windows[1].flags|=WINDOW_MINIMIZE;
+    assert(hwm_workflow_set_tab(1,hwm_workflow_identity(&windows[0])));
+    hwm_workflow_window_removed(&windows[0]);
+    assert(hwm_workflow_same(hwm_workflow_tab(1)->active,hwm_workflow_identity(&windows[2])));
+    assert(!hwm_workflow_tab_hidden(&windows[2]));
+    /* Minimizing the active member also exposes a remaining visible tab. */
+    assert(hwm_workflow_set_tab(1,hwm_workflow_identity(&windows[1])));
+    assert(!hwm_workflow_tab_hidden(&windows[2]));
+    assert(hwm_workflow_same(hwm_workflow_tab(1)->active,hwm_workflow_identity(&windows[2])));
+    reset();
+    windows[1].strip_column=1; windows[2].strip_column=1;
+    struct application hidden_app={.pid=88,.is_hidden=true};
+    windows[1].application=&hidden_app;
+    assert(hwm_workflow_set_tab(1,hwm_workflow_identity(&windows[0])));
+    hwm_workflow_window_removed(&windows[0]);
+    assert(hwm_workflow_same(hwm_workflow_tab(1)->active,hwm_workflow_identity(&windows[2])));
+    assert(hwm_workflow_set_tab(1,hwm_workflow_identity(&windows[1])));
+    assert(!hwm_workflow_tab_hidden(&windows[2]));
 }
 
 int main(void)
 {
-    @autoreleasepool { test_plane_undo(); test_arrangement_undo_and_fit(); test_focus_tabs_and_utilities(); test_workflow_persistence(); test_marked_current_restores_other_window_and_previous_reaches_float(); }
+    @autoreleasepool { test_plane_undo(); test_arrangement_undo_and_fit(); test_focus_tabs_and_utilities(); test_marked_current_restores_other_window_and_previous_reaches_float(); test_window_removed_tabs(); }
     puts("strip workflow runtime tests passed");
     return 0;
 }

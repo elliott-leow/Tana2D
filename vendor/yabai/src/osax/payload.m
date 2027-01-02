@@ -92,11 +92,11 @@ extern CGError SLSSetWindowSubLevel(int cid, uint32_t wid, int level);
 
 struct window_fade_context
 {
-    pthread_t thread;
     uint32_t wid;
-    volatile float alpha;
-    volatile float duration;
-    volatile bool skip;
+    float alpha;
+    float duration;
+    uint64_t generation;
+    bool cancelled;
 };
 
 pthread_mutex_t window_fade_lock;
@@ -714,7 +714,11 @@ static bool do_window_plane_transform(const unsigned char *message, size_t lengt
     }
     CFTypeRef transaction = SLSTransactionCreate(cid);
     if (!transaction) return false;
-    // These transaction functions return void on current macOS.
+    /* A fade write and the immediate alpha commit are serialized by the
+     * same lock. Do not hold it during bounds reads or any worker sleep. */
+    bool has_alpha=false, alpha_ok=true;
+    for (uint16_t index=0;index<count;++index) has_alpha |= hwm_plane_transform_alpha(transforms[index]);
+    if (has_alpha) pthread_mutex_lock(&window_fade_lock);
     for (uint16_t index = 0; index < count; ++index) {
         if (!present[index]) continue;
         uint32_t wid = hwm_plane_transform_wid(transforms[index]);
@@ -722,20 +726,11 @@ static bool do_window_plane_transform(const unsigned char *message, size_t lengt
             uint32_t tags[2] = { 1u << 0, 0 }; // kCGSDocumentWindowTagBit
             SLSTransactionSetWindowTags(transaction, wid, tags, 64, transforms[index].x == 0);
         } else if (hwm_plane_transform_alpha(transforms[index])) {
-            /* As do_window_opacity: a running fade owns this window's alpha
-             * and lands on the new value itself. */
             float alpha = (float) transforms[index].x;
-            pthread_mutex_lock(&window_fade_lock);
-            struct window_fade_context *context = table_find(&window_fade_table, &wid);
-            if (context) {
-                context->alpha = alpha;
-                context->duration = 0.0f;
-                __asm__ __volatile__ ("" ::: "memory");
-                context->skip = true;
-            } else {
-                SLSTransactionSetWindowAlpha(transaction, wid, alpha);
-            }
-            pthread_mutex_unlock(&window_fade_lock);
+            if (SLSTransactionSetWindowAlpha(transaction, wid, alpha)==kCGErrorSuccess) {
+                struct window_fade_context *context = table_find(&window_fade_table, &wid);
+                if (context) { context->cancelled=true; ++context->generation; }
+            } else alpha_ok=false;
         } else if (hwm_plane_transform_native(transforms[index])) {
             CGPoint origin = CGPointMake(transforms[index].x, transforms[index].y);
             SLSTransactionMoveWindowWithGroup(transaction, wid, origin);
@@ -753,8 +748,9 @@ static bool do_window_plane_transform(const unsigned char *message, size_t lengt
         }
     }
     SLSTransactionCommit(transaction, 0);
+    if (has_alpha) pthread_mutex_unlock(&window_fade_lock);
     CFRelease(transaction);
-    return true;
+    return alpha_ok;
 }
 
 static void do_window_move(char *message)
@@ -780,70 +776,61 @@ static void do_window_opacity(char *message)
     uint32_t wid;
     unpack(wid);
     if (!wid) return;
-
     float alpha;
     unpack(alpha);
 
     pthread_mutex_lock(&window_fade_lock);
     struct window_fade_context *context = table_find(&window_fade_table, &wid);
-
-    if (context) {
-        context->alpha = alpha;
-        context->duration = 0.0f;
-        __asm__ __volatile__ ("" ::: "memory");
-
-        context->skip = true;
-        pthread_mutex_unlock(&window_fade_lock);
-    } else {
-        SLSSetWindowAlpha(SLSMainConnectionID(), wid, alpha);
-        pthread_mutex_unlock(&window_fade_lock);
-    }
+    if (context) { context->cancelled=true; ++context->generation; }
+    SLSSetWindowAlpha(SLSMainConnectionID(), wid, alpha);
+    pthread_mutex_unlock(&window_fade_lock);
 }
 
-/* Progress follows the clock, not a count of sleeps: an oversleeping step
- * neither stretches the fade nor makes its next step jump. Steps keep a
- * fixed cadence from the start time instead of drifting by each step's work. */
+/* Only the worker sleeps. Every read and write of its state, and every
+ * WindowServer alpha write, is serialized against immediate transactions. */
 static void *window_fade_thread_proc(void *data)
 {
-    static mach_timebase_info_data_t timebase;
-    if (!timebase.denom) mach_timebase_info(&timebase);
-entry:;
-    struct window_fade_context *context = (struct window_fade_context *) data;
-    context->skip  = false;
-
-    float start_alpha;
-    float end_alpha = context->alpha;
-    SLSGetWindowAlpha(SLSMainConnectionID(), context->wid, &start_alpha);
-
+    struct window_fade_context *context = data;
+    mach_timebase_info_data_t timebase;
+    mach_timebase_info(&timebase);
     uint64_t step = (uint64_t) (NSEC_PER_SEC / 120) * timebase.denom / timebase.numer;
-    uint64_t total = (uint64_t) (fmax(0, context->duration) * NSEC_PER_SEC) * timebase.denom / timebase.numer;
-    uint64_t start = mach_absolute_time();
-
-    for (uint64_t index = 1;; ++index) {
-        if (context->skip) goto entry;
-
-        uint64_t elapsed = mach_absolute_time() - start;
-        float t = total ? (float) ((double) elapsed / (double) total) : 1.0f;
-        if (t < 0.0f) t = 0.0f;
-        if (t > 1.0f) t = 1.0f;
-
-        float alpha = lerp(start_alpha, t, end_alpha);
-        SLSSetWindowAlpha(SLSMainConnectionID(), context->wid, alpha);
-        if (t >= 1.0f) break;
-
-        mach_wait_until(start + index * step);
-    }
-
-    pthread_mutex_lock(&window_fade_lock);
-    if (!context->skip) {
-        table_remove(&window_fade_table, &context->wid);
+    uint64_t generation=0, start=0, total=0, index=0;
+    float start_alpha=1, end_alpha=1;
+    for (;;) {
+        pthread_mutex_lock(&window_fade_lock);
+        if (context->cancelled) {
+            table_remove(&window_fade_table, &context->wid);
+            pthread_mutex_unlock(&window_fade_lock);
+            free(context);
+            return NULL;
+        }
+        if (generation!=context->generation) {
+            generation=context->generation;
+            end_alpha=context->alpha;
+            if (SLSGetWindowAlpha(SLSMainConnectionID(), context->wid, &start_alpha)!=kCGErrorSuccess) {
+                table_remove(&window_fade_table, &context->wid);
+                pthread_mutex_unlock(&window_fade_lock);
+                free(context);
+                return NULL;
+            }
+            total=(uint64_t) (fmax(0, context->duration) * NSEC_PER_SEC) * timebase.denom / timebase.numer;
+            start=mach_absolute_time(); index=0;
+        }
+        uint64_t elapsed=mach_absolute_time()-start;
+        float t=total ? (float)((double)elapsed/(double)total) : 1.0f;
+        if (t<0) t=0; if (t>1) t=1;
+        float alpha=lerp(start_alpha,t,end_alpha);
+        CGError error=SLSSetWindowAlpha(SLSMainConnectionID(),context->wid,alpha);
+        if (t>=1 || error!=kCGErrorSuccess) {
+            table_remove(&window_fade_table,&context->wid);
+            pthread_mutex_unlock(&window_fade_lock);
+            free(context);
+            return NULL;
+        }
+        ++index;
         pthread_mutex_unlock(&window_fade_lock);
-        free(context);
-        return NULL;
+        mach_wait_until(start+index*step);
     }
-    pthread_mutex_unlock(&window_fade_lock);
-
-    goto entry;
 }
 
 static void do_window_opacity_fade(char *message)
@@ -851,34 +838,31 @@ static void do_window_opacity_fade(char *message)
     uint32_t wid;
     unpack(wid);
     if (!wid) return;
-
     float alpha, duration;
     unpack(alpha);
     unpack(duration);
 
     pthread_mutex_lock(&window_fade_lock);
     struct window_fade_context *context = table_find(&window_fade_table, &wid);
-
     if (context) {
-        context->alpha = alpha;
-        context->duration = duration;
-        __asm__ __volatile__ ("" ::: "memory");
-
-        context->skip = true;
-        pthread_mutex_unlock(&window_fade_lock);
+        context->alpha=alpha; context->duration=duration;
+        context->cancelled=false; ++context->generation;
     } else {
-        context = malloc(sizeof(struct window_fade_context));
-        context->wid = wid;
-        context->alpha = alpha;
-        context->duration = duration;
-        context->skip = false;
-        __asm__ __volatile__ ("" ::: "memory");
-
-        table_add(&window_fade_table, &wid, context);
-        pthread_mutex_unlock(&window_fade_lock);
-        pthread_create(&context->thread, NULL, &window_fade_thread_proc, context);
-        pthread_detach(context->thread);
+        context=calloc(1,sizeof(*context));
+        if (context) {
+            context->wid=wid; context->alpha=alpha; context->duration=duration; context->generation=1;
+            table_add(&window_fade_table,&wid,context);
+            pthread_t thread;
+            if (pthread_create(&thread,NULL,&window_fade_thread_proc,context)==0) {
+                pthread_detach(thread);
+            } else {
+                table_remove(&window_fade_table,&wid);
+                free(context);
+                SLSSetWindowAlpha(SLSMainConnectionID(),wid,alpha);
+            }
+        } else SLSSetWindowAlpha(SLSMainConnectionID(),wid,alpha);
     }
+    pthread_mutex_unlock(&window_fade_lock);
 }
 
 static void do_window_layer(char *message)
@@ -1081,6 +1065,7 @@ static void do_handshake(int sockfd)
     attrib |= OSAX_ATTRIB_PLANE_ALPHA;
     attrib |= OSAX_ATTRIB_PLANE_DOCUMENT;
     attrib |= OSAX_ATTRIB_PLANE_STREAM;
+    attrib |= OSAX_ATTRIB_ORDERED_FADE;
 
     char bytes[BUFSIZ] = {};
     int version_length = strlen(OSAX_VERSION);
@@ -1268,6 +1253,50 @@ static void serve_connection(void)
     close(sockfd);
 }
 
+/* The socket's name in /tmp is the manager's only way in, and something can
+ * remove it while Dock runs (on 2026-11-28 both of Tana2D's sockets were
+ * found gone after five days). Nothing here noticed: kept-open connections
+ * went on working, so frames still drew, but every new connection was
+ * refused, and loading the helper again could not help, because a payload
+ * already in Dock is not loaded twice. So this thread looks for the name
+ * every couple of seconds and, once it has gone, listens under it again.
+ * Only a missing name is taken back; anything else found there is left
+ * alone. */
+#ifndef DAEMON_PATH_CHECK_MS
+#define DAEMON_PATH_CHECK_MS 2000
+#endif
+static char daemon_socket_path[104];
+static uint64_t daemon_path_checked_ns;
+static unsigned daemon_path_rebinds;
+
+static int daemon_listen(const char *path)
+{
+    struct sockaddr_un address = { .sun_family = AF_UNIX };
+    size_t length = strlen(path);
+    if (length == 0 || length >= sizeof(address.sun_path)) return -1;
+    memcpy(address.sun_path, path, length + 1);
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd == -1) return -1;
+    if (bind(fd, (struct sockaddr *) &address, sizeof(address)) == -1) { close(fd); return -1; }
+    if (chmod(path, 0600) != 0 || listen(fd, SOMAXCONN) == -1) { close(fd); unlink(path); return -1; }
+    return fd;
+}
+
+static void daemon_path_keep(void)
+{
+    if (!daemon_socket_path[0]) return;
+    uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+    if (daemon_path_checked_ns && now - daemon_path_checked_ns < DAEMON_PATH_CHECK_MS * 1000000ull) return;
+    daemon_path_checked_ns = now;
+    struct stat info;
+    if (lstat(daemon_socket_path, &info) == 0 || errno != ENOENT) return;
+    int fd = daemon_listen(daemon_socket_path);
+    if (fd == -1) return; // Tried again at the next check.
+    close(daemon_sockfd);
+    daemon_sockfd = fd;
+    ++daemon_path_rebinds;
+}
+
 static void *handle_connection(void *unused)
 {
     /* Every frame the manager draws is applied here, and the manager keeps
@@ -1275,11 +1304,12 @@ static void *handle_connection(void *unused)
      * priority a busy CPU ran it late, and the frames queued behind it. */
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
     for (;;) {
+        daemon_path_keep();
         struct pollfd descriptors[PLANE_STREAM_MAX + 1];
         int count = plane_stream_count;
         for (int index = 0; index < count; ++index) descriptors[index] = (struct pollfd) { plane_stream_fds[index], POLLIN, 0 };
         descriptors[count] = (struct pollfd) { daemon_sockfd, POLLIN, 0 };
-        if (poll(descriptors, (nfds_t) count + 1, -1) <= 0) continue;
+        if (poll(descriptors, (nfds_t) count + 1, DAEMON_PATH_CHECK_MS) <= 0) continue;
 
         /* Packets already on a kept-open connection go before any connection
          * made after them, as connections are served in the order they were
@@ -1309,26 +1339,11 @@ static TABLE_COMPARE_FUNC(compare_wid)
 
 static bool start_daemon(char *socket_path)
 {
-    struct sockaddr_un socket_address;
-    socket_address.sun_family = AF_UNIX;
-    snprintf(socket_address.sun_path, sizeof(socket_address.sun_path), "%s", socket_path);
     unlink(socket_path);
-
-    if ((daemon_sockfd = socket(AF_UNIX, SOCK_STREAM, 0)) == -1) {
+    if ((daemon_sockfd = daemon_listen(socket_path)) == -1) {
         return false;
     }
-
-    if (bind(daemon_sockfd, (struct sockaddr *) &socket_address, sizeof(socket_address)) == -1) {
-        return false;
-    }
-
-    if (chmod(socket_path, 0600) != 0) {
-        return false;
-    }
-
-    if (listen(daemon_sockfd, SOMAXCONN) == -1) {
-        return false;
-    }
+    snprintf(daemon_socket_path, sizeof(daemon_socket_path), "%s", socket_path);
 
     init_instances();
     pthread_mutex_init(&window_fade_lock, NULL);

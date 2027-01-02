@@ -118,6 +118,7 @@ static void label_schedule(void *label,void (*work)(void *))
 static void run_deferred(void) { void (*work)(void *)=deferred_work; deferred_work=NULL; work(deferred_label); }
 #define HWM_LABEL_SCHEDULE(label,work) label_schedule(label,work)
 #define HWM_LABELS_CORE_ONLY 1
+static _Atomic uint32_t tana_locator_wid;
 #include "../src/plane_labels.m"
 
 static const CGRect screen={{0,38},{1710,1074}};
@@ -248,6 +249,11 @@ int main(void)
     present(&a,1,1); present(&a,1,1); present(&a,1,1);
     assert(l->visible && fake(front_of(500)->id)->alpha==1);
 
+    a.iconOnly=true; present(&a,1,1); present(&a,1,1);
+    if(icon) assert(front_of(500)->size.width==HWM_LABEL_HEIGHT);
+    a.iconOnly=false; present(&a,1,1); present(&a,1,1);
+    assert(front_of(500)->size.width>HWM_LABEL_HEIGHT);
+
     /* No icon and too narrow for words: nothing fits, so nothing shows. The
      * old, wider pill does not hang over the window's edges, and the paint is
      * not retried until the room or the words change. */
@@ -305,6 +311,7 @@ int main(void)
 
     /* Hit tests look through every pill and the outline to the window under them. */
     face=front_of(500);
+    tana_locator_wid=751; assert(hwm_plane_overlay_owns(751));
     assert(hwm_plane_labels_own(face->id) && hwm_plane_overlay_owns(face->id) && hwm_plane_overlay_owns(9999));
     assert(!hwm_plane_labels_own(500) && !hwm_plane_labels_own(0));
     stack[0].id=face->id; stack[0].owner=g_connection; stack[1].id=9999; stack[1].owner=g_connection;
@@ -339,11 +346,32 @@ int main(void)
 
     /* More windows than pills: each label goes to one window, none is shared. */
     HWMLabelTarget many[HWM_LABELS+4];
-    for(int i=0;i<HWM_LABELS+4;i++) many[i]=target(600+i,CGRectMake(20+(i%8)*210,60+(i/8)*200,200,160),"Window");
+    for(int i=0;i<HWM_LABELS+4;i++) many[i]=target(600+i,CGRectMake(20+(i%12)*140,60+(i/12)*115,130,100),"Window");
     for(int round=0;round<4;round++) present(many,HWM_LABELS+4,1);
     for(int i=0;i<HWM_LABELS;i++) for(int j=i+1;j<HWM_LABELS;j++) assert(!hwm_labels[i].wid || hwm_labels[i].wid!=hwm_labels[j].wid);
     int shown=0; for(int i=0;i<HWM_LABELS;i++) shown+=hwm_labels[i].visible;
     assert(shown==HWM_LABELS);
+
+    /* A recycled label must not flash the previous window's title over the
+     * new window while its replacement face is being painted. */
+    HWMLabel *recycled=label_for(many[0].wid);
+    uint32_t old_face=recycled->faces[recycled->front].id;
+    many[0]=target(9000,CGRectMake(20,60,130,100),"Different window");
+    present(many,HWM_LABELS,1);
+    assert(label_for(9000)==recycled && fake(old_face)->alpha==0);
+    present(many,HWM_LABELS,1); present(many,HWM_LABELS,1);
+    assert(fake(front_of(9000)->id)->relative==9000);
+
+    /* Window IDs can be reused by a different process before the next
+     * snapshot; the old app's icon/title must not be shown for the new one. */
+    uint32_t previous_face=front_of(9000)->id;
+    many[0].pid+=1;
+    snprintf(many[0].text,sizeof(many[0].text),"New process");
+    defer_jobs=true;
+    present(many,HWM_LABELS,1);
+    assert(fake(previous_face)->alpha==0);
+    run_deferred(); defer_jobs=false;
+    present(many,HWM_LABELS,1); present(many,HWM_LABELS,1);
 
     /* Without the helper's transactional alpha, WindowServer's own is used. */
     alpha_supported=false; int direct=direct_alpha_calls;

@@ -36,13 +36,16 @@ def settled(wid):
 def pointer(phase,point): strip('fixture-pointer',moving,0,phase,*point)
 def preview_matches(p):
     assert p['snapActive'] and p['snapPreviewVisible'] and p['snapNeighbor']==peer,p
-    m=metrics(p['snapPreviewWindow']);margin=p['snapPreviewMargin']
-    # The seam surface extends into the gutter on every side of the landing.
+    m=metrics(p['snapPreviewWindow']);f=p['snapPreviewFrame']
     assert p['snapSeams']>=1,p
-    near(m['public_display_x'],round(viewport['x']+(p['snapX']-p['cameraX'])*p['cameraScale'])-margin)
-    near(m['public_display_y'],round(viewport['y']+(p['snapY']-p['cameraY'])*p['cameraScale'])-margin)
-    near(m['public_display_width'],round(p['worldWidth']*p['cameraScale'])+2*margin)
-    near(m['public_display_height'],round(p['worldHeight']*p['cameraScale'])+2*margin)
+    near(m['public_display_x'],f[0]);near(m['public_display_y'],f[1])
+    near(m['public_display_width'],f[2]);near(m['public_display_height'],f[3])
+    # The seam surface covers only the seams, in the gutter around the landing:
+    # one docked edge is a strip, never the whole window.
+    x=round(viewport['x']+(p['snapX']-p['cameraX'])*p['cameraScale']);y=round(viewport['y']+(p['snapY']-p['cameraY'])*p['cameraScale'])
+    w=round(p['worldWidth']*p['cameraScale']);h=round(p['worldHeight']*p['cameraScale']);reach=14
+    assert f[0]>=x-reach and f[1]>=y-reach and f[0]+f[2]<=x+w+reach and f[1]+f[3]<=y+h+reach,(f,x,y,w,h)
+    if p['snapSeams']==1: assert min(f[2],f[3])<=2*reach,(f,p)
 
 initial=state()
 windows=json.loads(command('query','--windows'))

@@ -1,10 +1,21 @@
 # Gesture ownership and smoothness
 
 Tana2D remains usable with one hand on the trackpad. Choose **Show workspace**
-in its menu. Two-finger scrolling and background dragging pan, pinching zooms,
+in the command palette. Two-finger scrolling and background dragging pan, pinching zooms,
 window dragging rearranges, and side/bottom edges resize. Click a window to
-enter it at 100%; right-click returns to the focused window. The hand icon and
-menu checkmark indicate workspace mode. Unbound typing exits this mode.
+enter it at 100%. Right-click returns to the focused window. In Mouse Mode,
+the mouse icon fills in while browsing. Unbound typing exits this mode.
+Only while explicitly browsing in Mouse Mode, wheel notches zoom about the
+pointer and mouse buttons 3 and 4 step through a copy of camera history.
+Escape returns to the starting camera without changing that history.
+Holding Control+Option+Command+V temporarily fits the plane. Releasing V
+selects the window under the pointer, and Escape cancels the preview.
+
+An inter-app drag stays with its app. An asynchronous check for a native drag
+image gates edge travel and destination assistance. The check is tied to the
+original button press. A stationary pointer over a clipped destination for
+about 480 ms reveals it. Reversing at an edge or crossing displays stops the
+carry. Ordinary selections do not create a drag image.
 
 Bare three-finger panning and workspace pinch are the one-handed default.
 `settings.gestureActivation: "fn"` optionally requires Fn outside workspace

@@ -101,6 +101,9 @@ struct window
     bool is_modal;   /* AXModal when it was created */
     bool is_eligible;
     uint64_t admit_since; /* read_os_timer() when admission was first armed (WINDOW_ADMIT) */
+    bool admit_float;     /* floated by default as it appeared; decided again for WINDOW_ADMIT_FLOAT_MS */
+    bool admit_unread;    /* its application did not say what it is as it appeared (window_create) */
+    bool admit_rereading; /* asked again (ax_window_reread); WINDOW_REREAD not handled yet */
     uint8_t notification;
     uint8_t rule_flags;
     uint8_t flags;
@@ -119,6 +122,8 @@ struct window
     double strip_close_start;
     float strip_close_alpha;
     double strip_close_restore_at; /* when a close request still unanswered gets its opacity back */
+    double strip_reveal_suspect_at; /* when the sweep first found it marked hidden where the camera shows it; 0 for never */
+    double strip_alpha_suspect_at; /* when the sweep first found it transparent while it should show; 0 for never */
     bool strip_close_pending;
     bool strip_float_full,strip_ordered_out;
     /* In native fullscreen on a Space of its own. Its tile left the plane and
@@ -141,11 +146,11 @@ struct window
     double strip_last_offset;
     double strip_last_camera_y;
     double strip_last_plane_scale;
-    bool strip_initialized, strip_full_width, strip_tab_parked, strip_offscreen;
+    bool strip_initialized, strip_full_width, strip_offscreen;
     double strip_native_resize_until;
     unsigned int strip_native_resize_events;
     bool strip_size_pending;
-    bool strip_native_resize_pending,strip_native_move_pending,strip_transform_dirty;
+    bool strip_native_resize_pending,strip_native_move_pending,strip_native_move_confirmed,strip_transform_dirty;
     bool strip_size_confirmed;
     double strip_size_sent_at;
     CGRect strip_original_frame;
@@ -153,20 +158,28 @@ struct window
     int strip_original_layer;
     bool strip_remembered;
     double strip_vel_x, strip_vel_y, strip_vel_width, strip_vel_height;
-    double strip_pop_start;
-    int strip_pop; /* 0 none, 1 opening */
-    bool strip_pop_scaled, strip_close_scaled, strip_plane_scaled, strip_placed;
+    bool strip_plane_scaled, strip_placed;
     bool strip_close_ghost; /* vacated its place in the strip while it fades out */
     double strip_ghost_time;
     float strip_alpha; /* opacity Tana last requested; 0 means untouched */
+    double strip_fade_start, strip_fade_duration;
+    uint64_t strip_fade_delivery;
+    float strip_fade_from, strip_fade_to;
     CGRect strip_float_saved;
     int strip_shelf;          /* which stacked strip the window lives on */
     double strip_last_shift;  /* retained for legacy shelf floats */
     double strip_added;       /* when Tana first saw the window */
+    uint64_t strip_launch_space; /* bound once, retained through asynchronous admission */
+    uint32_t strip_launch_display;
+    uint32_t strip_launch_opener;
+    pid_t strip_launch_opener_pid;
+    double strip_launch_opener_added;
     float strip_rule_alpha;   /* opacity fixed by a rule; 0 means none */
-    bool strip_no_border, strip_sticky, strip_attention, strip_ruled;
+    bool strip_no_border, strip_sticky, strip_attention, strip_ruled, strip_rule_waiting;
     CGRect strip_float_home;  /* resting place of a float carried off with its strip */
     bool strip_float_homed;
+    double strip_native_verified_at;
+    uint64_t strip_native_verified_epoch;
     CGPoint strip_server_moved; /* last WindowServer move past AppKit's menu-bar clamp */
     int strip_native_failures; /* native placements that failed since the camera last moved */
     bool strip_native_riding;  /* at 100% in motion: the native frame itself follows the camera */
@@ -244,6 +257,11 @@ void window_refresh_admission(struct window *window, bool modal);
 bool ax_element_is_modal(AXUIElementRef element);
 bool window_level_is_standard(struct window *window);
 bool window_is_unknown(struct window *window);
+/* Seconds window_create and window_observe wait for a new window's
+ * application on the frame thread. Long enough for one drawing its first
+ * frame (64 ms seen), not for one starting up: what that does not answer is
+ * asked again (window->admit_unread, the adoption sweep). */
+#define WINDOW_CREATE_TIMEOUT 0.1f
 bool window_observe(struct window *window);
 void window_unobserve(struct window *window);
 struct window *window_create(struct application *application, AXUIElementRef window_ref, uint32_t window_id);

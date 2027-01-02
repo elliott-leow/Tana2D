@@ -7,8 +7,6 @@
 
 static NSArray *hwm_shelf_names;              /* settings.strips; may be shorter than the strips in use */
 static uint32_t hwm_shelf_focus[HWM_SHELVES]; /* the window each strip was last left on */
-static const double HWMShelfGain=2.2;         /* strips travelled per unit of vertical swipe */
-static double hwm_shelf_gesture_origin, hwm_shelf_gesture_velocity, hwm_shelf_gesture_last, hwm_shelf_gesture_time;
 
 static struct window *hwm_tile(uint32_t wid)
 {
@@ -104,13 +102,8 @@ static void hwm_shelf_go(int target,bool focus)
 {
     struct view *view=hwm_view(); if(!view) return;
     double now=hwm_clock(), camera=hwm_shelf_camera(now);
-    bool held=hwm_shelf_holding;
-    hwm_shelf_holding=false;
-    hwm_feedback_shelf_time=now;
     if(target<0 || target>hwm_shelf_limit(view) || target==hwm_shelf) {
-        // A finger let go off-centre: settle back on the strip in view.
-        if(held) { hwm_shelf_from=camera; hwm_shelf_start=now; }
-        if(target!=hwm_shelf) { hwm_haptic(1); hwm_feedback_navigation(true); }
+        if(target!=hwm_shelf) hwm_haptic(1);
         hwm_wake(); return;
     }
     hwm_nav_flush();
@@ -122,8 +115,7 @@ static void hwm_shelf_go(int target,bool focus)
     hwm_shelf=target;
     view->strip_scrolling=false;
     view->strip_offset=view->strip_target_offset=view->strip_from_offset=hwm_shelf_offsets[target];
-    hwm_rubber=0; hwm_scroll_current_velocity=0; hwm_held_lead=0;
-    hwm_content_width=hwm_shelf_content[target];
+    hwm_rubber=0; hwm_scroll_current_velocity=0;
     hwm_nav_window=0; hwm_nav_pending=false; hwm_settle_pending=false;
     hwm_state_pending=true; hwm_hold_focus(); hwm_haptic(0); hwm_wake();
     hwm_ipc_send(@{@"event":@"strip",@"index":@(target+1),@"name":hwm_shelf_label(target)});
@@ -150,7 +142,7 @@ static void hwm_shelf_go(int target,bool focus)
 static bool hwm_shelf_send(struct view *view,struct window *window,int target)
 {
     if(!window || !view_find_window_node(view,window->id) || hwm_shelf_of(window)!=hwm_shelf) return false;
-    if(target<0 || target>hwm_shelf_limit(view) || target==hwm_shelf) { hwm_haptic(1); hwm_feedback_navigation(true); return false; }
+    if(target<0 || target>hwm_shelf_limit(view) || target==hwm_shelf) { hwm_haptic(1); return false; }
     hwm_undo_capture();
     uint64_t column=hwm_column_of(window);
     enum { LIMIT=32 }; struct window *members[LIMIT]; int count=0;
@@ -171,39 +163,6 @@ static bool hwm_shelf_send(struct view *view,struct window *window,int target)
     }
     hwm_scroll(view,hwm_center_target(view,window),true);
     return true;
-}
-
-/* A vertical three-finger swipe, when settings.verticalSwipe gives it to the
- * strips: the strips follow the fingers and settle on the nearest one. */
-static void hwm_shelf_gesture(CGEventRef event)
-{
-    struct view *view=hwm_view(); if(!view || hwm_paused || hwm_drag_window) return;
-    int phase=(int)CGEventGetIntegerValueField(event,132);
-    double amount=CGEventGetDoubleValueField(event,124), now=hwm_now(), stamp=hwm_event_time(event,now);
-    if(!isfinite(amount) || fabs(amount)>20) return;
-    hwm_vertical_last_progress=amount;
-    if(hwm_vertical_mode==2) amount=-amount;
-    if(phase==1) {
-        hwm_shelf_home_floats();
-        hwm_shelf_gesture_origin=hwm_shelf_camera(hwm_clock());
-        hwm_shelf_held=hwm_shelf_gesture_origin; hwm_shelf_holding=true;
-        hwm_shelf_gesture_velocity=0; hwm_shelf_gesture_last=amount; hwm_shelf_gesture_time=stamp;
-        hwm_feedback_shelf_time=now; hwm_hold_focus(); hwm_wake(); return;
-    }
-    if(!hwm_shelf_holding) return;
-    if(phase==2) {
-        double dt=stamp-hwm_shelf_gesture_time, limit=hwm_shelf_limit(view), raw=hwm_shelf_gesture_origin+amount*HWMShelfGain;
-        if(dt>.001 && dt<.15) hwm_shelf_gesture_velocity=hwm_shelf_gesture_velocity*.6+(amount-hwm_shelf_gesture_last)*HWMShelfGain/dt*.4;
-        // Past the first or last strip the fingers are resisted, as at the ends of a strip.
-        hwm_shelf_held=hwm_motion_scale==0 ? fmax(0,fmin(limit,raw)) : raw<0 ? -hstrip_rubber_band(-raw,.3) : raw>limit ? limit+hstrip_rubber_band(raw-limit,.3) : raw;
-        hwm_shelf_gesture_last=amount; hwm_shelf_gesture_time=stamp;
-        hwm_feedback_shelf_time=now; hwm_wake(); return;
-    }
-    if(phase!=4 && phase!=8) return;
-    double projected=hwm_shelf_held+(phase==4 && stamp-hwm_shelf_gesture_time<.1 ? hwm_shelf_gesture_velocity*.14 : 0);
-    int target=phase==8 ? hwm_shelf : (int)lround(fmax(hwm_shelf-1,fmin(hwm_shelf+1,projected)));
-    int limit=hwm_shelf_limit(view);
-    hwm_shelf_go(target<0 ? 0 : target>limit ? limit : target,true);
 }
 
 /* ---- Focus by name ----------------------------------------------------- */
@@ -320,153 +279,7 @@ static bool hwm_fit_visible(struct view *view,bool equal)
     return true;
 }
 
-/* ---- Saved arrangements ------------------------------------------------ */
-
-static NSDictionary *hwm_arrangement_pending; /* applied again as its missing applications open */
-static double hwm_arrangement_until;
-static NSString *hwm_state_path(void);
-static NSString *hwm_bundle(struct window *w);
-
-static NSString *hwm_arrangement_directory(void)
-{
-    return [[hwm_state_path() stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"layouts"];
-}
-static bool hwm_arrangement_name_ok(NSString *name)
-{
-    static NSCharacterSet *unsafe;
-    if(!unsafe) unsafe=[[[NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -_"] invertedSet] retain];
-    return name.length && name.length<=40 && [name rangeOfCharacterFromSet:unsafe].location==NSNotFound && ![name hasPrefix:@" "] && ![name hasSuffix:@" "];
-}
-static NSArray *hwm_arrangement_names(void)
-{
-    NSMutableArray *names=[NSMutableArray array];
-    for(NSString *file in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:hwm_arrangement_directory() error:NULL])
-        if([file.pathExtension isEqual:@"json"] && hwm_arrangement_name_ok(file.stringByDeletingPathExtension)) [names addObject:file.stringByDeletingPathExtension];
-    return [names sortedArrayUsingSelector:@selector(caseInsensitiveCompare:)];
-}
-/* Which applications sit where, and how wide: no window ids and no titles, so
- * an arrangement outlives the windows it was taken from. */
-static bool hwm_arrangement_save(NSString *name)
-{
-    struct view *view=hwm_view();
-    if(!view || !hwm_arrangement_name_ok(name)) return false;
-    double viewport=hwm_bounds(view).size.width;
-    NSMutableArray *strips=[NSMutableArray array];
-    for(int shelf=0;shelf<=hwm_shelf_last(view);shelf++) {
-        NSMutableArray *columns=[NSMutableArray array]; uint64_t last=0; NSMutableArray *rows=nil;
-        for(struct window_node *n=window_node_find_first_leaf(view->root);n;n=window_node_find_next_leaf(n)) for(int i=0;i<n->window_count;i++) {
-            struct window *w=window_manager_find_window(&g_window_manager,n->window_list[i]);
-            NSString *bundle=w && !w->strip_close_ghost && hwm_shelf_of(w)==shelf ? hwm_bundle(w) : nil;
-            if(!bundle.length) continue;
-            uint64_t column=hwm_column_of(w);
-            if(!rows || column!=last) {
-                rows=[NSMutableArray array]; last=column;
-                [columns addObject:@{@"width":@(w->strip_full_width ? 1 : fmax(.05,fmin(1,w->strip_width/viewport))),
-                                     @"tabbed":hwm_workflow_tab(hwm_workflow_column(w)) ? @YES : @NO,@"windows":rows}];
-            }
-            [rows addObject:@{@"app":bundle,@"weight":@(w->strip_weight>0 ? w->strip_weight : 1)}];
-        }
-        [strips addObject:@{@"columns":columns}];
-    }
-    NSData *data=[NSJSONSerialization dataWithJSONObject:@{@"version":@1,@"strips":strips} options:NSJSONWritingPrettyPrinted error:NULL];
-    NSString *directory=hwm_arrangement_directory(), *path=[[directory stringByAppendingPathComponent:name] stringByAppendingPathExtension:@"json"];
-    [[NSFileManager defaultManager] createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions:@0700} error:NULL];
-    if(!data || ![data writeToFile:path options:NSDataWritingAtomic error:NULL]) return false;
-    [[NSFileManager defaultManager] setAttributes:@{NSFilePosixPermissions:@0600} ofItemAtPath:path error:NULL];
-    return true;
-}
-/* Put the windows that are open into the saved places, by application. What
- * the arrangement does not mention keeps its order after what it does. Returns
- * the applications that had no window to give. */
-static NSArray *hwm_arrangement_apply(NSDictionary *spec)
-{
-    struct view *view=hwm_view();
-    NSArray *strips=[spec[@"strips"] isKindOfClass:[NSArray class]] ? spec[@"strips"] : nil;
-    if(!view || !strips) return nil;
-    size_t capacity=0, count=0, placed=0;
-    for(struct window_node *n=window_node_find_first_leaf(view->root);n;n=window_node_find_next_leaf(n)) capacity+=n->window_count;
-    struct window **tiles=calloc(capacity ? capacity : 1,sizeof(*tiles)); uint32_t *order=calloc(capacity ? capacity : 1,sizeof(*order));
-    bool *used=calloc(capacity ? capacity : 1,sizeof(*used));
-    NSMutableArray *bundles=[NSMutableArray array], *missing=[NSMutableArray array];
-    if(!tiles || !order || !used) { free(tiles); free(order); free(used); return nil; }
-    for(struct window_node *n=window_node_find_first_leaf(view->root);n;n=window_node_find_next_leaf(n)) for(int i=0;i<n->window_count;i++) {
-        struct window *w=window_manager_find_window(&g_window_manager,n->window_list[i]);
-        if(!w || w->strip_close_ghost) continue;
-        tiles[count++]=w; [bundles addObject:hwm_bundle(w) ?: @""];
-    }
-    double viewport=hwm_bounds(view).size.width, now=hwm_now();
-    for(NSUInteger shelf=0;shelf<strips.count && shelf<HWM_SHELVES;shelf++) {
-        NSArray *columns=[strips[shelf] isKindOfClass:[NSDictionary class]] ? strips[shelf][@"columns"] : nil;
-        if(![columns isKindOfClass:[NSArray class]]) continue;
-        for(NSDictionary *column in columns) {
-            if(![column isKindOfClass:[NSDictionary class]] || ![column[@"windows"] isKindOfClass:[NSArray class]]) continue;
-            double fraction=[column[@"width"] isKindOfClass:[NSNumber class]] ? [column[@"width"] doubleValue] : .5;
-            struct window *first=NULL;
-            for(NSDictionary *row in column[@"windows"]) {
-                NSString *app=[row isKindOfClass:[NSDictionary class]] && [row[@"app"] isKindOfClass:[NSString class]] ? row[@"app"] : nil;
-                if(!app) continue;
-                // A window already on that strip is preferred to one fetched from another.
-                size_t pick=count;
-                for(int pass=0;pass<2 && pick==count;pass++) for(size_t i=0;i<count;i++)
-                    if(!used[i] && [bundles[i] isEqual:app] && (pass || hwm_shelf_of(tiles[i])==(int)shelf)) { pick=i; break; }
-                if(pick==count) { [missing addObject:app]; continue; }
-                struct window *w=tiles[pick]; used[pick]=true; order[placed++]=w->id;
-                if(!first) first=w;
-                hwm_shelf_assign(view,w,(int)shelf,now);
-                hwm_workflow_clear_tab(hwm_workflow_column(w));
-                w->strip_column=first->id; w->strip_full_width=false;
-                w->strip_width=fmax(160,fmin(1,fmax(.05,isfinite(fraction) ? fraction : .5))*viewport);
-                double weight=[row[@"weight"] isKindOfClass:[NSNumber class]] ? [row[@"weight"] doubleValue] : 1;
-                w->strip_weight=isfinite(weight) && weight>0 ? weight : 1;
-            }
-            if(first && [column[@"tabbed"] isKindOfClass:[NSNumber class]] && [column[@"tabbed"] boolValue]) hwm_workflow_set_tab(first->id,hwm_workflow_identity(first));
-        }
-    }
-    for(size_t i=0;i<count;i++) if(!used[i]) order[placed++]=tiles[i]->id;
-    struct window_node *slot=window_node_find_first_leaf(view->root);
-    for(size_t i=0;i<placed && slot;i++) {
-        struct window_node *found=view_find_window_node(view,order[i]);
-        if(!found) continue;
-        if(found!=slot) window_node_swap_window_list(found,slot);
-        slot=window_node_find_next_leaf(slot);
-    }
-    free(tiles); free(order); free(used);
-    hwm_layout(view,true);
-    hwm_scroll(view,0,true);
-    for(int shelf=0;shelf<HWM_SHELVES;shelf++) if(shelf!=hwm_shelf) hwm_shelf_offsets[shelf]=0;
-    hwm_state_pending=true;
-    return missing;
-}
-static bool hwm_arrangement_load(NSString *name)
-{
-    if(!hwm_arrangement_name_ok(name)) return false;
-    NSData *data=[NSData dataWithContentsOfFile:[[hwm_arrangement_directory() stringByAppendingPathComponent:name] stringByAppendingPathExtension:@"json"]];
-    id spec=data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
-    if(![spec isKindOfClass:[NSDictionary class]]) return false;
-    hwm_undo_capture();
-    NSArray *missing=hwm_arrangement_apply(spec);
-    if(!missing) return false;
-    [hwm_arrangement_pending release]; hwm_arrangement_pending=nil;
-    NSMutableSet *started=[NSMutableSet set];
-    for(NSString *app in missing) {
-        // One launch per application; a second window of it is the application's to open.
-        if([started containsObject:app] || !hwm_bundle_safe(app)) continue;
-        [started addObject:app];
-        if(![NSRunningApplication runningApplicationsWithBundleIdentifier:app].count) hwm_spawn([NSString stringWithFormat:@"open -b '%@'",app]);
-    }
-    if(missing.count) { hwm_arrangement_pending=[spec retain]; hwm_arrangement_until=hwm_now()+30; }
-    hwm_hud(missing.count ? [NSString stringWithFormat:@"Layout “%@” — waiting for %lu window%@",name,(unsigned long)missing.count,missing.count==1 ? @"" : @"s"]
-                          : [NSString stringWithFormat:@"Layout “%@”",name]);
-    return true;
-}
-/* A window opened while an arrangement still has empty places. */
-static void hwm_arrangement_window_opened(void)
-{
-    if(!hwm_arrangement_pending) return;
-    if(hwm_now()>hwm_arrangement_until) { [hwm_arrangement_pending release]; hwm_arrangement_pending=nil; return; }
-    NSArray *missing=hwm_arrangement_apply(hwm_arrangement_pending);
-    if(!missing.count) { [hwm_arrangement_pending release]; hwm_arrangement_pending=nil; }
-}
+#include "plane_arrangement.m"
 
 /* ---- Attention --------------------------------------------------------- */
 
@@ -488,7 +301,8 @@ static void hwm_attention_apps(NSArray *pids)
 {
     struct window *focused=window_manager_find_window(&g_window_manager,g_window_manager.focused_window_id);
     table_for(struct window *w,g_window_manager.window, {
-        if(!w->is_root || !window_manager_is_plane_window(w) || ![pids containsObject:@(w->application->pid)] || (focused && focused->application==w->application)) continue;
+        // The plane check asks WindowServer for the window's level: last.
+        if(!w->is_root || ![pids containsObject:@(w->application->pid)] || (focused && focused->application==w->application) || !window_manager_is_plane_window(w)) continue;
         hwm_attention_set(w,true);
     })
 }
@@ -535,33 +349,35 @@ static void hwm_attention_poll(double now)
     last=now;
     bool expected=false;
     if(!atomic_compare_exchange_strong(&polling,&expected,true)) return;
+    /* Only applications with a window here can be marked (hwm_attention_apps),
+     * so only theirs are matched against badges. Reading every running
+     * application's pid made LaunchServices refetch all ~100 of them after any
+     * application changed state: most of this process's CPU at rest. */
+    NSMutableSet *owners=[[NSMutableSet alloc] init];
+    table_for(struct window *w,g_window_manager.window, { if(w->is_root) [owners addObject:@(w->application->pid)]; })
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{
         @autoreleasepool {
             NSDictionary *badges=hwm_dock_badges();
             NSMutableArray *pids=[NSMutableArray array];
-            /* A process's bundle never changes. Asking LaunchServices for
-             * every running application's bundle on each changed badge was
-             * most of this poll's cost; each pid is asked once. */
+            // A process's bundle never changes: each pid is asked once.
             static NSMutableDictionary *paths;
             if(!paths) paths=[NSMutableDictionary new];
-            NSArray *running=nil;
+            bool listed=false;
             // The first reading only establishes what is already there.
             if(previous) for(NSString *path in badges) {
                 if([badges[path] isEqual:previous[path]]) continue;
-                if(!running) {
-                    running=[NSWorkspace sharedWorkspace].runningApplications;
-                    NSMutableSet *live=[NSMutableSet setWithCapacity:running.count];
-                    for(NSRunningApplication *app in running) {
-                        NSNumber *pid=@(app.processIdentifier); [live addObject:pid];
-                        if(!paths[pid]) paths[pid]=app.bundleURL.path.stringByStandardizingPath ?: @"";
-                    }
-                    for(NSNumber *pid in paths.allKeys) if(![live containsObject:pid]) [paths removeObjectForKey:pid];
+                if(!listed) {
+                    listed=true;
+                    for(NSNumber *pid in paths.allKeys) if(![owners containsObject:pid]) [paths removeObjectForKey:pid];
+                    for(NSNumber *pid in owners) if(!paths[pid])
+                        paths[pid]=[NSRunningApplication runningApplicationWithProcessIdentifier:pid.intValue].bundleURL.path.stringByStandardizingPath ?: @"";
                 }
                 for(NSNumber *pid in paths) if([paths[pid] isEqual:path]) [pids addObject:pid];
             }
             [previous release]; previous=[badges copy];
             if(pids.count) event_loop_post(&g_event_loop,HORIZONTAL_INPUT,[pids copy],HWM_ATTENTION);
         }
+        [owners release];
         polling=false;
     });
 }
@@ -576,6 +392,7 @@ static void hwm_attention_poll(double now)
 static NSString *hwm_helper_command;
 static bool hwm_helper_auto=true;
 static double hwm_helper_last=-100;
+static double hwm_helper_dock_restarted=-1000; // At most one Dock restart every five minutes.
 static void hwm_helper_reload(void)
 {
     double now=hwm_now();
@@ -585,7 +402,7 @@ static void hwm_helper_reload(void)
         // Out of automatic retries: say so where it stays visible, and how to fix it.
         if(!hwm_helper_lost_shown) {
             hwm_helper_lost_shown=true;
-            hwm_hud(@"Window helper disconnected. Choose Reconnect Window Helper… in the Tana2D menu.");
+            hwm_hud(@"Window helper disconnected. Open Tana2D to reconnect.");
             hwm_menu_status();
         }
         return;
@@ -597,7 +414,15 @@ static void hwm_helper_reload(void)
     NSString *command=[hwm_helper_command copy];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
         @autoreleasepool {
-            if(command.length) tana_run(@"/bin/sh",@[@"-c",command]);
+            /* No loader reaches a helper whose socket's name has gone
+             * (tana_helper_orphaned); a Dock restart does, and
+             * DOCK_DID_RESTART then loads the helper into the new Dock. */
+            if(tana_helper_orphaned() && hwm_now()-hwm_helper_dock_restarted>300) {
+                hwm_helper_dock_restarted=hwm_now();
+                warn("Tana2D: the window helper in Dock lost its socket; restarting Dock to load it again.\n");
+                tana_run(@"/usr/bin/killall",@[@"Dock"]);
+            }
+            else if(command.length) tana_run(@"/bin/sh",@[@"-c",command]);
             else tana_run(@"/usr/bin/sudo",@[@"-n",TanaHelperPath,@"--load-sa"]);
             [command release];
         }
@@ -649,10 +474,11 @@ static bool hwm_extras_action(const char *name)
         NSArray *parts=[@(name+5) componentsSeparatedByString:@"\t"];
         hwm_jump(parts[0],parts.count>1 ? parts[1] : nil); return true;
     }
-    if(!strncmp(name,"layout-load:",12)) { if(!hwm_arrangement_load(@(name+12))) hwm_hud(@"No such layout"); return true; }
+    if(!strncmp(name,"layout-load:",12)) { if(!hwm_arrangement_load(@(name+12))) hwm_hud(@"Layout unavailable or invalid"); return true; }
     if(!strncmp(name,"layout-save:",12)) {
         NSString *label=[@(name+12) stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
-        hwm_hud(hwm_arrangement_save(label) ? [NSString stringWithFormat:@"Layout saved as “%@”",label] : @"Layout names use letters, digits, spaces, - and _");
+        if(!hwm_arrangement_name_ok(label)) hwm_hud(@"Layout names use letters, digits, spaces, - and _");
+        else hwm_hud(hwm_arrangement_save(label) ? [NSString stringWithFormat:@"Layout saved as “%@”",label] : @"Could not save layout");
         return true;
     }
     if(hwm_paused || hwm_overview_active || hwm_suspended || !view) return false;
@@ -672,8 +498,7 @@ static bool hwm_extras_action(const char *name)
     if(!strcmp(name,"jump-mark")) { hwm_mark_begin(2); return true; }
     if(!strcmp(name,"sticky")) { hwm_sticky_toggle(view,hwm_action_window()); return true; }
     if(!strcmp(name,"fit-visible") || !strcmp(name,"equalize")) {
-        if(!hwm_fit_visible(view,name[0]=='e')) hwm_feedback_navigation(true);
-        else { hwm_state_pending=true; hwm_hud(name[0]=='e' ? @"Columns equalized" : @"Columns fitted to screen"); }
+        if(hwm_fit_visible(view,name[0]=='e')) { hwm_state_pending=true; hwm_hud(name[0]=='e' ? @"Columns equalized" : @"Columns fitted to screen"); }
         return true;
     }
     return false;

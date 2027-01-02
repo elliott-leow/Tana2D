@@ -77,7 +77,11 @@ static void hwm_plane_abort_interaction(struct window *window,HWMPlaneInterruptR
 #ifdef HWM_NATIVE_ZOOM
     hwm_zoom_cancel_native();
 #endif
-    if(!window) hwm_workspace_cancel();
+    if(!window) {
+        hwm_workspace_cancel();
+        hwm_scroll_pan_held=hwm_settle_pending=false;
+        hwm_scroll_pan_until=0;
+    }
     bool drag=hwm_plane_interaction_matches(window,hwm_drag_window);
     bool pick=hwm_plane_interaction_matches(window,hwm_plane_pick_window);
     bool edge=hwm_plane_interaction_matches(window,hwm_edge_window);
@@ -115,9 +119,9 @@ static void hwm_plane_abort_interaction(struct window *window,HWMPlaneInterruptR
     if(pick) hwm_plane_pick_window=0;
     if(!window || pick || drag || edge) {
         hwm_plane_pick_automatic=false;
+        hwm_plane_background_dragged=false;
         hwm_plane_select_click=false;
         atomic_store(&hwm_plane_pick_drag_queued,false);
-        hwm_drop_target=0;
         hwm_drag_cancelled=false;
     }
     /* There is no reliable synthetic mouse-up after a disabled tap. Clear the

@@ -240,7 +240,7 @@ static void hwm_overview_render(double p)
     hwm_overview_flush_max_ms=fmax(hwm_overview_flush_max_ms,(flushed-queued)*1000);
     hwm_overview_present_max_ms=fmax(hwm_overview_present_max_ms,elapsed-(flushed-start)*1000);
     ++hwm_overview_frames;
-    if(elapsed>8.34) ++hwm_overview_slow_frames;
+    if(elapsed>8) ++hwm_overview_slow_frames;
     if(elapsed>hwm_overview_max_frame_ms) hwm_overview_max_frame_ms=elapsed;
     if(!hwm_overview_closing) {
         hwm_overview_progress=p;
@@ -303,7 +303,7 @@ static void horizontal_overview_done(void)
 }
 
 /* Progress carried on from the last finger report to now, as for a held
- * horizontal swipe (see hwm_held_velocity): frames advance evenly however the
+ * held pan (see HWMHeldLeadMax): frames advance evenly however the
  * reports happen to fall between them. */
 static double hwm_overview_held_progress(double now)
 {

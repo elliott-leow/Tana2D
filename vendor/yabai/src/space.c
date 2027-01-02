@@ -2,13 +2,11 @@ extern int g_connection;
 
 inline uint32_t space_display_id(uint64_t sid)
 {
+    if (!sid) return 0;
     CFStringRef uuid_string = SLSCopyManagedDisplayForSpace(g_connection, sid);
     if (!uuid_string) return 0;
 
-    CFUUIDRef uuid = CFUUIDCreateFromString(NULL, uuid_string);
-    uint32_t id = CGDisplayGetDisplayIDFromUUID(uuid);
-
-    CFRelease(uuid);
+    uint32_t id = display_id(uuid_string);
     CFRelease(uuid_string);
 
     return id;

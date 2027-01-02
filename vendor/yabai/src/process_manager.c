@@ -58,7 +58,7 @@ static struct process *process_create(ProcessSerialNumber psn, pid_t pid)
         }
     }
 
-    struct process *process = malloc(sizeof(struct process));
+    struct process *process = calloc(1, sizeof(struct process));
     process->psn = psn;
     process->pid = pid;
     process->name = process_name;

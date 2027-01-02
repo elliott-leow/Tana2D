@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src data:">
 <title>Tana2D Setup</title>
 <style>
 :root{
@@ -23,6 +23,7 @@ button{font:inherit;color:inherit}
 
 /* ---------- full-bleed scenes ---------- */
 #stage{position:fixed;inset:0;overflow:hidden}
+#tour-feedback{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden;white-space:nowrap}
 .scene{position:absolute;inset:0;opacity:0;transition:opacity .7s var(--ease),transform .9s var(--ease);transform:scale(1.03)}
 .scene.on{opacity:1;transform:none}
 .sky{position:absolute;inset:-10%;background:
@@ -46,20 +47,23 @@ button{font:inherit;color:inherit}
 
 /* ---------- glass panel ---------- */
 #panel{position:fixed;left:32px;bottom:32px;width:min(420px,calc(100vw - 64px));z-index:4;
+  display:flex;flex-direction:column;max-height:calc(100vh - 72px);overflow-wrap:anywhere;
   background:var(--glass);border:1px solid var(--glass-line);border-radius:var(--r);
   backdrop-filter:blur(28px) saturate(170%);-webkit-backdrop-filter:blur(28px) saturate(170%);
   box-shadow:0 30px 80px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.08);padding:26px 26px 22px;
   transition:transform .55s var(--ease),opacity .4s var(--ease)}
 #panel.out{transform:translateY(14px);opacity:0}
 #panel.wide{width:min(560px,calc(100vw - 64px))}
-#panel.center{left:50%;transform:translateX(-50%)}
+#panel.center{left:50%;transform:translateX(-50%);max-height:calc(50vh - 94px)}
+#details{min-height:0;overflow:auto;overscroll-behavior:contain;margin:-6px;padding:6px}
+#msg .note{user-select:text;-webkit-user-select:text}
 #panel.center.out{transform:translate(-50%,14px)}
 .eyebrow{font-size:12px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-3);margin-bottom:8px;display:flex;gap:8px;align-items:center}
 h1{font-size:27px;line-height:1.15;letter-spacing:-.02em;margin:0 0 10px;font-weight:700;outline:none}
 .body{color:var(--ink-2);margin:0}
 .body b{color:var(--ink);font-weight:600}
 .extra{margin-top:14px}
-.actions{display:flex;gap:10px;margin-top:22px;align-items:center}
+.actions{display:flex;flex:none;flex-wrap:wrap;gap:10px;margin-top:22px;align-items:center}
 .btn{appearance:none;border:0;border-radius:13px;height:46px;padding:0 22px;font-weight:600;font-size:15px;cursor:pointer;
   transition:transform .15s,background .2s,box-shadow .2s,opacity .2s;display:inline-flex;align-items:center;gap:9px;white-space:nowrap}
 .btn:active{transform:scale(.97)}
@@ -98,19 +102,6 @@ kbd{font:600 12.5px -apple-system,sans-serif;display:inline-flex;align-items:cen
 .choice svg{flex:1;width:100%}
 .choice strong{font-size:17px}
 .choice span{font-size:13px;color:var(--ink-3)}
-
-/* ---------- settings rows (opened from the menu) ---------- */
-.rows{margin-top:14px;border-radius:14px;background:rgba(255,255,255,.06);overflow:hidden}
-.row{display:flex;align-items:center;gap:12px;padding:12px 14px;border-top:1px solid rgba(255,255,255,.07)}
-.row:first-child{border-top:0}
-.row div{flex:1}
-.row small{display:block;color:var(--ink-3);font-size:12.5px}
-.switch{appearance:none;width:42px;height:25px;border-radius:99px;background:rgba(255,255,255,.2);position:relative;cursor:pointer;border:0;transition:background .25s;flex:none}
-.switch::after{content:"";position:absolute;top:2px;left:2px;width:21px;height:21px;border-radius:50%;background:#fff;transition:transform .25s var(--ease);box-shadow:0 1px 3px rgba(0,0,0,.4)}
-.switch[aria-checked=true]{background:var(--good)}
-.switch[aria-checked=true]::after{transform:translateX(17px)}
-.mini{appearance:none;border:0;border-radius:9px;padding:6px 12px;background:rgba(255,255,255,.12);cursor:pointer;font-size:13px;font-weight:600}
-.mini:hover{background:rgba(255,255,255,.2)}
 
 /* ---------- mock macOS chrome used in illustrations ---------- */
 .mac{background:rgba(30,32,40,.92);border:1px solid rgba(255,255,255,.12);border-radius:14px;box-shadow:0 40px 90px rgba(0,0,0,.55),0 0 0 .5px rgba(0,0,0,.6);overflow:hidden;color:#e9ebf2;font-size:13px}
@@ -171,22 +162,28 @@ kbd{font:600 12.5px -apple-system,sans-serif;display:inline-flex;align-items:cen
   #print{display:block;font:14pt/1.5 -apple-system,sans-serif;padding:24pt}
   #print code{font:600 13pt Menlo,monospace;background:#eee;padding:2pt 5pt}
 }
+
 </style>
+<link rel="stylesheet" href="settings.css">
 </head>
 <body>
 <div id="stage" aria-hidden="true"></div>
+<div id="tour-feedback" role="status" aria-live="polite" aria-atomic="true"></div>
 <div id="progress" aria-hidden="true"></div>
 <div id="preview">Preview — buttons do nothing</div>
 <section id="panel" role="main" aria-labelledby="title">
+  <div id="details" role="group" aria-labelledby="title">
   <div class="eyebrow" id="eyebrow"></div>
   <h1 id="title" tabindex="-1"></h1>
   <p class="body" id="body"></p>
   <div class="extra" id="extra"></div>
   <div id="msg" role="status" aria-live="polite"></div>
+  </div>
   <div class="actions" id="actions"></div>
 </section>
 <div id="print"></div>
-
+<div id="preferences" hidden></div>
+<script src="settings.js"></script>
 <script>
 "use strict";
 /* ======================================================================
@@ -194,8 +191,10 @@ kbd{font:600 12.5px -apple-system,sans-serif;display:inline-flex;align-items:cen
    page only presents them. Opened in a browser, it runs on mock state.
    ====================================================================== */
 const native = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.tana;
-const send = (action, value) => native ? native.postMessage({action, value}) : mock.act(action, value);
-const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const send = (action, value, request) => native ? native.postMessage({action, value, request}) : mock.act(action, value, request);
+const motionPreference = matchMedia("(prefers-reduced-motion: reduce)");
+let reduceMotion = motionPreference.matches;
+motionPreference.addEventListener("change", e => { reduceMotion = e.matches; });
 const $ = id => document.getElementById(id);
 const h = (strings, ...values) => strings.reduce((out, s, i) => out + s + (i < values.length ? values[i] : ""), "");
 const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -205,6 +204,13 @@ let screen = null;        // current screen id
 let plan = [];            // progress groups for the dots
 let shownFor = null;      // requirement the current screen addresses
 let advancing = false;
+let choiceID = Date.now()*1000, pendingChoice = null;
+function chooseSetup(action,value,then) {
+  if (pendingChoice || st.busy) return;
+  if (st.preview) { send(action,value); return; }
+  pendingChoice = {id:++choiceID, action, value, then, screen};
+  send(action,value,pendingChoice.id);
+}
 
 /* ======================================================================
    Illustrations. Every scene is a full-window picture; the panel sits on top.
@@ -304,7 +310,7 @@ const scenes = {
     <style>@keyframes rise{0%{opacity:0;transform:translateY(14px)}18%,82%{opacity:1;transform:none}100%{opacity:0}}</style>`,
   tour: () => sky(222, 268, 190) + `<div class="plane" id="tourPlane"></div>`,
   done: () => sky(222, 268, 190, "--h3:150") + `<div class="plane" id="donePlane"></div>`,
-  settings: () => sky(222, 268, 190) + `<div class="plane" id="setPlane"></div>`,
+
 };
 function arch() { return st ? st.arch : "arm64"; }
 function laptopArt(appleSilicon) {
@@ -404,8 +410,20 @@ class Plane {
     this.cam = this.camFor(0);
     this.target = null; this.focus = 0; this.vel = {x: 0, y: 0}; this.alive = true;
     this.wins[0].classList.add("focus");
+    this.events = new AbortController();
+    this.frame = null;
+    this.loop = this.loop.bind(this);
     if (interactive) this.bind();
-    this.loop = this.loop.bind(this); requestAnimationFrame(this.loop);
+    this.resize = new ResizeObserver(() => this.wake());
+    this.resize.observe(el);
+    motionPreference.addEventListener("change", e => {
+      if (!e.matches) return;
+      clearTimeout(this.story);
+      this.vel = {x: 0, y: 0};
+      if (this.target) { this.cam = {...this.target.to}; this.target = null; }
+      this.wake();
+    }, {signal:this.events.signal});
+    this.wake();
   }
   get W() { return this.el.clientWidth; } get H() { return this.el.clientHeight; }
   /* "100%" in the miniature: the focused window fills most of the screen. */
@@ -418,10 +436,15 @@ class Plane {
   get zoomPct() { return this.cam.z / this.fitZ(this.focus) * this.scale; }
   isOverview() { return this.zoomPct < .62; }
   toWorld(px, py) { return {x: (px - this.W / 2) / this.cam.z + this.cam.x, y: (py - this.H / 2) / this.cam.z + this.cam.y}; }
-  flyTo(cam, ms = 700) { this.target = {from: {...this.cam}, to: cam, t0: performance.now(), ms: reduceMotion ? 1 : ms}; this.vel = {x: 0, y: 0}; }
+  flyTo(cam, ms = 700) {
+    this.target = {from: {...this.cam}, to: cam, t0: performance.now(), ms: reduceMotion ? 1 : ms};
+    this.vel = {x: 0, y: 0};
+    this.wake();
+  }
   focusWin(i, zoom = true) {
     this.wins[this.focus].classList.remove("focus"); this.focus = i; this.wins[i].classList.add("focus");
     if (zoom) this.flyTo(this.camFor(i));
+    else this.wake();
   }
   toggleOverview() {
     if (this.isOverview()) { this.focusWin(this.focus); this.onEvent("return"); }
@@ -431,6 +454,8 @@ class Plane {
     const before = this.toWorld(px, py), ov = this.overviewCam(), full = this.fitZ(this.focus);
     this.cam.z = Math.max(ov.z * .8, Math.min(full, this.cam.z * factor));
     const after = this.toWorld(px, py); this.cam.x += before.x - after.x; this.cam.y += before.y - after.y; this.target = null;
+    this.vel = {x: 0, y: 0};
+    this.wake();
     if (this.isOverview()) this.onEvent("overview");
   }
   hitWin(px, py) {
@@ -439,41 +464,93 @@ class Plane {
     return -1;
   }
   bind() {
-    const el = this.el; let drag = null, gestureZ = 1, moved = 0;
-    el.addEventListener("wheel", e => {
-      e.preventDefault(); const r = el.getBoundingClientRect();
-      if (e.ctrlKey) { this.zoomAt(e.clientX - r.left, e.clientY - r.top, Math.exp(-e.deltaY * .012)); return; }
+    const el = this.el;
+    let drag = null, gestureZ = 1;
+    const cancelDrag = () => {
+      drag = null;
+      el.classList.remove("dragging");
+      this.vel = {x: 0, y: 0};
+    };
+    const listen = (name, fn) => el.addEventListener(name, fn, {signal:this.events.signal, passive:false});
+    listen("wheel", e => {
+      e.preventDefault();
+      if (drag) return;
+      if (e.ctrlKey) {
+        const r = el.getBoundingClientRect();
+        this.zoomAt(e.clientX - r.left, e.clientY - r.top, Math.exp(-e.deltaY * .012));
+        return;
+      }
+      this.vel = {x: 0, y: 0};
       this.target = null; this.cam.x += e.deltaX / this.cam.z; this.cam.y += e.deltaY / this.cam.z;
+      this.wake();
       this.onEvent("pan", Math.hypot(e.deltaX, e.deltaY) / this.cam.z);
-    }, {passive: false});
-    el.addEventListener("gesturestart", e => { e.preventDefault(); gestureZ = 1; });
-    el.addEventListener("gesturechange", e => { e.preventDefault(); const r = el.getBoundingClientRect(); this.zoomAt(e.clientX - r.left, e.clientY - r.top, e.scale / gestureZ); gestureZ = e.scale; });
-    el.addEventListener("pointerdown", e => { if (e.button !== 0) return; drag = {x: e.clientX, y: e.clientY, t: performance.now()}; moved = 0; el.setPointerCapture(e.pointerId); this.target = null; this.vel = {x: 0, y: 0}; });
-    el.addEventListener("pointermove", e => {
-      const r = el.getBoundingClientRect();
-      if (!drag) { const i = this.hitWin(e.clientX - r.left, e.clientY - r.top); if (i >= 0 && i !== this.focus && !this.target) this.focusWin(i, false); return; }
-      const dx = e.clientX - drag.x, dy = e.clientY - drag.y, now = performance.now(), dt = Math.max(8, now - drag.t);
-      moved += Math.hypot(dx, dy); if (moved > 4) el.classList.add("dragging");
-      this.cam.x -= dx / this.cam.z; this.cam.y -= dy / this.cam.z;
-      this.vel = {x: -dx / this.cam.z / dt * 16, y: -dy / this.cam.z / dt * 16};
-      drag = {x: e.clientX, y: e.clientY, t: now}; this.onEvent("pan", Math.hypot(dx, dy) / this.cam.z);
     });
-    el.addEventListener("pointerup", e => {
-      el.classList.remove("dragging"); const was = drag; drag = null; if (!was) return;
-      if (moved < 5) {
+    listen("gesturestart", e => { e.preventDefault(); cancelDrag(); gestureZ = 1; });
+    listen("gesturechange", e => {
+      e.preventDefault();
+      if (!Number.isFinite(e.scale) || e.scale <= 0) return;
+      const r = el.getBoundingClientRect();
+      this.zoomAt(e.clientX - r.left, e.clientY - r.top, e.scale / gestureZ);
+      gestureZ = e.scale;
+    });
+    listen("contextmenu", e => {
+      e.preventDefault();
+      cancelDrag();
+      this.focusWin(this.focus);
+      this.onEvent("return");
+    });
+    listen("pointerdown", e => {
+      if (e.button !== 0 || drag) return;
+      el.setPointerCapture(e.pointerId);
+      drag = {id:e.pointerId, x:e.clientX, y:e.clientY, t:performance.now(), moved:0};
+      this.target = null;
+      this.vel = {x: 0, y: 0};
+    });
+    listen("pointermove", e => {
+      if (!drag) {
+        if (e.buttons || this.target) return;
+        const r = el.getBoundingClientRect(), i = this.hitWin(e.clientX - r.left, e.clientY - r.top);
+        if (i >= 0 && i !== this.focus) this.focusWin(i, false);
+        return;
+      }
+      if (e.pointerId !== drag.id) return;
+      const dx = e.clientX - drag.x, dy = e.clientY - drag.y, now = performance.now(), dt = Math.max(8, now - drag.t);
+      drag.moved += Math.hypot(dx, dy);
+      if (drag.moved > 4) el.classList.add("dragging");
+      this.cam.x -= dx / this.cam.z; this.cam.y -= dy / this.cam.z;
+      // Store the release estimate separately. A held pointer owns the
+      // position exactly, even when there are many display ticks per move.
+      drag.velocity = {x: -dx / this.cam.z / dt * 16, y: -dy / this.cam.z / dt * 16};
+      drag.x = e.clientX; drag.y = e.clientY; drag.t = now;
+      this.wake();
+      this.onEvent("pan", Math.hypot(dx, dy) / this.cam.z);
+    });
+    for (const name of ["pointercancel","lostpointercapture"])
+      listen(name, e => { if (drag && e.pointerId === drag.id) cancelDrag(); });
+    listen("pointerup", e => {
+      if (!drag || e.pointerId !== drag.id) return;
+      const was = drag;
+      cancelDrag();
+      if (was.moved < 5) {
         const r = el.getBoundingClientRect(), i = this.hitWin(e.clientX - r.left, e.clientY - r.top);
         if (i >= 0 && this.isOverview()) { this.focusWin(i); this.onEvent("jump", i); }
         else if (i >= 0) this.focusWin(i, false);
+      } else if (!reduceMotion && performance.now() - was.t <= 60) {
+        this.vel = was.velocity;
+        this.wake();
       }
-      if (performance.now() - was.t > 60) this.vel = {x: 0, y: 0};
     });
   }
+  wake() {
+    if (this.alive && this.frame === null) this.frame = requestAnimationFrame(this.loop);
+  }
   loop(now) {
+    this.frame = null;
     if (!this.alive) return;
     /* Time-based, so a fling travels the same distance at 60 Hz and 120 Hz. */
     const dt = this.lastT ? Math.min(50, now - this.lastT) : 1000 / 60; this.lastT = now;
     if (this.target) {
-      const {from, to, t0, ms} = this.target, k = Math.min(1, (now - t0) / ms), e = 1 - Math.pow(1 - k, 3);
+      const {from, to, t0, ms} = this.target, k = Math.max(0, Math.min(1, (now - t0) / ms)), e = 1 - Math.pow(1 - k, 3);
       /* Interpolate zoom geometrically so the trip feels even. */
       this.cam.z = from.z * Math.pow(to.z / from.z, e); this.cam.x = from.x + (to.x - from.x) * e; this.cam.y = from.y + (to.y - from.y) * e;
       if (k >= 1) this.target = null;
@@ -487,9 +564,16 @@ class Plane {
     if (transform !== this.lastTransform) { this.world.style.transform = transform; this.lastTransform = transform; }
     const badge = Math.round(Math.min(1, this.zoomPct) * 100) + "%";
     if (badge !== this.lastBadge) { this.badge.textContent = badge; this.lastBadge = badge; }
-    requestAnimationFrame(this.loop);
+    if (this.target || Math.abs(this.vel.x) + Math.abs(this.vel.y) > .02) this.wake();
+    else this.lastT = null;
   }
-  destroy() { this.alive = false; clearTimeout(this.story); }
+  destroy() {
+    this.alive = false;
+    clearTimeout(this.story);
+    if (this.frame !== null) cancelAnimationFrame(this.frame);
+    this.events.abort();
+    this.resize.disconnect();
+  }
   /* The welcome screen's self-playing demonstration. */
   autoplay() {
     if (reduceMotion) { this.flyTo(this.overviewCam(), 1); return; }
@@ -501,7 +585,9 @@ class Plane {
 let plane = null;
 function mountPlane(id, opts, init) {
   if (plane) plane.destroy();
-  const el = $(id); if (!el) { plane = null; return; }
+  // An outgoing scene may keep the same id while its transition finishes.
+  const el = $("stage").lastElementChild?.querySelector("#"+id);
+  if (!el) { plane = null; return; }
   plane = new Plane(el, opts); if (init) init(plane);
 }
 
@@ -509,7 +595,7 @@ function mountPlane(id, opts, init) {
    Screens. Each one: a scene, one sentence of purpose, at most two buttons.
    ====================================================================== */
 const GROUP = {move:"install", accessibility:"permission", recovery:"security", bootArgs:"security", restart:"security", helper:"helper",
-  spaces:"system", otherManager:"system", display:"system", fullscreen:"system", locked:"system", style:"style", login:"login", tour:"tour", done:"done"};
+  spaces:"system", otherManager:"system", fullscreen:"system", locked:"system", style:"style", login:"login", tour:"tour", done:"done"};
 const isAS = () => arch() === "arm64";
 const recSteps = () => isAS() ? [
   {scene:"rec1", title:"Shut down, then hold the power button", body:"After your Mac is fully off, press and <b>keep holding</b> the power button (Touch ID) until you see <b>Loading startup options</b>."},
@@ -528,9 +614,20 @@ const recSteps = () => isAS() ? [
 let recIndex = 0;
 const cmdBlock = text => `<div class="cmd" aria-label="${text}">${text.split(" ").map(w => `<span style="white-space:nowrap">${w}</span>`).join(" ")}</div>`;
 
+function tourChord(action) {
+  return st?.tourShortcuts?.[action] ??
+    (action==="commands" && (style==="keyboard" || st?.keyboardMode) ? "ctrl+cmd+p" : shortcutDefaults[action]);
+}
+function tourKeys(...actions) {
+  const chord = actions.map(tourChord).find(c=>c && c!=="disabled");
+  return chord ? preferences.keyCaps(chord) : "";
+}
+function tourMoveKeys() { return tourKeys("right","left","down","up"); }
+function tourOverviewKeys() { return tourKeys("select-window","select-window-alt"); }
 function screens() {
   const s = st || {};
   const busy = !!s.busy;
+  const move=tourMoveKeys(), overview=tourOverviewKeys(), browse=tourKeys("select-window-alt","select-window");
   const waitingBtn = (label) => busy ? {label: "Waiting…", busy: true} : label;
   return {
     welcome: () => {
@@ -547,8 +644,8 @@ function screens() {
         primary:{label:"Get Started", go:"next"}};
     },
     move: () => ({scene:"move", eyebrow:"Install",
-      title:"Put Tana2D in Applications", body:"That way your Mac remembers the permissions you give it, and you can always find it in Launchpad.",
-      primary:{label: waitingBtn("Move to Applications"), act:"move"}}),
+      title:"Copy Tana2D to Applications", body:"Setup verifies the copy and opens it from Applications. If Tana2D is already there, quit that copy first.",
+      primary:{label: waitingBtn("Copy to Applications"), act:"move"}}),
     accessibility: () => ({scene:"accessibility", eyebrow:"Permission",
       title:"Let Tana2D arrange your windows", body:"Click the button, then switch on <b>Tana2D</b> in the list. You may need to enter your password. This page moves on by itself.",
       primary:{label:"Open Settings", act:"accessibility"}, wait:"Waiting for the switch"}),
@@ -577,48 +674,47 @@ function screens() {
       title:"Turn on separate Spaces", body:"In <b>Desktop &amp; Dock</b>, scroll to Mission Control and switch on <b>Displays have separate Spaces</b>. Then log out and back in. Tana2D reopens.",
       primary:{label:"Open Settings", act:"openSpaces"}, secondary:{label:"Log Out", act:"logOut"}}),
     otherManager: () => ({scene:"otherManager", eyebrow:"One at a time",
-      title:`Quit ${esc(s.otherManager || "the other window manager")}`, body:"Only one app can arrange your windows at a time.",
-      primary:{label:`Quit ${esc(s.otherManager || "It")}`, act:"quitOther"}, wait:"Checking"}),
-    display: () => ({scene:"display", eyebrow:"Displays",
-      title:"Use one display for now", body:"This version of Tana2D works with one screen. Disconnect the other display, or close your laptop's lid if you use an external one.",
-      wait:"Checking automatically"}),
+      title:`Quit ${s.otherManager || "the other window manager"}`, body:"Only one app can arrange your windows at a time.",
+      primary:{label:"Quit Other Manager", act:"quitOther", value:s.otherManagerPID}, wait:"Checking"}),
     fullscreen: () => ({scene:"fullscreen", eyebrow:"Desktop",
-      title:"Leave full screen", body:"Switch to a regular desktop. Click the green button on the full-screen app, or press <kbd>Fn</kbd> <kbd>F</kbd>.",
+      title:"Show a desktop", body:"Switch to a regular desktop on any display. You can keep full-screen apps open on your other screens.",
       wait:"Checking automatically"}),
     locked: () => ({scene:"locked", eyebrow:"Desktop", title:"Unlock your Mac", body:"Setup continues when you're back.", wait:"Waiting"}),
     style: () => ({scene:"style", eyebrow:"Make it yours", center:true, choices:true,
-      title:"How do you like to work?", body:"You can change this later in Settings."}),
+      title:"How do you like to work?", body:"You can change this later in Settings.",
+      secondary:s.choiceResult?.action==="style" && !s.choiceResult.ok ? {label:"Keep Current Settings",go:"login"} : null}),
     login: () => ({scene:"login", eyebrow:"Startup",
       title:"Open Tana2D when you log in?", body:"Your windows are arranged and ready the moment you sign in.",
-      primary:{label:"Open at Login", act:"login", value:true, then:"tour1"}, secondary:{label:"Not Now", act:"login", value:false, then:"tour1"}}),
+      primary:{label:s.loginNeedsApproval ? "Open Login Items" : s.loginEnabled ? "Keep Enabled" : "Open at Login", act:"login", value:true, then:"tour1"}, secondary:{label:"Not Now", act:"login", value:false, then:"tour1"}}),
     tour1: () => ({scene:"tour", compact:true, eyebrow:"Quick tour · 1 of 3",
-      title:"Move around", body: style === "keyboard" ? "Press <kbd>⌃</kbd><kbd>⌥</kbd><kbd>⌘</kbd> and an arrow key to go to the next window. Try it here, or drag the background." : "Choose <b>Show workspace</b> from the Tana2D menu. Then <b>scroll with two fingers</b> or drag the background to move. Try it in this preview.",
+      title:"Move around", body: style === "keyboard" && move ?
+        `Try ${move} to focus a nearby window, or drag the background to move around.` :
+        `${browse ? "Press " + browse + " to browse the workspace. " : ""}Scroll with two fingers or drag the background to move. Try it in this preview.`,
       primary:{label:"Next", go:"tour2", pulse:tourDone.pan}, secondary:{label:"Skip Tour", go:"done"}}),
     tour2: () => ({scene:"tour", compact:true, eyebrow:"Quick tour · 2 of 3",
-      title:"See everything at once", body:"In workspace mode, <b>pinch</b> with two fingers. Pinch also works directly outside workspace mode. Or press <kbd>⌃</kbd><kbd>⌥</kbd><kbd>⌘</kbd><kbd>↩</kbd> (Control + Option + Command + Return). Press it again to come back.",
+      title:"See everything at once", body:`Pinch with two fingers to see the whole workspace.${overview ? " Or press " + overview + ". Press it again to come back." : ""}`,
       primary:{label:"Next", go:"tour3", pulse:tourDone.overview}, secondary:{label:"Skip Tour", go:"done"}}),
     tour3: () => ({scene:"tour", compact:true, eyebrow:"Quick tour · 3 of 3",
-      title:"Jump to any window", body:"In workspace mode, <b>click a window</b> to enter it. Your usual app gestures resume. Drag a window to arrange it, or right-click to return to your focused window.",
+      title:"Jump to any window", body:style === "keyboard" && move ? `Try ${move} in the preview to jump to a nearby window.` : "In workspace mode, <b>click a window</b> to enter it. Your usual app gestures resume. Drag a window to arrange it, or right-click to return to your focused window.",
       primary:{label:"Next", go:"done", pulse:tourDone.jump}, secondary:{label:"Back", go:"tour2"}}),
     done: () => ({scene:"done", eyebrow: s.step === "ready" ? `<span class="check">✓</span> All set` : "Almost",
       title: s.step === "ready" ? "Tana2D is ready" : "One step left",
-      body: s.step === "ready" ? "Your windows will spread out onto the canvas. Choose <b>Quit Tana2D</b> from its menu bar icon any time to put them back." : "Something still needs your attention before Tana2D can start.",
+      body: s.step !== "ready" ? "Something still needs your attention before Tana2D can start." :
+        s.startup && !s.desktop?.initialized && !s.desktop?.invalid ?
+          "Starting arranges your windows, limits wallpaper clicks to Stage Manager and turns off Mac edge tiling where available. Undo these settings in <b>General → macOS desktop</b>." :
+          "Choose <b>Quit and restore windows</b> in the command palette to put your windows back.",
       extra: s.step === "ready" ? cheatSheet() : "",
-      primary: s.step === "ready" ? {label: s.startup ? "Start Tana2D" : "Done", act: s.startup ? "start" : "close"} : {label:"Fix It", go:"next"}}),
-    settings: () => ({scene:"settings", wide:true, eyebrow:`Tana2D ${esc(s.version || "")}`, title:"Settings",
-      body: s.canStart ? "Tana2D is set up and running." : "Tana2D needs a setup step.",
-      extra:`<div class="rows">
-        <div class="row"><div>Open at login<small>Start Tana2D when you sign in</small></div><button class="switch" role="switch" aria-checked="${!!s.loginEnabled}" aria-label="Open at login" data-act="login" data-toggle="${!s.loginEnabled}"></button></div>
-        <div class="row"><div>Keyboard &amp; screen reader mode<small>${s.keyboardMode ? "On: no hover focus, reduced motion, palette on ⌃⌘P" : "Off: hover to focus. Turn on for no hover focus, reduced motion, screen-reader-safe shortcuts"}</small></div>${s.keyboardMode ? `<button class="mini" data-act="style" data-value="trackpad" aria-label="Turn off keyboard and screen reader mode">Turn Off</button>` : `<button class="mini" data-act="style" data-value="keyboard" aria-label="Turn on keyboard and screen reader mode">Turn On</button>`}</div>
-        <div class="row"><div>Shortcuts and rules<small>${s.configPath ? esc(s.configPath) : "Edit the settings file"}</small></div><button class="mini" data-act="openConfig" aria-label="Open the settings file">Open</button></div>
-        <div class="row"><div>Quick tour<small>Learn the gestures again</small></div><button class="mini" data-go="tour1">Start</button></div></div>`,
-      primary: s.canStart ? {label:"Done", act:"close"} : {label:"Fix Setup", go:"next"}}),
+      primary: s.step === "ready" ? (s.startup ? {label:"Start Tana2D", act:"start"} : {label:"Back to Settings", go:"settings"}) : {label:"Fix It", go:"next"}}),
   };
 }
 function cheatSheet() {
   const row = (keys, what) => `<div style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin:6px 0;font-size:13.5px;color:var(--ink-2)"><span>${what}</span><span>${keys}</span></div>`;
   return `<div style="margin-top:2px;padding:10px 14px;border-radius:14px;background:rgba(255,255,255,.06)">
-    ${row("menu → Show workspace", "Start browsing")}${row("two-finger scroll · background drag", "Move around")}${row("pinch · <kbd>⌃</kbd><kbd>⌥</kbd><kbd>⌘</kbd><kbd>↩</kbd>", "See everything")}${row("<kbd>⌃</kbd><kbd>⌥</kbd><kbd>⌘</kbd><kbd>←</kbd>", "Next window")}${row(`<kbd>⌃</kbd>${style === "keyboard" || (st && st.keyboardMode) ? "" : "<kbd>⌥</kbd>"}<kbd>⌘</kbd><kbd>P</kbd>`, "All commands")}</div>`;
+    ${row(tourKeys("select-window-alt") || "Disabled", "Start browsing")}
+    ${row("Scroll or drag", "Move around")}
+    ${row(tourKeys("select-window") || "Pinch", "See everything")}
+    ${row(tourKeys("right") || "Disabled", "Window to the right")}
+    ${row(tourKeys("commands") || "Disabled", "All commands")}</div>`;
 }
 let style = "trackpad";
 let tourDone = {pan: false, overview: false, jump: false};
@@ -661,7 +757,7 @@ function setScene(name) {
   currentScene = name;
   const stage = $("stage"), old = [...stage.children];
   const el = document.createElement("div"); el.className = "scene"; el.innerHTML = scenes[name]();
-  stage.appendChild(el); fitArt(el); setTimeout(() => el.classList.add("on"), 30);
+  stage.appendChild(el); fitArt(el); setTimeout(() => { if (stage.lastElementChild===el) el.classList.add("on"); }, 30);
   old.forEach(o => { o.classList.remove("on"); setTimeout(() => o.remove(), 800); });
   return true;
 }
@@ -677,7 +773,20 @@ function fitArt(scene) {
 }
 addEventListener("resize", () => document.querySelectorAll("#stage .scene").forEach(fitArt));
 function show(id, {soft = false} = {}) {
-  const def = screens()[id](); const changed = id !== screen;
+  const changed = id !== screen;
+  if (changed) $("tour-feedback").textContent = "";
+  document.body.classList.toggle("in-settings", id === "settings");
+  $("preferences").hidden = id !== "settings";
+  if (id === "settings") {
+    if (changed) {
+      screen = id; currentScene = shownFor = null;
+      mountScenePlane(null); drawChoices(false); $("stage").replaceChildren();
+      style = st.keyboardMode ? "keyboard" : "trackpad";
+    }
+    preferences.update(st, changed);
+    return;
+  }
+  const def = screens()[id]();
   const req = /^(recoveryWhy|rec|recReady)$/.test(id) ? "recovery" : id;
   screen = id; shownFor = st && st.missing && st.missing.includes(req) ? req : null;
   const sceneChanged = setScene(def.scene);
@@ -689,14 +798,17 @@ function show(id, {soft = false} = {}) {
     $("eyebrow").innerHTML = def.eyebrow || ""; $("title").textContent = def.title; $("body").innerHTML = def.body || "";
     $("extra").innerHTML = def.extra || ""; $("extra").style.display = def.extra ? "" : "none";
     const msg = st && st.message ? `<div class="note">${esc(st.message)}</div>` : "";
-    $("msg").innerHTML = msg + (def.wait ? `<div class="wait"><span class="dot"></span>${def.wait}…</div>` : "");
+    const notice = msg + (def.wait ? `<div class="wait"><span class="dot"></span>${def.wait}…</div>` : "");
+    const newMessage=!!msg && $("msg").innerHTML !== notice;
+    if ($("msg").innerHTML !== notice) $("msg").innerHTML = notice;
     $("actions").innerHTML = ""; $("actions").style.display = def.primary || def.secondary ? "" : "none";
     for (const [kind, b] of [["secondary", def.secondary], ["primary", def.primary]]) {
       if (!b) continue;
       const label = typeof b.label === "object" ? b.label : {label: b.label};
       const btn = document.createElement("button"); btn.className = `btn ${kind}` + (b.pulse ? " pulse" : "");
+      if (["shutDownForRecovery","restart","logOut","quitOther"].includes(b.act)) btn.dataset.explicit="true";
       btn.innerHTML = (label.busy ? `<span class="spinner"></span>` : "") + esc(label.label); btn.disabled = !!label.busy;
-      btn.onclick = () => { if (b.act) send(b.act, b.value); if (b.then) go(b.then); else if (b.go) go(b.go); };
+      btn.onclick = () => { if (b.then) return chooseSetup(b.act,b.value,b.then); if (b.act) send(b.act, b.value); if (b.go) go(b.go); };
       $("actions").appendChild(btn);
     }
     panel.querySelectorAll("[data-act],[data-go]").forEach(el => el.onclick = () => {
@@ -704,11 +816,15 @@ function show(id, {soft = false} = {}) {
       send(el.dataset.act, el.dataset.toggle !== undefined ? el.dataset.toggle === "true" : el.dataset.value);
     });
     drawChoices(def.choices);
+    const details = $("details");
+    if (changed) details.scrollTop=0;
+    else if (newMessage) details.scrollTop=details.scrollHeight;
+    details.tabIndex=details.scrollHeight>details.clientHeight+1 ? 0 : -1;
     if (def.typed) typeOut(def.typed);
     if (changed) $("title").focus({preventScroll: true});
     else if (focused >= 0) { const again = panel.querySelectorAll("button")[focused]; if (again) again.focus({preventScroll: true}); }
   };
-  if (changed && !soft) { panel.classList.add("out"); setTimeout(() => { render(); panel.classList.remove("out"); }, reduceMotion ? 0 : 220); }
+  if (changed && !soft) { panel.classList.add("out"); setTimeout(() => { if (screen === id) { render(); panel.classList.remove("out"); } }, reduceMotion ? 0 : 220); }
   else render();
   drawProgress();
   if (id.startsWith("tour") && (changed || sceneChanged)) placeHint(id);
@@ -716,6 +832,7 @@ function show(id, {soft = false} = {}) {
   if (id === "recReady") $("print").innerHTML = `<h1>Tana2D: Recovery steps</h1><ol>${recSteps().map(r => `<li><b>${r.title}</b><br>${r.body}${r.typed ? `<p><code>${r.typed}</code></p>` : ""}</li>`).join("")}</ol><p>Afterwards, Tana2D opens by itself to finish setup.</p>`;
 }
 function drawChoices(on) {
+  if (on && document.querySelector(".choices")) return;
   document.querySelectorAll(".choices").forEach(c => c.remove());
   if (!on) return;
   const wrap = document.createElement("div"); wrap.className = "choices";
@@ -726,14 +843,14 @@ function drawChoices(on) {
     <button class="choice" data-style="keyboard"><svg viewBox="0 0 200 130"><rect x="18" y="30" width="164" height="72" rx="10" fill="rgba(255,255,255,.1)" stroke="rgba(255,255,255,.3)"/>
       ${Array.from({length:3},(_,r)=>Array.from({length:9},(_,c)=>`<rect x="${28+c*17}" y="${40+r*17}" width="13" height="12" rx="3" fill="rgba(255,255,255,${(r===2&&c>2&&c<6)?".55":".22"})"/>`).join("")).join("")}</svg>
       <strong>Keyboard</strong><span>Shortcuts, less motion, works with VoiceOver</span></button>`;
-  wrap.querySelectorAll(".choice").forEach(b => b.onclick = () => { style = b.dataset.style; send("style", style); go("login"); });
+  wrap.querySelectorAll(".choice").forEach(b => b.onclick = () => chooseSetup("style", b.dataset.style, "login"));
   document.body.appendChild(wrap);
 }
 function mountScenePlane(scene) {
   if (scene === "welcome") mountPlane("heroPlane", {interactive: false, scale: .62}, p => p.autoplay());
   else if (scene === "tour") mountPlane("tourPlane", {onEvent: tourEvent});
   else if (scene === "done") mountPlane("donePlane", {interactive: false}, p => p.flyTo(p.overviewCam(), 1600));
-  else if (scene === "settings") mountPlane("setPlane", {interactive: false, scale: .62}, p => p.autoplay());
+
   else if (plane) { plane.destroy(); plane = null; }
 }
 function tourEvent(kind, amount) {
@@ -744,6 +861,7 @@ function tourEvent(kind, amount) {
 function celebrate(forScreen, text) {
   if (screen !== forScreen) return;
   show(screen, {soft: true});
+  $("tour-feedback").textContent = text;
   const hint = document.createElement("div"); hint.className = "plane-hint done"; hint.innerHTML = `<span class="check">✓</span>${esc(text)}`;
   const sc = document.querySelector("#stage .scene:last-child"); if (sc) { sc.querySelectorAll(".plane-hint").forEach(x => x.remove()); sc.appendChild(hint); }
 }
@@ -752,8 +870,10 @@ function placeHint(id) {
   const sc = document.querySelector("#stage .scene:last-child"); if (!sc) return;
   sc.querySelectorAll(".plane-hint").forEach(x => x.remove());
   if (tourDone[TOUR_GOAL[id]]) return;
-  const text = {tour1: style === "keyboard" ? "Try <kbd>⌃</kbd><kbd>⌥</kbd><kbd>⌘</kbd><kbd>→</kbd>, or drag" : "Scroll or drag to move",
-    tour2: "Pinch, or press <kbd>⌃</kbd><kbd>⌥</kbd><kbd>⌘</kbd><kbd>↩</kbd>", tour3: "Click any window"}[id];
+  const move=style==="keyboard" && tourMoveKeys(), overview=tourOverviewKeys();
+  const text = {tour1: move ? `Try ${move}, or drag` : "Scroll or drag to move",
+    tour2: overview ? `Pinch, or press ${overview}` : "Pinch to zoom out",
+    tour3: move ? `Try ${move}` : "Click any window"}[id];
   const hint = document.createElement("div"); hint.className = "plane-hint"; hint.innerHTML = text; sc.appendChild(hint);
 }
 let typeTimer = null;
@@ -770,11 +890,22 @@ function typeOut(text) {
   setTimeout(run, 50);
 }
 
+
+const shortcutDefaults = {"left": "ctrl+alt+cmd+left", "right": "ctrl+alt+cmd+right", "up": "ctrl+alt+cmd+up", "down": "ctrl+alt+cmd+down", "move-left": "ctrl+shift+alt+cmd+left", "move-right": "ctrl+shift+alt+cmd+right", "move-up": "ctrl+shift+alt+cmd+up", "move-down": "ctrl+shift+alt+cmd+down", "maximize": "ctrl+alt+cmd+x", "tile-screen": "ctrl+alt+cmd+e", "fullscreen": "f11", "select-window": "ctrl+alt+cmd+return", "select-window-alt": "ctrl+alt+cmd+s", "fit-focused": "ctrl+alt+cmd+f", "actual-size": "ctrl+alt+cmd+0", "float": "ctrl+alt+cmd+space", "float-alt": "ctrl+shift+alt+cmd+space", "center": "ctrl+alt+cmd+c", "home": "ctrl+alt+cmd+h", "close": "ctrl+alt+cmd+q", "terminal": "ctrl+alt+cmd+t", "browser": "ctrl+alt+cmd+o", "previous": "ctrl+alt+cmd+tab", "undo": "ctrl+alt+cmd+z", "redo": "ctrl+shift+alt+cmd+z", "spring-browse": "ctrl+alt+cmd+v", "preset-width": "ctrl+alt+cmd+r", "find-window": "ctrl+alt+cmd+w", "tidy": "ctrl+alt+cmd+a", "view-back": "ctrl+alt+cmd+b", "view-forward": "ctrl+alt+cmd+n", "save-view": "ctrl+alt+cmd+d", "recall-view": "ctrl+alt+cmd+j", "return-window": "ctrl+alt+cmd+u", "mark-window": "ctrl+alt+cmd+m", "group-windows": "ctrl+alt+cmd+g", "clear-marks": "ctrl+alt+cmd+shift+m", "tile-marked": "ctrl+alt+cmd+shift+e", "commands": "ctrl+alt+cmd+p", "pause": "ctrl+shift+alt+cmd+p", "reload-config": "ctrl+shift+alt+cmd+r"};
+
 /* Native state arrives once a second, and immediately after any action. */
 window.tanaUpdate = next => {
   const first = !st; const prevMissing = st ? st.missing.join() : ""; st = next;
   document.getElementById("preview").style.display = st.preview ? "block" : "none";
-  if (first) { show(st.startup ? "welcome" : (st.canStart ? "settings" : "welcome")); return; }
+  if (first) { style=st.keyboardMode ? "keyboard" : "trackpad"; show(st.startup ? "welcome" : (st.canStart ? "settings" : "welcome")); return; }
+  if (pendingChoice && st.choiceResult?.id===pendingChoice.id && st.choiceResult.action===pendingChoice.action) {
+    const choice=pendingChoice;
+    pendingChoice=null;
+    if (st.choiceResult.ok && screen===choice.screen && st.step==="ready") {
+      if (choice.action==="style") style=choice.value;
+      go(choice.then); return;
+    }
+  }
   /* A requirement the current screen addresses is now satisfied: confirm, then move on. */
   if (shownFor && !st.missing.includes(shownFor) && !advancing) {
     advancing = true; const doneFor = shownFor;
@@ -785,27 +916,48 @@ window.tanaUpdate = next => {
   if (advancing) return;
   /* A requirement that regressed while later screens were open sends the person back to it. */
   const inReq = shownFor || /^(rec|recoveryWhy|recReady)$/.test(screen);
-  if (!inReq && prevMissing !== st.missing.join() && st.step !== "ready" && /^(style|login|tour\d)$/.test(screen)) { buildPlan(); go(nextScreen()); return; }
+  if (!inReq && prevMissing !== st.missing.join() && st.step !== "ready" && /^(style|login|tour\d)$/.test(screen)) { pendingChoice=null; buildPlan(); go(nextScreen()); return; }
   show(screen, {soft: true});
 };
-window.tanaReset = () => { plan = []; screen = null; currentScene = null; tourDone = {pan:false, overview:false, jump:false}; panTotal = 0; if (st) show(st.startup ? "welcome" : "settings"); };
+window.tanaReset = () => {
+  mountScenePlane(null);
+  preferences.reset(); st = screen = currentScene = shownFor = pendingChoice = null; advancing = false; plan = [];
+  tourDone = {pan:false, overview:false, jump:false}; panTotal = 0;
+};
+window.tanaRequestClose = () => { if (screen === "settings") preferences.close(); else send("close"); };
 
 /* Return activates the main button; Escape goes back. */
 addEventListener("keydown", e => {
+  if (screen === "settings") return preferences.keydown(e);
   if (screen && screen.startsWith("tour") && plane) {
-    if (e.ctrlKey && e.altKey && e.metaKey && !e.shiftKey && (e.key === "Enter" || e.key.toLowerCase() === "s")) { e.preventDefault(); plane.toggleOverview(); return; }
-    if (e.ctrlKey && e.altKey && e.metaKey && !e.shiftKey && e.key.startsWith("Arrow")) {
+    const matches = action => preferences.matchesShortcut(e, tourChord(action));
+    if (matches("select-window") || matches("select-window-alt")) {
+      e.preventDefault(); if (!e.repeat) plane.toggleOverview(); return;
+    }
+    const directions = {left:[-1,0],right:[1,0],up:[0,-1],down:[0,1]};
+    const dir = directions[Object.keys(directions).find(matches)];
+    if (dir) {
       e.preventDefault(); const a = APPS[plane.focus], cx = a.x + a.w / 2, cy = a.y + a.h / 2;
-      const dir = {ArrowLeft:[-1,0], ArrowRight:[1,0], ArrowUp:[0,-1], ArrowDown:[0,1]}[e.key];
       let best = -1, bestD = Infinity;
       APPS.forEach((b, i) => { if (i === plane.focus) return; const dx = b.x + b.w / 2 - cx, dy = b.y + b.h / 2 - cy, along = dx * dir[0] + dy * dir[1];
         if (along <= 0) return; const d = along + Math.abs(dx * dir[1] + dy * dir[0]) * 2; if (d < bestD) { bestD = d; best = i; } });
-      if (best >= 0) { plane.focusWin(best); tourEvent("pan", 600); }
+      if (best >= 0) {
+        plane.focusWin(best);
+        if (screen === "tour3") tourEvent("jump", best);
+        else tourEvent("pan", 600);
+        $("tour-feedback").textContent = "Focused " + APPS[best].t + ".";
+      } else $("tour-feedback").textContent = "No window in that direction.";
       return;
     }
   }
-  if (e.key === "Enter" && !e.ctrlKey && !(document.activeElement && document.activeElement.tagName === "BUTTON")) {
-    const p = document.querySelector("#actions .btn.primary"); if (p && !p.disabled) { e.preventDefault(); p.click(); }
+
+  if (e.isComposing || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+  if (e.repeat) { if (e.key==="Enter") e.preventDefault(); return; }
+  if (e.key === "Enter" && !(document.activeElement && document.activeElement.tagName === "BUTTON")) {
+    // A status transition can replace the button that received Return.
+    // Ending a session or closing another app requires focusing that action.
+    const p = document.querySelector("#actions .btn.primary");
+    if (p && !p.disabled && !p.dataset.explicit && document.activeElement!==$("details")) { e.preventDefault(); p.click(); }
   }
   if (e.key === "Escape") { const s = [...document.querySelectorAll("#actions .btn.secondary")].find(b => /Back/.test(b.textContent)); if (s) s.click(); }
 });
@@ -818,11 +970,17 @@ const mock = {
   init() {
     const kind = new URLSearchParams(location.search).get("mock") || "fresh";
     const base = {accessibility:false, security:false, backend:false, sip:false, arm64e:false, bootArgsPending:false, inApplications:false, helperInstalled:false,
-      sessionUnlocked:true, separateSpaces:true, otherManagerPID:0, normalDesktop:true, singleDisplay:true, startup:true, preview:false, busy:false, message:"",
-      arch:"arm64", otherManager:"", loginEnabled:false, loginNeedsApproval:false, resumed:false, completed:false, keyboardMode:false, version:"0.6.5"};
+      sessionUnlocked:true, separateSpaces:true, otherManagerPID:0, normalDesktop:true, startup:true, preview:false, busy:false, message:"",
+      arch:"arm64", otherManager:"", loginEnabled:false, loginNeedsApproval:false, resumed:false, completed:false, keyboardMode:false, version:"0.7.0"};
     if (kind === "intel") base.arch = "x86_64";
     if (kind === "ready" || kind === "settings") Object.assign(base, {accessibility:true, security:true, backend:true, sip:true, arm64e:true, inApplications:true, helperInstalled:true});
-    if (kind === "settings") base.startup = false;
+    if (kind === "settings") Object.assign(base, {startup:false, loginEnabled:true, shortcutDefaults, configuration:{settings:{mouseMode:true, autofocus:"pointer-movement"}}, pinchDefaults:["com.apple.Maps","com.apple.Preview","com.apple.Photos","com.apple.freeform","com.google.GoogleEarthPro","com.figma.Desktop","com.bohemiancoding.sketch3"]});
+    if (kind === "settings") {
+      base.screens=["Built-in Retina Display","Sceptre F27 (1)","Sceptre F27 (2)"].map((name,i)=>({
+        name,uuid:"00000000-0000-0000-0000-00000000000"+i,main:i===0,x:[0,1710,3630][i],y:0,width:i ? 1920 : 1710,height:i ? 1080 : 1112
+      }));
+      base.desktop={active:true,changed:false};
+    }
     if (kind === "preview") base.preview = true;
     this.s = base; this.push();
   },
@@ -830,11 +988,11 @@ const mock = {
     const m = [];
     if (!s.inApplications) m.push("move"); if (!s.accessibility) m.push("accessibility");
     if (!s.backend) { if (!s.sip) m.push("recovery"); if (!s.arm64e) m.push(s.bootArgsPending ? "restart" : "bootArgs"); m.push("helper"); }
-    if (!s.separateSpaces) m.push("spaces"); if (s.otherManagerPID) m.push("otherManager"); if (!s.singleDisplay) m.push("display");
+    if (!s.separateSpaces) m.push("spaces"); if (s.otherManagerPID) m.push("otherManager");
     if (!s.normalDesktop) m.push("fullscreen"); return m;
   },
   push() { const s = this.s; s.missing = this.missing(s); s.step = s.missing[0] || "ready"; s.canStart = !s.missing.filter(x => x !== "move").length; window.tanaUpdate(JSON.parse(JSON.stringify(s))); },
-  act(a, v) {
+  act(a, v, request) {
     const s = this.s, later = (fn, ms = 1500) => setTimeout(() => { fn(); this.push(); }, ms);
     if (s.preview) { s.message = "Preview only. This button does nothing here."; return this.push(); }
     if (a === "move") later(() => s.inApplications = true, 600);
@@ -843,6 +1001,23 @@ const mock = {
     if (a === "enableBootArgs") { s.busy = true; this.push(); later(() => { s.busy = false; s.bootArgsPending = true; }); }
     if (a === "restart") later(() => { s.arm64e = true; s.bootArgsPending = false; s.security = true; });
     if (a === "installHelper") { s.busy = true; this.push(); later(() => { s.busy = false; s.helperInstalled = true; s.backend = true; }); }
+    if (a === "savePreferences") {
+      const c=s.configuration ||= {}; c.settings ||= {}; c.shortcuts ||= {};
+      for (const [key,value] of Object.entries(v.settings)) {
+        const dest = key.startsWith("displays.") ? ((c.settings.displays ||= {})[key.split(".")[1]] ||= {}) :
+          key.startsWith("border.") ? (c.settings.border ||= {}) : c.settings;
+        const field = key.split(".").pop();
+        if (value === null) delete dest[field]; else dest[field] = value;
+      }
+      for (const [key,value] of Object.entries(v.shortcuts)) {
+        if (value === null) delete c.shortcuts[key]; else c.shortcuts[key] = value;
+      }
+      s.keyboardMode = !!c.settings.keyboardMode;
+      s.saveResult = {id:v.id, ok:true}; this.push();
+    }
+    if (a === "desktopPreferences") { s.desktop.active=v; this.push(); }
+    if (a === "chooseApp") preferences.addApp("com.apple.Safari");
+    if (request) s.choiceResult={id:request,action:a,ok:true};
     if (a === "login") { s.loginEnabled = !!v; this.push(); }
     if (a === "style") { s.keyboardMode = v === "keyboard"; this.push(); }
     if (a === "start") { s.completed = true; document.body.style.transition = "opacity .6s"; document.body.style.opacity = 0; }

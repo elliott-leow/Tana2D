@@ -12,6 +12,7 @@ struct process
     void *ns_application;
     int policy;
     bool volatile terminated;
+    bool observation_pending; // Event loop only.
     int launch_retries;
     uint64_t launch_retry_time;
 };

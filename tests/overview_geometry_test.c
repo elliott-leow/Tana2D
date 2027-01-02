@@ -40,6 +40,21 @@ static void check_grouped_grid(void)
     assert(cards[0].x != cards[1].x || cards[0].y != cards[1].y);
 }
 
+static void check_dense_grid(void)
+{
+    HWMOverviewRect cards[200];
+    HWMOverviewRect bounds={0,0,320,200};
+    size_t groups[200];
+    for(size_t i=0;i<200;i++) groups[i]=i;
+    assert(hwm_overview_grouped_grid(bounds,200,groups,48,18,cards));
+    for(size_t i=0;i<200;i++) {
+        assert(cards[i].width>0 && cards[i].height>0);
+        assert(cards[i].x>=48 && cards[i].y>=48);
+        assert(cards[i].x+cards[i].width<=272+1e-8 && cards[i].y+cards[i].height<=152+1e-8);
+        for(size_t j=0;j<i;j++) assert(!hwm_overview_rects_overlap(cards[i],cards[j]));
+    }
+}
+
 static void check_neighbors(void)
 {
     /* Two rows of three; the bottom row is offset like a centred short row. */
@@ -66,6 +81,7 @@ int main(void)
     check_grid(20U);
     check_grid(50U);
     check_grouped_grid();
+    check_dense_grid();
     HWMOverviewRect portrait = {0,0,500,1000};
     HWMOverviewRect cell = {20,30,400,300};
     HWMOverviewRect fit = hwm_overview_fit(portrait,cell);

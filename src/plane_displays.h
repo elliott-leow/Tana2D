@@ -25,6 +25,10 @@ typedef struct {
     HWMPlaneCamera camera;
     bool fit, workspace;     // hwm_plane_fit_active, hwm_zoom_workspace
     bool kept;               // camera holds a saved value
+    double backing_scale;   // Pixels per point, independent of the live frame clock.
+    char uuid[128];         // Cached while connected. A disconnected display may have no UUID.
+    bool visible;           // Its desktop was showing at the last Space/display change.
+    bool retiring;          // Removal announced, the surviving display scan runs before sync.
 } HWMDisplayPlane;
 
 typedef struct {
@@ -46,6 +50,7 @@ typedef struct {
     HWMPlaneRect frame;
     uint64_t spaces[HWM_DISPLAY_SPACES]; // its ordinary desktops, in order
     int space_count;
+    double backing_scale;
 } HWMDisplayNow;
 
 static inline bool hwm_display_rect_contains(HWMPlaneRect r,HWMPlanePoint p)
@@ -87,6 +92,15 @@ static inline bool hwm_display_planes_elsewhere(const HWMDisplayPlanes *set,HWMP
     return false;
 }
 
+/* A tile entirely outside its own display can still have a corner on
+ * another display even when its center lies outside all displays. */
+static inline bool hwm_display_overlaps_other(const HWMDisplayPlanes *set,uint32_t own,HWMPlaneRect frame)
+{
+    for(int i=0;i<set->display_count;i++)
+        if(set->display_id[i]!=own && hwm_plane_rects_overlap(frame,set->display_frame[i])) return true;
+    return false;
+}
+
 static inline bool hwm_display_now_has_space(const HWMDisplayNow *d,uint64_t space)
 {
     for(int i=0;i<d->space_count && i<HWM_DISPLAY_SPACES;i++) if(d->spaces[i]==space) return true;
@@ -124,11 +138,31 @@ static inline void hwm_display_planes_sync(HWMDisplayPlanes *set,const HWMDispla
         HWMDisplayPlane p=set->plane[i];
         if(!p.space) continue;
         int found=-1;
+        // A connected display with no desktop list may be mid-reconfigure.
+        // Keep its plane until a complete scan can confirm removal; still
+        // process disconnected displays and other displays normally.
+        for(int d=0;d<count;d++)
+            if(now[d].display==p.display && now[d].space_count<=0) { found=d; break; }
         // Pass 0 places planes whose Space is the one their display shows,
         // so a desktop merged in from a disconnected display never displaces
         // the plane already there. Pass 1 places the rest.
-        for(int d=0;d<count && found<0;d++)
-            if(hwm_display_now_has_space(&now[d],p.space) && (pass==1 || now[d].space==p.space)) found=d;
+        // Space lists can overlap (including when Spaces span displays).
+        // Prefer the plane's existing display before list order so a reorder
+        // or transient duplicate does not send its camera to another screen.
+        for(int home=1;home>=0 && found<0;home--) for(int d=0;d<count && found<0;d++)
+            if((now[d].display==p.display)==(home!=0) && hwm_display_now_has_space(&now[d],p.space) &&
+               (pass==1 || now[d].space==p.space)) found=d;
+        // A disconnected display's migrated Space must not displace the
+        // surviving display's own plane merely because macOS selected it.
+        bool home_connected=false, resident=false;
+        for(int d=0;d<count;d++) if(now[d].display==p.display) home_connected=true;
+        if(!home_connected && found>=0) for(int k=0;k<set->count;k++)
+            if(set->plane[k].space && set->plane[k].display==now[found].display &&
+               hwm_display_now_has_space(&now[found],set->plane[k].space)) resident=true;
+        if(resident) {
+            if(pass==0) continue;
+            found=-1;
+        }
         if(pass==0 && found<0) continue;
         if(pass==1) {
             bool done=false;
@@ -147,8 +181,17 @@ static inline void hwm_display_planes_sync(HWMDisplayPlanes *set,const HWMDispla
             set->plane[i].space=0;
             continue;
         }
+        // A replacement desktop keeps the camera, but the old view still
+        // owns its windows and must be rehomed by the refresh path.
+        if(p.space!=set->plane[i].space && removed && removed_count && *removed_count<HWM_DISPLAY_PLANES)
+            removed[(*removed_count)++]=set->plane[i].space;
         claimed[found]=true;
+        // A moved Space must not retain its old monitor's UUID if the new
+        // display's UUID is temporarily unavailable during reconfiguration.
+        if(p.display!=now[found].display) p.uuid[0]='\0';
         p.display=now[found].display; p.frame=now[found].frame;
+        p.backing_scale=now[found].backing_scale; p.visible=now[found].space==p.space;
+        p.retiring=false;
         kept[kept_count++]=p;
         set->plane[i].space=0; // placed; pass 1 skips it
     }
@@ -158,11 +201,58 @@ static inline void hwm_display_planes_sync(HWMDisplayPlanes *set,const HWMDispla
         bool taken=!space;
         for(int k=0;k<kept_count && !taken;k++) taken=kept[k].space==space;
         if(taken) continue;
-        kept[kept_count++]=(HWMDisplayPlane){now[d].display,space,now[d].frame,{0,0,1},false,false,false};
+        kept[kept_count++]=(HWMDisplayPlane){.display=now[d].display,.space=space,.frame=now[d].frame,
+            .camera={0,0,1},.backing_scale=now[d].backing_scale,.visible=now[d].space==space};
         claimed[d]=true;
     }
     for(int k=0;k<kept_count;k++) set->plane[k]=kept[k];
     set->count=kept_count;
+}
+
+/* A returning monitor can take its saved plane on a new desktop only if
+ * that desktop is visible and the old desktop has not survived elsewhere.
+ * This avoids taking over a Space the user deliberately moved. */
+static inline bool hwm_display_reconnect_space_safe(uint64_t old_space,uint32_t display,
+                                                     uint64_t current,const HWMDisplayNow *now,int count)
+{
+    if(!old_space || !display || !current || !now || count<=0) return false;
+    bool visible=false;
+    for(int i=0;i<count;i++) {
+        if(now[i].display==display && now[i].user && now[i].space==current &&
+           hwm_display_now_has_space(&now[i],current)) visible=true;
+        if(now[i].display!=display && hwm_display_now_has_space(&now[i],old_space)) return false;
+    }
+    return visible;
+}
+
+typedef struct {
+    uintptr_t identity;
+    int64_t pid;
+    uint64_t space;
+    double x,y,width,height;
+} HWMReconnectWindowState;
+
+/* Exact fallback state is conservative: layout or user changes both cancel
+ * restoration, so an automatic rearrangement cannot overwrite a user edit. */
+static inline bool hwm_display_reconnect_window_unchanged(HWMReconnectWindowState saved,HWMReconnectWindowState current)
+{
+    return saved.identity && saved.identity==current.identity && saved.pid==current.pid &&
+           saved.space && saved.space==current.space && saved.x==current.x && saved.y==current.y &&
+           saved.width==current.width && saved.height==current.height;
+}
+
+/* A stale node in a retired view must not take a window back from a view
+ * that already adopted it. An unmanaged window may still need recovery. */
+static inline bool hwm_display_rehome_owned(uint64_t retired,uint64_t managed)
+{
+    return retired && (!managed || managed==retired);
+}
+
+/* A stale node must not make the disconnected display claim a window that
+ * has already moved to a different view (or left management). */
+static inline bool hwm_display_capture_owned(uint64_t home,uint64_t managed)
+{
+    return home && managed==home;
 }
 
 /* Where a window carried onto another plane lands, in that plane's world.

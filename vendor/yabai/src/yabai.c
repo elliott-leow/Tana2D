@@ -47,6 +47,7 @@ char g_sa_socket_file[MAXLEN];
 char g_socket_file[MAXLEN];
 char g_config_file[4096];
 char g_lock_file[MAXLEN];
+static int g_lock_fd = -1;
 
 mach_port_t g_bs_port;
 int g_connection;
@@ -59,29 +60,26 @@ static int client_send_message(int argc, char **argv)
         error("tana2d-msg: no arguments given! abort..\n");
     }
 
-    char *user = getenv("USER");
+    const char *user = tana_login_name();
     if (!user) {
-        error("tana2d-msg: 'env USER' not set! abort..\n");
+        error("tana2d-msg: could not resolve the current account! abort..\n");
     }
 
-    int message_length = argc;
-    int argl[argc];
+    size_t length = (size_t)argc;
+    for (int i = 1; i < argc; ++i) length += strlen(argv[i]);
+    if (length > DAEMON_MAX_REQUEST_SIZE) error("tana2d-msg: message too long (maximum %d bytes)\n", DAEMON_MAX_REQUEST_SIZE);
 
-    for (int i = 1; i < argc; ++i) {
-        argl[i] = strlen(argv[i]);
-        message_length += argl[i];
-    }
-
-    char *message = malloc(sizeof(int)+message_length);
-    char *temp = sizeof(int)+message;
-
+    int message_length = (int)length;
+    char *message = malloc(sizeof(int) + length);
+    if (!message) error("tana2d-msg: cannot allocate message\n");
+    char *temp = message + sizeof(int);
     memcpy(message, &message_length, sizeof(int));
     for (int i = 1; i < argc; ++i) {
-        memcpy(temp, argv[i], argl[i]);
-        temp += argl[i];
-        *temp++ = '\0';
+        size_t bytes = strlen(argv[i]) + 1;
+        memcpy(temp, argv[i], bytes);
+        temp += bytes;
     }
-    *temp++ = '\0';
+    *temp = '\0';
 
     int sockfd;
     char socket_file[MAXLEN];
@@ -95,8 +93,13 @@ static int client_send_message(int argc, char **argv)
         error("tana2d-msg: failed to connect to socket..\n");
     }
 
-    if (send(sockfd, message, sizeof(int)+message_length, 0) == -1) {
-        error("tana2d-msg: failed to send data..\n");
+    int on = 1;
+    setsockopt(sockfd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on));
+    for (size_t at = 0; at < sizeof(int) + length;) {
+        ssize_t sent = send(sockfd, message + at, sizeof(int) + length - at, 0);
+        if (sent < 0 && errno == EINTR) continue;
+        if (sent <= 0) error("tana2d-msg: failed to send data\n");
+        at += (size_t)sent;
     }
 
     shutdown(sockfd, SHUT_WR);
@@ -107,7 +110,11 @@ static int client_send_message(int argc, char **argv)
     int bytes_read = 0;
     char rsp[BUFSIZ];
 
-    while ((bytes_read = read(sockfd, rsp, sizeof(rsp)-1)) > 0) {
+    for (;;) {
+        bytes_read = (int)read(sockfd, rsp, sizeof(rsp)-1);
+        if (bytes_read < 0 && errno == EINTR) continue;
+        if (bytes_read < 0) error("tana2d-msg: failed to read reply\n");
+        if (!bytes_read) break;
         rsp[bytes_read] = '\0';
 
         if (rsp[0] == FAILURE_MESSAGE[0]) {
@@ -129,9 +136,9 @@ static int client_send_message(int argc, char **argv)
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 static inline bool configure_settings_and_acquire_lock(void)
 {
-    char *user = getenv("USER");
+    const char *user = tana_login_name();
     if (!user) {
-        error("tana2d: 'env USER' not set! abort..\n");
+        error("tana2d: could not resolve the current account! abort..\n");
     }
 
     snprintf(g_sa_socket_file, sizeof(g_sa_socket_file), SA_SOCKET_PATH_FMT, user);
@@ -163,22 +170,55 @@ static inline bool configure_settings_and_acquire_lock(void)
     hook_autoreleasepool_release();
 #endif
 
-    int handle = open(g_lock_file, O_CREAT | O_WRONLY | O_CLOEXEC, 0600);
-    if (handle == -1) {
-        error("tana2d: could not create lock-file! abort..\n");
-    }
-
-    struct flock lockfd = {
-        .l_start  = 0,
-        .l_len    = 0,
-        .l_pid    = g_pid,
-        .l_type   = F_WRLCK,
-        .l_whence = SEEK_SET
-    };
-
-    return fcntl(handle, F_SETLK, &lockfd) != -1;
+    g_lock_fd = tana_manager_acquire(g_lock_file);
+    return g_lock_fd >= 0;
 }
 #pragma clang diagnostic pop
+
+/* macOS's nightly tmp_cleaner deletes regular files in /tmp that nothing has
+ * touched for three days, and the lock is one: on 2026-11-28 it was gone
+ * after five days of running. The lock is held on the open file, so deleting
+ * the name frees it, and a second window manager (another Tana2D, or yabai,
+ * which uses the same name) could then start and drive the same windows. So
+ * the lock is touched every few hours, and if its name goes anyway it is
+ * taken again. Runs on the message loop's thread (message_loop_keep). */
+#define LOCK_FILE_TOUCH_NS (6ull * 3600 * 1000000000ull)
+static void lock_file_keep(void)
+{
+    static uint64_t touched_ns;
+    static bool warned;
+    if (g_lock_fd < 0) return;
+    uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+    struct stat named, held;
+    /* Closing any descriptor of a file drops this process's lock on it, so
+     * the old one is closed below only once it is known to be another file. */
+    if (fstat(g_lock_fd, &held) != 0) return;
+    if (stat(g_lock_file, &named) == 0) {
+        if (named.st_dev == held.st_dev && named.st_ino == held.st_ino) {
+            if (!touched_ns || now - touched_ns > LOCK_FILE_TOUCH_NS) { futimens(g_lock_fd, NULL); touched_ns = now; }
+            return;
+        }
+    } else if (errno != ENOENT) {
+        return;
+    }
+
+    // The name is gone, or names another file: take it again.
+    int handle = open(g_lock_file, O_CREAT | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (handle == -1) return;
+    struct flock lock = { .l_start = 0, .l_len = 0, .l_pid = g_pid, .l_type = F_WRLCK, .l_whence = SEEK_SET };
+    if (fcntl(handle, F_SETLK, &lock) == -1) {
+        close(handle);
+        if (!warned) warn("tana2d: another window manager has taken the lock %s.\n", g_lock_file);
+        warned = true;
+        return;
+    }
+    // The old file is a different one, so closing it releases nothing held on this one.
+    close(g_lock_fd);
+    g_lock_fd = handle;
+    touched_ns = now;
+    warned = false;
+    warn("tana2d: the lock %s had been removed; taken again.\n", g_lock_file);
+}
 
 static void parse_arguments(int argc, char **argv)
 {
@@ -194,11 +234,13 @@ static void parse_arguments(int argc, char **argv)
         fwrite(json.bytes,1,json.length,stdout); fputc('\n',stdout); exit(0);
     }
     if (string_equals(argv[1], "--check-backend")) {
-        struct passwd *user = getpwuid(getuid());
+        const char *user = tana_login_name();
         char version[256] = {0}; uint32_t attributes = 0;
-        if (user) snprintf(g_sa_socket_file, sizeof(g_sa_socket_file), SA_SOCKET_PATH_FMT, user->pw_name);
-        bool ready = user && scripting_addition_request_handshake(version,sizeof(version),&attributes) && OSAX_VERSION_COMPATIBLE(version);
-        fprintf(stdout,"{\"backend\":%s,\"attributes\":%u}\n",ready ? "true" : "false",attributes);
+        if (user) snprintf(g_sa_socket_file, sizeof(g_sa_socket_file), SA_SOCKET_PATH_FMT, user);
+        bool ready = user && scripting_addition_request_handshake(version,sizeof(version),&attributes) && tana_backend_compatible(version,attributes);
+        // Orphaned: Dock holds the helper's socket, but its name has gone from /tmp.
+        bool orphaned = !ready && tana_helper_orphaned();
+        fprintf(stdout,"{\"backend\":%s,\"attributes\":%u,\"version\":\"%s\",\"orphaned\":%s}\n",ready ? "true" : "false",attributes,ready ? version : "",orphaned ? "true" : "false");
         exit(ready ? EXIT_SUCCESS : EXIT_FAILURE);
     }
     if (string_equals(argv[1], "--check-permissions")) {
@@ -240,7 +282,7 @@ static void parse_arguments(int argc, char **argv)
 
     if ((string_equals(argv[1], VERSION_OPT_LONG)) ||
         (string_equals(argv[1], VERSION_OPT_SHRT))) {
-        fprintf(stdout, "tana2d 0.4.0 (yabai %d.%d.%d foundation)\n", MAJOR, MINOR, PATCH);
+        fprintf(stdout, "tana2d " TANA2D_VERSION " (yabai %d.%d.%d foundation)\n", MAJOR, MINOR, PATCH);
         exit(EXIT_SUCCESS);
     }
 
@@ -297,6 +339,9 @@ static void parse_arguments(int argc, char **argv)
 #ifndef TESTS
 int main(int argc, char **argv)
 {
+    if(argc==2 && !strcmp(argv[1],"--apply-desktop-preferences")) {
+        @autoreleasepool { return !is_root() && tana_installed_desktop_preferences() ? 0 : 1; }
+    }
     BOOL setup=argc==2 && !strcmp(argv[1],"--setup");
     BOOL preview=argc==2 && !strcmp(argv[1],"--setup-preview");
     if (argc > 1 && !setup && !preview) parse_arguments(argc, argv);
