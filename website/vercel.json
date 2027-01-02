@@ -1,0 +1,19 @@
+{
+  "headers": [
+    {
+      "source": "/(.*)",
+      "headers": [
+        { "key": "X-Content-Type-Options", "value": "nosniff" },
+        { "key": "Referrer-Policy", "value": "no-referrer" },
+        { "key": "Content-Security-Policy", "value": "default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'none'" }
+      ]
+    },
+    {
+      "source": "/Tana2D-0.7.0.dmg",
+      "headers": [
+        { "key": "Content-Disposition", "value": "attachment; filename=\"Tana2D-0.7.0.dmg\"" },
+        { "key": "Content-Type", "value": "application/x-apple-diskimage" }
+      ]
+    }
+  ]
+}

@@ -1,5 +1,7 @@
 # Tana2D
 
+[Download the macOS preview](https://tana2d.vercel.app/) · [Setup guide](docs/INSTALL.md)
+
 [Watch the 68-second illustrated tour](docs/video/tana2d-tour.mp4) · [Captions](docs/video/tana2d-tour.vtt) · [Keyboard shortcuts](#controls) · [Computer use](docs/COMPUTER_USE.md)
 
 A macOS window manager with an unbounded two-dimensional workspace. Derived from
