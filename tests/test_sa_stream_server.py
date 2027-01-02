@@ -132,9 +132,20 @@ int main(void)
     /* The name removed from under a running helper: it listens under it
      * again, and a connection kept open from before carries on. */
     assert(!unlink(path));
-    for (int tries = 0; tries < 300 && access(path, F_OK) != 0; ++tries) usleep(10000);
+    /* bind() creates the path before listen() and the listener swap.
+     * Confirm service on the new socket before checking the rebind count. */
+    int rebound = -1;
+    long long deadline = hwm_sa_monotonic_ms() + 3000;
+    while (hwm_sa_monotonic_ms() < deadline) {
+        rebound = hwm_sa_connect(path, deadline);
+        if (rebound >= 0) break;
+        usleep(10000);
+    }
+    assert(rebound >= 0);
+    put(rebound, SA_OPCODE_WINDOW_PLANE_TRANSFORM, 40);
+    assert(reply(rebound) == 1 && closed(rebound));
+    close(rebound);
     assert(__atomic_load_n(&daemon_path_rebinds, __ATOMIC_RELAXED) == 1);
-    assert(once(40) == 1);
     put(streams[2], SA_OPCODE_WINDOW_PLANE_TRANSFORM, 41); assert(reply(streams[2]) == 1);
 
     /* Anything else found under the name is left alone. Renamed into place,
