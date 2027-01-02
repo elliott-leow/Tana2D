@@ -15,6 +15,9 @@ struct window {
     double strip_added,strip_launch_opener_added;
     uint32_t strip_launch_opener;
     pid_t strip_launch_opener_pid;
+    double strip_last_offset,strip_last_camera_y,strip_last_plane_scale;
+    CGPoint strip_launch_camera;
+    bool strip_launch_camera_valid;
     bool strip_placed,strip_initialized;
 };
 #include "../src/plane_terminal.h"
@@ -56,8 +59,10 @@ static void test_terminal_during_pan(void)
     struct application app={91};
     struct window w={.application=&app,.id=311,.strip_added=4.2};
     admitted=&w;
-    struct window opener={.id=37,.application=&app,.strip_added=1.2};
+    struct window opener={.id=37,.application=&app,.strip_added=1.2,
+        .strip_last_offset=1282,.strip_last_camera_y=-732,.strip_last_plane_scale=1};
     hwm_terminal_expect(1,1,4,HWM_TERM_GHOSTTY,&opener);
+    opener.strip_last_camera_y=50; // the launch view predates admission
     arriving_bundle=@"org.mozilla.firefox";
     hwm_terminal_admit(&w);
     assert(horizontal_destination(&w,28)==28 && !moved_to);
@@ -67,6 +72,7 @@ static void test_terminal_during_pan(void)
     assert(!w.strip_launch_space);
     hwm_terminal_admit(&w);
     assert(w.strip_launch_opener==37 && w.strip_launch_opener_pid==91 && w.strip_launch_opener_added==1.2);
+    assert(w.strip_launch_camera_valid && CGPointEqualToPoint(w.strip_launch_camera,CGPointMake(1282,-732)));
     assert(horizontal_destination(&w,28)==1 && moved_to==1 && hwm_space==28);
     hwm_terminal_expect(28,2,4.8,HWM_TERM_GHOSTTY,NULL);
     hwm_terminal_admit(&w);

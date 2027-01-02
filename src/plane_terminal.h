@@ -19,6 +19,7 @@ static HWMTerminalApp hwm_terminal_app(NSString *bundle)
 typedef struct {
     uint64_t space; uint32_t display; double time; uint64_t token; HWMTerminalApp app;
     uint32_t opener; pid_t opener_pid; double opener_added;
+    HWMPlaneCamera camera;
 } HWMTerminalRequest;
 static HWMTerminalRequest hwm_terminal_requests[8];
 static size_t hwm_terminal_count;
@@ -44,6 +45,7 @@ static uint64_t hwm_terminal_expect(uint64_t space,uint32_t display,double now,H
     HWMTerminalRequest request={.space=space,.display=display,.time=now,.token=++hwm_terminal_serial,.app=app};
     if(opener && opener->application) {
         request.opener=opener->id; request.opener_pid=opener->application->pid; request.opener_added=opener->strip_added;
+        request.camera=(HWMPlaneCamera){opener->strip_last_offset,opener->strip_last_camera_y,opener->strip_last_plane_scale};
     }
     hwm_terminal_requests[hwm_terminal_count++]=request;
     return hwm_terminal_serial;

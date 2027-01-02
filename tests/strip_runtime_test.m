@@ -43,6 +43,8 @@ struct window {
     uint32_t strip_launch_opener;
     pid_t strip_launch_opener_pid;
     double strip_added,strip_launch_opener_added;
+    CGPoint strip_launch_camera;
+    bool strip_launch_camera_valid;
     CGRect frame,strip_last_frame;
     uint64_t strip_column;
     double strip_min_width;
@@ -617,7 +619,7 @@ static void test_terminal_return(void)
     // A new terminal can be the only tile visible. Ghostty may immediately
     // focus a distant sibling when this tile is closed.
     struct application browser={.pid=221};
-    for(int scenario=0;scenario<=10;scenario++) {
+    for(int scenario=0;scenario<=12;scenario++) {
         reset(); view.sid=7; g_window_manager.focused_window_id=1;
         hwm_close_source=hwm_close_target=last_handoff=hwm_previous_focus=0;
         struct window *terminal=&windows[0],*opener=&windows[1];
@@ -636,6 +638,11 @@ static void test_terminal_return(void)
         if(scenario==6) atomic_store(&hwm_workspace_browsing,true);
         if(scenario==7) windows[2].strip_offscreen=false;
         if(scenario==8) opener->application=&application;
+        if(scenario==11 || scenario==12) {
+            opener->strip_height=842;
+            terminal->strip_launch_camera_valid=true;
+            terminal->strip_launch_camera=CGPointMake(0,scenario==11 ? 1024 : 2000);
+        }
         hwm_close_prepare(terminal,scenario==8);
         if(scenario>=1 && scenario<=8) { assert(hwm_close_target==(scenario==7 ? 3 : 0)); continue; }
         assert(hwm_close_target==opener->id && hwm_close_source==1);
@@ -643,8 +650,8 @@ static void test_terminal_return(void)
         g_window_manager.focused_window_id=4;
         if(scenario==9) atomic_fetch_add(&hwm_close_input,1);
         if(scenario==10) opener->strip_added++;
-        if(scenario) { assert(!hwm_close_tick(&view,clock_now+.05) && !last_handoff && !test_camera_y); continue; }
-        assert(hwm_close_tick(&view,clock_now+.05) && !last_handoff && test_camera_y==1024);
+        if(scenario==9 || scenario==10) { assert(!hwm_close_tick(&view,clock_now+.05) && !last_handoff && !test_camera_y); continue; }
+        assert(hwm_close_tick(&view,clock_now+.05) && !last_handoff && test_camera_y==(scenario==12 ? 966 : 1024));
         opener->strip_offscreen=false; opener->strip_last_frame=hwm_bounds(&view);
         assert(!hwm_close_tick(&view,clock_now+.1) && last_handoff==opener->id);
     }

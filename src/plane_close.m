@@ -1,5 +1,6 @@
 static bool hwm_close_recover_scroll;
 static double hwm_close_target_added;
+static HWMPlaneCamera hwm_close_opener_camera;
 
 static double hwm_close_area(struct window *w,CGRect screen)
 {
@@ -62,6 +63,8 @@ static void hwm_close_prepare(struct window *window,bool whole_app)
         hwm_close_source=window->id; hwm_close_target=best->id; hwm_close_time=hwm_now();
         hwm_close_space=view->sid; hwm_close_pid=best->application->pid;
         hwm_close_target_added=best->strip_added;
+        hwm_close_opener_camera=return_to_opener && window->strip_launch_camera_valid ?
+            (HWMPlaneCamera){window->strip_launch_camera.x,window->strip_launch_camera.y,1} : (HWMPlaneCamera){0};
         hwm_close_generation=atomic_load(&hwm_close_input);
         // A sibling may already have received focus and started a reveal.
         struct window *focused=window_manager_find_window(&g_window_manager,g_window_manager.focused_window_id);
@@ -99,7 +102,17 @@ static bool hwm_close_tick(struct view *view,double now)
         HWMPlaneCamera current=hwm_view_camera(view,now),next;
         CGRect bounds=hwm_bounds(view);
         HWMPlaneRect target={w->strip_world_x,w->strip_world_y,w->strip_width,w->strip_height};
-        bool reveal=hwm_plane_reveal(current,target,(HWMPlaneRect){0,0,bounds.size.width,bounds.size.height},&next);
+        HWMPlaneRect viewport={0,0,bounds.size.width,bounds.size.height};
+        bool reveal=hwm_plane_reveal(current,target,viewport,&next);
+        // Nearest-edge reveal shifts the entire row when the opener is
+        // shorter than the terminal. Reuse the original framing only if
+        // the opener still fits there after a resize or display change.
+        if(hwm_close_opener_camera.scale==1 &&
+           CGRectContainsRect(CGRectMake(hwm_close_opener_camera.x,hwm_close_opener_camera.y,viewport.width,viewport.height),
+                              CGRectMake(target.x,target.y,target.width,target.height))) {
+            next=hwm_close_opener_camera;
+            reveal=current.x!=next.x || current.y!=next.y;
+        }
         if(reveal || view->strip_scrolling || hwm_plane_y_scrolling)
             hwm_plane_transition_to(view,next.x,next.y,current.scale,true);
         else if(!visible) return false;

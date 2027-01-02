@@ -17,6 +17,8 @@ static void hwm_terminal_admit(struct window *w)
     w->strip_launch_opener=request.opener;
     w->strip_launch_opener_pid=request.opener_pid;
     w->strip_launch_opener_added=request.opener_added;
+    w->strip_launch_camera=CGPointMake(request.camera.x,request.camera.y);
+    w->strip_launch_camera_valid=request.camera.scale==1 && hwm_plane_camera_valid(request.camera);
 }
 
 static bool hwm_terminal_can_present(void)

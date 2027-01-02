@@ -175,6 +175,8 @@ struct window
     uint32_t strip_launch_opener;
     pid_t strip_launch_opener_pid;
     double strip_launch_opener_added;
+    CGPoint strip_launch_camera;
+    bool strip_launch_camera_valid;
     float strip_rule_alpha;   /* opacity fixed by a rule; 0 means none */
     bool strip_no_border, strip_sticky, strip_attention, strip_ruled, strip_rule_waiting;
     CGRect strip_float_home;  /* resting place of a float carried off with its strip */
