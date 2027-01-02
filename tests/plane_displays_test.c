@@ -196,24 +196,31 @@ int main(void)
     // Landing: the pointer keeps its place in the window at the new zoom.
     HWMPlaneRect bounds={1710,-200+38,2560,1440-38};
     HWMPlaneCamera camera={1000,500,.5};
-    HWMPlaneRect shown={1500,300,800,600}; // drawn at 100% on the left display
-    HWMPlanePoint pointer={1900,316};       // half way across, 16 pt into the title bar
+    HWMPlaneRect shown={1600,300,800,600}; // drawn at 100% on the left display
+    HWMPlanePoint pointer={2000,316};       // half way across, 16 pt into the title bar
     HWMPlanePoint world=hwm_display_plane_landing(shown,1,pointer,800,600,bounds,camera);
     // In the destination the window is drawn at half size around the same pointer.
     double drawn_x=bounds.x+(world.x-camera.x)*camera.scale, drawn_y=bounds.y+(world.y-camera.y)*camera.scale;
     assert(near((pointer.x-drawn_x)/(800*camera.scale),.5));
     assert(near((pointer.y-drawn_y)/(600*camera.scale),16.0/600));
     // From a zoomed-out plane to one at 100%.
-    HWMPlanePoint full_world=hwm_display_plane_landing((HWMPlaneRect){1600,300,800,600},.25,(HWMPlanePoint){1700,350},800,600,
+    HWMPlanePoint full_world=hwm_display_plane_landing((HWMPlaneRect){2100,300,800,600},.25,(HWMPlanePoint){2200,350},800,600,
                                                        bounds,(HWMPlaneCamera){0,0,1});
-    assert(near(full_world.x,1700-bounds.x-.5*800) && near(full_world.y,350-bounds.y-(50/150.0)*600));
+    assert(near(full_world.x,2200-bounds.x-.5*800) && near(full_world.y,350-bounds.y-(50/150.0)*600));
     // The title bar never lands above the usable screen.
     HWMPlanePoint high=hwm_display_plane_landing((HWMPlaneRect){1500,-650,800,600},1,(HWMPlanePoint){1900,-150},800,600,
                                                  bounds,(HWMPlaneCamera){0,0,1});
     assert(near(high.y,0));
-    // A pointer outside the window (released over its shadow) is held to its edge.
+    // At the edges the whole tile stays usable, including a release in the padding.
     HWMPlanePoint edge=hwm_display_plane_landing(shown,1,(HWMPlanePoint){1400,316},800,600,bounds,(HWMPlaneCamera){0,0,1});
-    assert(near(edge.x,1400-bounds.x));
+    assert(near(edge.x,0));
+    HWMPlanePoint low=hwm_display_plane_landing((HWMPlaneRect){4250,1200,800,600},1,(HWMPlanePoint){4260,1210},
+                                               800,600,bounds,camera);
+    assert(near(low.x,camera.x+bounds.width/camera.scale-800) && near(low.y,camera.y+bounds.height/camera.scale-600));
+    // The hand was 25% across and 50% down before fitting, at half zoom.
+    HWMPlanePoint fitted=hwm_display_plane_landing((HWMPlaneRect){-1100,100,1600,1200},.5,(HWMPlanePoint){-900,400},
+                                                   1000,800,(HWMPlaneRect){-1500,-100,1200,900},(HWMPlaneCamera){-50,-20,.5});
+    assert(near(fitted.x,-50+1200-250) && near(fitted.y,-20+1000-400));
     // Degenerate input stays finite.
     HWMPlanePoint odd=hwm_display_plane_landing(shown,0,pointer,0,0,bounds,(HWMPlaneCamera){0,0,0});
     assert(isfinite(odd.x) && isfinite(odd.y));

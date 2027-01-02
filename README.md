@@ -423,8 +423,12 @@ display, stops where it is. The plane you left stays exactly as it was. Its
 camera is kept, and saved per display with the layout.
 
 Drag a window onto another display to move it to that display's plane. It
-lands where you let go, with the pointer at the same place in the window, at
-the zoom of the plane it lands on. While the pointer is over the other display
+lands under the pointer at the new zoom and slides inward at the edges.
+If a resizable window is too tall or wide, only the dimension that overflows
+shrinks to fit the usable screen at 100%. Move it back to a larger display
+to recover its original size. A manual resize takes precedence.
+
+While the pointer is over the other display
 the window does not dock or tile against windows of the plane it came from.
 Edge panning also stops on that side, since the edge leads somewhere. Command-Tab,
 the Dock or an application bringing a window forward on another display makes

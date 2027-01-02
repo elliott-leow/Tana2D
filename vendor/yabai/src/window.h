@@ -113,6 +113,7 @@ struct window
     double strip_width, strip_saved_width, strip_world_x, strip_from_x, strip_from_width, strip_start;
     uint64_t strip_column;
     double strip_min_width;
+    CGSize strip_display_preferred, strip_display_fitted;
     uint32_t strip_rule_anchor;
     double strip_weight,strip_world_y,strip_from_y,strip_height,strip_from_height;
     CGRect strip_float_restore;

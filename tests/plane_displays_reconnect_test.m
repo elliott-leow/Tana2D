@@ -36,6 +36,8 @@ static bool window_check_flag(struct window *w,int flag) { (void)w;(void)flag; r
 static bool window_manager_should_manage_window(struct window *w) { (void)w; return true; }
 static struct view *window_manager_find_managed_window(int *m,struct window *w) { (void)m; return owners[w->id-1]; }
 static uint64_t window_space(uint32_t id) { return spaces[id-1]; }
+static unsigned resize_requests;
+static void hwm_display_request_size(struct window *w) { resize_requests|=1u<<w->id; }
 static bool hwm_planes_place(struct window *w,struct view *d,HWMPlanePoint p) {
     int i=w->id-1; attempts[i]++;
     if(i==0 && fail_first) return false;
@@ -66,6 +68,7 @@ int main(void) { @autoreleasepool {
     missing_dest=false; now_clock=11; fail_first=true; hwm_reconnect_retry();
     assert(attempts[0]==1 && attempts[1]==1 && r->windows[0].id==1 && !r->windows[1].id);
     assert(windows[0].strip_width==400 && owners[0]==&fallback && owners[1]==&dest && loads==1 && hwm_reconnect_retry_due==12);
+    assert(resize_requests==(1u<<windows[1].id)); // resize only the successful transfer
     // Before the failed transfer retries, the monitor disconnects again.
     // Keep the pending window and re-capture its restored sibling and camera.
     strlcpy(hwm_planes.plane[0].uuid,"monitor",sizeof(hwm_planes.plane[0].uuid));

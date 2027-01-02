@@ -1,3 +1,5 @@
+#include "plane_display_fit.h"
+
 /* Give a tile that has just joined the strip its place: beside the window it
  * was opened from, or in the gap between columns nearest the middle of the
  * screen. It is never left at the far end unless the configuration asks. */
@@ -36,14 +38,16 @@ static void hwm_place_new(struct view *view,struct window *w,NSDictionary *rule)
         w->strip_world_x=placed.x; w->strip_world_y=placed.y;
         w->strip_width=window_can_resize(w)?placed.width:width;
         w->strip_height=window_can_resize(w)?placed.height:height;
-        if(restored) {
-            if(!hwm_zoom_restore_sizes) hwm_zoom_restore_sizes=[NSMutableSet new];
-            [hwm_zoom_restore_sizes addObject:@(w->id)];
-        }
+        hwm_display_read_preference(w,saved);
+        hwm_display_fit_window(w,bounds);
+        if(restored) hwm_display_request_size(w);
         hwm_layout(view,false);
         if(!local) hwm_saved_transfer(w,view,display,original,index>=0);
         return;
     }
+    w->strip_width=width; w->strip_height=height;
+    hwm_display_fit_window(w,bounds);
+    width=w->strip_width; height=w->strip_height;
     /* A window the engine missed when it opened (hwm_adopt_missed_windows)
      * has been in sight, pinned to the screen, for a while already. It joins
      * the plane where it is shown, at the nearest free place, and the camera
@@ -59,7 +63,7 @@ static void hwm_place_new(struct view *view,struct window *w,NSDictionary *rule)
         double x=camera.x+(CGRectGetMidX(native)-bounds.origin.x)/scale-width*.5;
         double y=camera.y+(CGRectGetMidY(native)-bounds.origin.y)/scale-height*.5;
         hwm_plane_free_near(view,w,&x,&y,width,height);
-        w->strip_world_x=x; w->strip_world_y=y; w->strip_width=width; w->strip_height=height;
+        w->strip_world_x=x; w->strip_world_y=y;
         ++hwm_adopt_late_placed;
         hwm_layout(view,true);
         CGRect seen=CGRectMake(bounds.origin.x+(x-camera.x)*scale,bounds.origin.y+(y-camera.y)*scale,width*scale,height*scale);
@@ -84,7 +88,6 @@ static void hwm_place_new(struct view *view,struct window *w,NSDictionary *rule)
      * covers: it fills holes near the window in use instead of stepping out
      * past the edge of the arrangement, which spread windows out over time. */
     hwm_plane_free_near(view,w,&w->strip_world_x,&w->strip_world_y,width,height);
-    w->strip_width=width; w->strip_height=height;
     hwm_layout(view,true);
     if(follow) hwm_plane_set_camera(view,w->strip_world_x-(bounds.size.width/scale-width)*.5,w->strip_world_y-(bounds.size.height/scale-height)*.5,true);
 }

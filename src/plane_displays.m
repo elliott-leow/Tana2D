@@ -397,12 +397,18 @@ static void hwm_planes_gesture_begins(void)
 
 #endif
 #if !defined(HWM_PLANES_RECONNECT_TEST) && !defined(HWM_PLANES_LOAD_TEST) && !defined(HWM_PLANES_REHOME_TEST)
-/* Puts `w` on the plane of `dest` at world point `world`. `w` may belong to
- * another plane or to none. Its world position is in dest's world from now
- * on; it is drawn there once dest is live (at once if it is). */
-static bool hwm_planes_place(struct window *w,struct view *dest,HWMPlanePoint world)
+#include "plane_display_fit.h"
+/* Saved placements may be anywhere on the plane. Only an explicit drop
+ * needs to land inside the current camera. */
+static bool hwm_planes_place_at(struct window *w,struct view *dest,HWMPlanePoint world,const CGPoint *drop)
 {
     if(!w || !dest || dest->layout!=VIEW_STRIP || !isfinite(world.x) || !isfinite(world.y)) return false;
+    CGRect shown=w->strip_last_frame;
+    double scale=w->strip_last_plane_scale;
+    if(drop && CGRectIsEmpty(shown)) {
+        if(SLSGetWindowBounds(g_connection,w->id,&shown)!=kCGErrorSuccess) shown=w->frame;
+        scale=1;
+    }
     // Keep the old model and geometry if WindowServer rejects the transfer.
     // Otherwise the window is managed on a Space it never actually joined.
     if(window_space(w->id)!=dest->sid && !scripting_addition_move_window_to_space(dest->sid,w->id)) {
@@ -422,6 +428,9 @@ static bool hwm_planes_place(struct window *w,struct view *dest,HWMPlanePoint wo
         if(SLSGetWindowBounds(g_connection,w->id,&native)!=kCGErrorSuccess || CGRectIsNull(native)) native=w->frame;
         w->strip_width=fmax(160,native.size.width); w->strip_height=fmax(100,native.size.height);
     }
+    hwm_display_fit_window(w,bounds);
+    if(drop) world=hwm_display_plane_landing(hwm_planes_rect(shown),scale,(HWMPlanePoint){drop->x,drop->y},
+                                             w->strip_width,w->strip_height,hwm_planes_rect(bounds),camera);
     w->strip_world_x=w->strip_from_x=world.x; w->strip_world_y=w->strip_from_y=world.y;
     w->strip_from_width=w->strip_width; w->strip_from_height=w->strip_height;
     w->strip_vel_x=w->strip_vel_y=w->strip_vel_width=w->strip_vel_height=0;
@@ -440,6 +449,10 @@ static bool hwm_planes_place(struct window *w,struct view *dest,HWMPlanePoint wo
     hwm_wake();
     return view==dest;
 }
+static bool hwm_planes_place(struct window *w,struct view *dest,HWMPlanePoint world)
+{
+    return hwm_planes_place_at(w,dest,world,NULL);
+}
 #endif
 
 #if !defined(HWM_PLANES_PLACE_TEST) && !defined(HWM_PLANES_RECONNECT_TEST) && !defined(HWM_PLANES_LOAD_TEST) && !defined(HWM_PLANES_REHOME_TEST)
@@ -453,14 +466,9 @@ static bool hwm_planes_carry(struct window *w,struct view *from,CGPoint pointer)
     if(to<0 || hwm_planes.plane[to].space==(from ? from->sid : hwm_space) || !space_is_visible(hwm_planes.plane[to].space)) return false;
     struct view *dest=space_manager_find_view(&g_space_manager,hwm_planes.plane[to].space);
     if(!dest || dest->layout!=VIEW_STRIP) return false;
-    CGRect shown=w->strip_last_frame; double scale=w->strip_last_plane_scale>0 ? w->strip_last_plane_scale : 1;
-    if(CGRectIsNull(shown) && SLSGetWindowBounds(g_connection,w->id,&shown)==kCGErrorSuccess) scale=1;
-    HWMPlaneCamera camera=hwm_view_camera(dest,hwm_now());
-    HWMPlanePoint world=hwm_display_plane_landing(hwm_planes_rect(shown),scale,(HWMPlanePoint){pointer.x,pointer.y},
-                                                  w->strip_width,w->strip_height,hwm_planes_rect(hwm_bounds(dest)),camera);
-    if(!hwm_planes_place(w,dest,world)) return false;
+    if(!hwm_planes_place_at(w,dest,(HWMPlanePoint){0},&pointer)) return false;
     hwm_planes_activate(to);
-    debug("tana2d: %u carried to the plane on display %u at %.0f,%.0f\n",w->id,hwm_planes.plane[to].display,world.x,world.y);
+    debug("tana2d: %u carried to the plane on display %u at %.0f,%.0f\n",w->id,hwm_planes.plane[to].display,w->strip_world_x,w->strip_world_y);
     return true;
 }
 
@@ -768,6 +776,8 @@ static void hwm_reconnect_restore(const HWMDisplayNow *now,int count)
             double fallback_width=w->strip_width, fallback_height=w->strip_height;
             w->strip_width=r->width; w->strip_height=r->height;
             if(hwm_planes_place(w,dest,(HWMPlanePoint){r->x,r->y})) {
+                if(w->strip_width!=fallback_width || w->strip_height!=fallback_height)
+                    hwm_display_request_size(w);
                 w->strip_column=r->column; w->strip_shelf=r->shelf; w->strip_full_width=r->full_width;
                 r->id=0;
             } else { w->strip_width=fallback_width; w->strip_height=fallback_height; pending=true; }

@@ -256,11 +256,9 @@ static inline bool hwm_display_capture_owned(uint64_t home,uint64_t managed)
 }
 
 /* Where a window carried onto another plane lands, in that plane's world.
- * The pointer keeps the same place in the window that it had when the
- * window was let go (so the hand never jumps), at the new plane's zoom, and
- * the title bar stays below the top of the usable screen. `shown` is where
- * the window was drawn (origin) at `from_scale`; width and height are its
- * world size. `bounds` is the destination's usable screen. */
+ * Keep the grabbed fraction of the original window under the pointer at
+ * the destination zoom, sliding inward only as far as the edges require.
+ * shown has the painted origin and the unscaled size BEFORE fitting. */
 static inline HWMPlanePoint hwm_display_plane_landing(HWMPlaneRect shown,double from_scale,HWMPlanePoint pointer,
                                                      double width,double height,HWMPlaneRect bounds,HWMPlaneCamera camera)
 {
@@ -268,14 +266,16 @@ static inline HWMPlanePoint hwm_display_plane_landing(HWMPlaneRect shown,double 
     if(!(camera.scale>0) || !isfinite(camera.scale)) camera.scale=1;
     if(!(width>0)) width=1;
     if(!(height>0)) height=1;
-    double fx=(pointer.x-shown.x)/(width*from_scale), fy=(pointer.y-shown.y)/(height*from_scale);
+    double fx=(pointer.x-shown.x)/((shown.width>0 ? shown.width : width)*from_scale);
+    double fy=(pointer.y-shown.y)/((shown.height>0 ? shown.height : height)*from_scale);
     if(!isfinite(fx)) fx=.5;
     if(!isfinite(fy)) fy=0;
     fx=fmax(0,fmin(1,fx)); fy=fmax(0,fmin(1,fy));
-    HWMPlanePoint world={camera.x+(pointer.x-bounds.x)/camera.scale-fx*width,
-                         camera.y+(pointer.y-bounds.y)/camera.scale-fy*height};
-    if(world.y<camera.y) world.y=camera.y;
-    return world;
+    double x=(pointer.x-bounds.x)/camera.scale-fx*width;
+    double y=(pointer.y-bounds.y)/camera.scale-fy*height;
+    // Keep the top left accessible even for an oversized fixed-size app.
+    return (HWMPlanePoint){camera.x+fmax(0,fmin(bounds.width/camera.scale-width,x)),
+                           camera.y+fmax(0,fmin(bounds.height/camera.scale-height,y))};
 }
 
 #endif

@@ -13,6 +13,9 @@ struct window {
     CGRect frame;
     int strip_shelf;
     double strip_world_x,strip_world_y,strip_width,strip_height;
+    CGSize strip_display_preferred,strip_display_fitted;
+    double strip_min_width;
+    bool strip_native_resize_pending;
 };
 static struct { struct { uint64_t space; } plane[2]; } hwm_planes;
 static struct { uint32_t focused_window_id; } g_window_manager;
@@ -109,6 +112,18 @@ int main(void)
         resize=false;
         hwm_place_new(&v,&w,nil);
         assert(w.strip_world_x==31 && w.strip_world_y==42 && w.strip_width==800 && w.strip_height==600);
+        saved_late=nil;
+        native_bounds=CGRectMake(1900,50,855,1050);
+        [hwm_zoom_restore_sizes removeAllObjects];
+        hwm_place_new(&v,&w,nil);
+        assert(w.strip_height==1050 && !hwm_zoom_restore_sizes.count); // fixed size
+        resize=true;
+        hwm_place_new(&v,&w,@{@"openBesideCurrent":@NO});
+        assert(w.strip_width==855 && w.strip_height==800 && w.strip_world_y==440);
+        assert([hwm_zoom_restore_sizes containsObject:@(w.id)]);
+        saved_late=@{@"x":@123,@"y":@456,@"width":@640,@"height":@950};
+        hwm_place_new(&v,&w,nil);
+        assert(w.strip_width==640 && w.strip_height==800 && w.strip_world_x==123 && w.strip_world_y==456);
         [hwm_zoom_restore_sizes release];
     }
     return 0;

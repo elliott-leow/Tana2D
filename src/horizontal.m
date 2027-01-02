@@ -2942,7 +2942,12 @@ static void horizontal_command(FILE *rsp, char *message)
         struct view *view=hwm_view(); struct window *w=window_manager_find_window(&g_window_manager,(uint32_t)id);
         if(!view || !w || !view_find_window_node(view,w->id)) { daemon_fail(rsp,"unknown plane window\n"); return; }
         hwm_reconnect_forget(w->id); hwm_undo_capture(); w->strip_world_x=x; w->strip_world_y=y;
-        if(isfinite(width) && width>=160 && height>=100) { w->strip_width=width; w->strip_height=height; }
+        if(isfinite(width) && width>=160 && height>=100 && (width!=w->strip_width || height!=w->strip_height)) {
+            w->strip_width=width; w->strip_height=height;
+            // A second placement can restart layout from an intermediate
+            // projection before the first app has resized its native frame.
+            if(window_can_resize(w)) hwm_display_request_size(w);
+        }
         hwm_layout(view,true); return;
     }
     if(command.length>0 && command.length<80) {
@@ -3321,7 +3326,14 @@ static void hwm_save_state_now(bool wait)
         NSDictionary *entry=(@{@"id":@(w->id),@"pid":@(w->application->pid),@"x":@(w->strip_world_x),@"y":@(w->strip_world_y),@"width":@(w->strip_width),@"height":@(w->strip_height),@"restore_width":@(w->strip_saved_width),@"floating":@(window_check_flag(w,WINDOW_FLOAT)),@"sticky":@(w->strip_sticky)});
         struct view *home=window_manager_find_managed_window(&g_window_manager,w);
         NSString *display=home && home->layout==VIEW_STRIP ? plane_uuids[@(hwm_planes_display_of(home->sid))] : nil;
-        if(display) { NSMutableDictionary *with=[[entry mutableCopy] autorelease]; with[@"display"]=display; entry=with; }
+        if(display) {
+            NSMutableDictionary *with=[[entry mutableCopy] autorelease];
+            with[@"display"]=display;
+            CGSize preferred=hwm_display_preferred_size(w);
+            if(preferred.width>w->strip_width) with[@"preferred_width"]=@(preferred.width);
+            if(preferred.height>w->strip_height) with[@"preferred_height"]=@(preferred.height);
+            entry=with;
+        }
         [windows addObject:hwm_saved_window_home(w,home,entry)];
     })
     if(hwm_late_tiles.count && hwm_now()<=hwm_late_deadline) {
@@ -3377,8 +3389,8 @@ static bool hwm_load_state(void)
         if (version>=3 && isfinite(width) && width>=160 && width<=20000) w->strip_width=width;
         double height=hwm_saved_number(entry[@"height"]);
         if (version>=3 && isfinite(height) && height>=100 && height<=20000) w->strip_height=height;
-        if(!hwm_zoom_restore_sizes) hwm_zoom_restore_sizes=[NSMutableSet new];
-        [hwm_zoom_restore_sizes addObject:@(w->id)];
+        hwm_display_read_preference(w,entry);
+        hwm_display_request_size(w);
         double x=hwm_saved_number(entry[@"x"]);
         double y=hwm_saved_number(entry[@"y"]);
         if(isfinite(x) && isfinite(y)) { w->strip_world_x=x; w->strip_world_y=y; w->strip_initialized=true; }
@@ -3449,12 +3461,19 @@ static bool hwm_load_state(void)
      * plane with its own world position and be drawn far out of sight there
      * (2026-11-28). A window whose display is gone joins the plane it is on
      * now, from where it is on screen. Floating windows are left as they are. */
+    CGRect work_areas[HWM_DISPLAY_PLANES]={0};
     for(NSDictionary *home in homes) {
         struct window *w=window_manager_find_window(&g_window_manager,[home[@"id"] unsignedIntValue]);
         struct view *from=w ? window_manager_find_managed_window(&g_window_manager,w) : NULL;
         if(!from || from->layout!=VIEW_STRIP) continue;
         int index=hwm_planes_for_display_uuid(home[@"display"]);
-        if(index>=0 && hwm_planes.plane[index].space==from->sid) continue;
+        if(index>=0 && hwm_planes.plane[index].space==from->sid) {
+            if(hwm_planes.plane[index].visible) {
+                if(CGRectIsEmpty(work_areas[index])) work_areas[index]=hwm_bounds(from);
+                hwm_display_fit_window(w,work_areas[index]);
+            }
+            continue;
+        }
         HWMPlaneRect saved={w->strip_world_x,w->strip_world_y,w->strip_width,w->strip_height};
         if(index>=0 && hwm_planes.plane[index].visible) {
             struct view *dest=space_manager_find_view(&g_space_manager,hwm_planes.plane[index].space);
@@ -3464,13 +3483,15 @@ static bool hwm_load_state(void)
         // the other plane's coordinates. The saved home survives a restart.
         struct view *local=window_manager_find_managed_window(&g_window_manager,w);
         if(!local || local->layout!=VIEW_STRIP) continue;
+        CGRect local_bounds=hwm_bounds(local);
         HWMPlaneRect temporary;
         HWMPlanePoint fallback;
         if(hwm_saved_local_rect(home,local,&temporary)) {
             fallback=(HWMPlanePoint){temporary.x,temporary.y};
             if(window_can_resize(w)) { w->strip_width=temporary.width; w->strip_height=temporary.height; }
-        } else fallback=hwm_rehome_fallback(local,w,hwm_view_camera(local,hwm_now()),hwm_bounds(local),w->frame,w->strip_width,w->strip_height);
+        } else fallback=hwm_rehome_fallback(local,w,hwm_view_camera(local,hwm_now()),local_bounds,w->frame,w->strip_width,w->strip_height);
         w->strip_world_x=w->strip_from_x=fallback.x; w->strip_world_y=w->strip_from_y=fallback.y;
+        hwm_display_fit_window(w,local_bounds);
         w->strip_initialized=w->strip_placed=w->strip_transform_dirty=true;
         hwm_saved_transfer(w,local,home[@"display"],saved,index>=0);
     }
@@ -3485,6 +3506,7 @@ static bool hwm_load_state(void)
         CGRect f=w->frame;
         if(SLSGetWindowBounds(g_connection,w->id,&f)!=kCGErrorSuccess || f.size.width<=0 || f.size.height<=0) f=w->frame;
         w->strip_width=fmax(160,f.size.width); w->strip_height=fmax(100,f.size.height);
+        hwm_display_fit_window(w,bounds);
         double wx=(f.origin.x-bounds.origin.x)/hwm_plane_scale+view->strip_offset;
         double wy=(f.origin.y-bounds.origin.y)/hwm_plane_scale+hwm_plane_y_target;
         hwm_plane_find_free(view,w,&wx,&wy,w->strip_width,w->strip_height);
