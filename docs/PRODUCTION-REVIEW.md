@@ -1,10 +1,80 @@
 # Tana2D production review
 
-The requested goal is 200 distinct workflow defects. This ledger starts with
-the mouse navigation work on `fix/default-float-rejoin` after `ebda097`.
-Count one underlying issue once, even if it affects multiple apps, bindings,
-displays or test cases. New features, test counts and unverified reports do
-not add to the total. Record the regression check alongside each fix.
+## January 1, 2027
+
+**Public release is blocked.** The local development build runs on one Apple
+silicon Mac with macOS 27.3. Gatekeeper rejected the app extracted from the
+development-signed ZIP. The build machine has no Developer ID Application
+signing identity. A public candidate must be signed, notarized and tested
+again from the downloaded artifact.
+
+Full operation requires macOS 14 or later, Accessibility access, separate
+Spaces per display and a compatible helper in Dock. The helper depends on
+private macOS interfaces. A stock Mac requires a change in Recovery and a
+restart. A managed Mac may prohibit the change. See [installation and
+removal](INSTALL.md) before deciding whether to run this build.
+
+### What was verified
+
+- A clean source export of `c0d3a66` passed 87 native test commands and 38
+  Python tests. The extracted ZIP and mounted plain DMG passed local signature,
+  resource, version, deployment target and architecture checks for the app and
+  helper. Each executable contains arm64 and x86_64 code. Only arm64 ran.
+  This host rejected x86_64 execution of both the app's version command and
+  a system utility with “Bad CPU type in executable.” Intel hardware and the
+  Finder layout remain untested.
+- On the development Mac, signed updates preserved 15 windows across two
+  displays, their positions, both cameras and the user configuration. Opening,
+  polling and closing Settings kept the manager lock held. The running helper
+  remained at 0.5.12. The archive contains 0.5.14.
+- With Firefox focused on the external display, a synthetic Control–Option–
+  Command–T opened one Ghostty window there. Closing that window returned
+  focus and the camera to Firefox. Opposite synthetic Command-wheel events
+  moved zoom from 65% to 56.6% and back with the reverse setting enabled.
+  These checks used live apps and injected events. Physical feel remains open.
+- A separate display clock probe paused, resumed and rebound to the 60 Hz
+  and 120 Hz displays five times each. During a 15-second idle observation of
+  the installed `3197990` executable, the manager averaged 0.14% CPU with
+  30 MB reported by `top` and produced no animation frames. A synthetic sweep
+  of 60 pointer reports inside a focused tile reduced delayed lookups from
+  ten to zero. A separate live sample recorded 743 frames, a 4.96 ms maximum
+  frame time and zero estimated drops. One hit test under the pointer took
+  6.97 ms. These checks cannot predict sustained load or battery use.
+- WebKit tests exercised small windows, long error messages, keyboard focus,
+  stale replies, failed saves and retries. A failed page load released
+  shortcut recording and the native retry button restored the settings page.
+  Controlled tests covered display disconnects, stuck frame callbacks, slow
+  clients, failed layout writes, install rollback and rejected notarization.
+  The signing and notary service responses in the release tests were simulated.
+
+### Repeat the checks
+
+On a Mac with the build tools installed, run the following from a clean checkout.
+The package check writes under `build/verification` and does not install the app.
+
+```sh
+make -j3 all universal test
+make verify-release
+TANA2D_NOTARIZE=0 TANA2D_DMG_LAYOUT=plain scripts/release.sh --format dmg --no-build --output build/verification
+scripts/verify-release.sh build/verification/Tana2D-0.7.0.dmg
+```
+
+Run `make test-live-clock` in a graphical session. With Tana2D running, use
+`python3 tests/live_health.py` and, with managed Firefox windows open,
+`python3 tests/live_firefox_recovery.py`. These default checks leave the
+desktop in place. See [diagnostics](INSTALL.md#diagnose-without-moving-windows)
+for prerequisites.
+
+### Release checks still required
+
+| Area | Evidence needed before claiming support |
+| --- | --- |
+| Distribution | Run `scripts/verify-release.sh --public` with the path to each finished ZIP or DMG. Confirm Gatekeeper launch from a fresh download on a clean Mac. |
+| Compatibility | Exercise each supported macOS release on applicable Intel and Apple silicon hardware. Verify helper installation, compatibility after an OS update and a safe explanation on unsupported systems. |
+| Setup and removal | Test fresh accounts, denied permissions, restart and login, upgrade with the bundled helper, cancellation, rollback and uninstall. Confirm that other desktop preferences survive. |
+| Displays | Physically disconnect and reconnect displays, sleep and wake, change resolution and switch Spaces with fullscreen apps. Confirm each desktop stays reachable and Quit restores surviving windows. |
+| Input and accessibility | Try a mouse and a trackpad with both scroll preferences. Verify ordinary app input, Google Docs page breaks, the terminal shortcut, drag release across displays and the entire setup with VoiceOver. |
+| Endurance | Run a workday with busy apps, repeated window creation, switching displays and idle periods. Check responsiveness, memory growth, CPU and frame gaps against the active refresh rate. |
 
 ## December 28–30, 2026
 

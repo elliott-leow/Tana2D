@@ -34,13 +34,14 @@ Tana2D never changes SIP or boot arguments automatically. Installing the app tak
 two steps; a first-time Mac with the default security settings needs the additional
 manual macOS steps. There is no reduced-feature mode hidden behind “Ready.”
 
-Requirements: macOS 14 or later, one connected display, Accessibility permission,
-“Displays have separate Spaces” enabled, and a compatible macOS window helper.
-Other OS/hardware combinations need validation; a successful build alone does not
-prove them supported. Locally built, ad-hoc-signed archives are not notarized public
-releases. A downloaded unnotarized build may be blocked by Gatekeeper. Release
-signing and notarization are supported by the packaging scripts, but require a
-Developer ID and a configured notarization profile.
+The build targets macOS 14 or later on Apple silicon and Intel. Full operation
+requires at least one connected display, Accessibility permission, **Displays
+have separate Spaces**, and a compatible window helper. Keep an ordinary desktop
+visible on at least one display when starting. See the [release review](PRODUCTION-REVIEW.md)
+for tested configurations and remaining limitations.
+
+Locally signed builds are for testing. Gatekeeper may block a downloaded copy.
+Public distribution requires Developer ID signing and notarization.
 
 ## Build from source
 
@@ -90,7 +91,10 @@ are never imported automatically. Tana2D requires its own Accessibility grant.
   at runtime. End-to-end testing with a person using VoiceOver remains necessary.
 - **Open Tana2D when I log in** uses macOS Login Items. If macOS requests approval,
   setup opens the correct settings page. Startup reloads Tana2D’s helper itself.
-- **Quit Tana2D** stops managing windows and restores surviving tracked windows.
+- **Quit Tana2D** restores eligible surviving windows to their original Space
+  and size. If a Space disappeared or a transfer fails, it uses the current
+  desktop when available and keeps the top of the window reachable. Windows
+  in native fullscreen are left alone. A forced termination can skip restoration.
   The optional legacy migration helper below has a separate recovery journal.
 
 The default launchers use Ghostty when installed, macOS Terminal otherwise,
@@ -102,12 +106,34 @@ workflow. Set `settings.autofocus` to `off` to disable hover focus independently
 ```sh
 /Applications/Tana2D.app/Contents/MacOS/tana2d --setup-status
 /Applications/Tana2D.app/Contents/MacOS/tana2d --check-backend
+/Applications/Tana2D.app/Contents/MacOS/tana2d -m strip planes
+/Applications/Tana2D.app/Contents/MacOS/tana2d -m strip pacing
+```
+
+With the manager running and a normal desktop on each display, the following
+checks can be run from the source directory. Python 3 is only needed for the
+diagnostic scripts. The Firefox check expects ordinary managed Firefox windows.
+
+```sh
+python3 tests/live_health.py
+python3 tests/live_firefox_recovery.py
+```
+
+The health check compares the PID reported by the running manager with the
+process holding the shared lock. It validates the camera and window geometry
+on each display without reading titles. The default Firefox check compares
+window inventories without moving the camera. Keep the optional `--switch`
+mode for an unattended test desktop.
+
+To view setup in a separate window, use one of these commands.
+
+```sh
 open -n /Applications/Tana2D.app --args --setup
 open -n /Applications/Tana2D.app --args --setup-preview   # browse every screen; buttons do nothing
 ```
 
 The setup page is `src/setup_ui/onboarding.html`. Opened directly in a browser it runs
-on mock state: `onboarding.html?mock=fresh`, `intel`, `ready`, `settings` or `preview`.
+on mock state. Select `onboarding.html?mock=fresh`, `intel`, `ready`, `settings` or `preview`.
 
 A failed setup stays open with the next action. Another running window manager
 must be quit first. Permission checks run in the launched app; calling a binary
@@ -192,15 +218,34 @@ Run `make verify-release` for a local check. This creates a ZIP under
 bundle metadata, setup resources and the helper signature after extraction.
 It never submits the app or changes the installed copy.
 
-For a public release use a Developer ID and a keychain notary profile:
+For a public release use a Developer ID Application identity and a keychain
+notary profile. The following command submits the signed disk image to Apple.
 
 ```sh
 TANA2D_SIGN_ID='Developer ID Application: …' TANA2D_NOTARIZE=1 TANA2D_NOTARY_PROFILE='…' scripts/release.sh --format dmg
 ```
 
-For ZIP distribution, run `scripts/verify-release.sh --public path/to/Tana2D-VERSION.zip`
-on the final archive. This adds checks for a timestamped Developer ID signature,
-hardened runtime, a stapled notarization ticket and Gatekeeper acceptance.
+The [Apple packaging workflow](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution)
+differs by format. For a DMG, the script signs the finished disk image, submits
+it, then attaches and validates the ticket on the image. For a ZIP, it submits
+a temporary archive and attaches the ticket to the app before repackaging it.
+Both workflows keep the previous artifact until the new one succeeds.
+
+The default DMG layout uses Finder to arrange the icons. For a plain disk
+image without Finder automation, set `TANA2D_DMG_LAYOUT=plain`. To check
+either type of local package, pass its path to `scripts/verify-release.sh`.
+DMG verification mounts the volume read-only, checks the Applications
+shortcut and the app, then ejects the volume.
+
+For a public candidate, run the command for the file you intend to ship.
+
+```sh
+scripts/verify-release.sh --public dist/Tana2D-0.7.0.dmg
+scripts/verify-release.sh --public dist/Tana2D-0.7.0.zip
+```
+
+These checks require timestamped Developer ID signatures, hardened runtime on
+the app and helper, a stapled ticket and Gatekeeper acceptance on this Mac.
 Use a clean Mac for the separate first-launch check.
 
 Signing, notarization, installation on a clean Mac, real helper injection, login,

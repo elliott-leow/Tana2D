@@ -5,8 +5,11 @@
 A macOS window manager with an unbounded two-dimensional workspace. Derived from
 [Tana](https://github.com/elliott-leow/Tana), and inspired by DriftWM. The name comes from the Japanese word for shelf (棚 (たな))
 
-Experimental. See the [verification record](docs/VERIFICATION.md) for tested
-behavior and remaining limits. In particular, there are many performance issues remaining. This window manager consists of AI generated code.
+**Experimental.** The current build requires macOS 14 or later and a compatible
+helper in Dock. Review the [installation prerequisites](docs/INSTALL.md) and
+[release blockers and live test results](docs/PRODUCTION-REVIEW.md) before
+installing. The [verification record](docs/VERIFICATION.md) covers earlier
+performance and behavior checks. This window manager includes AI-generated code.
 
 Using a mouse? Turn on [**Mouse Mode**](#mouse-mode) in the command palette
 to zoom with **⌘ + wheel** and pan by **holding the wheel and dragging**.
@@ -523,8 +526,9 @@ open build/Tana2D.app
 ```
 
 `TANA2D_SIGN_ID` selects a signing identity. Packaging remembers the selected
-identity locally for subsequent builds. Release archives can be produced with
-`scripts/release.sh`; they are not notarized unless explicitly configured.
+identity locally for subsequent builds. Run `make verify-release` to check a
+local universal ZIP. See the [release instructions](docs/INSTALL.md#package-a-release)
+for signing, notarizing and verifying a public ZIP or disk image.
 
 Core code is in `src/`; the patched MIT-licensed yabai engine is in `vendor/yabai/`.
 The internal `strip` command namespace and some source filenames are retained
